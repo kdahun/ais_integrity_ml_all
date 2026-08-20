@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>무결성 판정 콘솔</title>
+<style>
+:root{
+  --bg:#fcfcfb; --ink:#141412; --ink2:#52514e; --ink3:#8a887f;
+  --line:#e6e4de; --card:#f5f4f0; --card2:#edebe5; --accent:#2a78d6;
+  --ok:#008300; --no:#b3452f; --hold:#8a887f; --pos:#e34948; --neg:#2a78d6;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#1a1a19; --ink:#f2f1ec; --ink2:#c3c2b7; --ink3:#8f8e85;
+    --line:#3a3936; --card:#242422; --card2:#2c2c29; --accent:#3987e5;
+    --ok:#35a835; --no:#e08163; --hold:#8f8e85; --pos:#e66767; --neg:#3987e5; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:14.5px;line-height:1.6;
+  font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:10px 26px;align-items:baseline;
+  padding:16px 24px;border-bottom:1px solid var(--line)}
+header h1{font-size:19px;margin:0}
+header .stat{font-size:13px;color:var(--ink2)}
+header .stat b{color:var(--ink);font-variant-numeric:tabular-nums}
+main{display:grid;grid-template-columns:380px 1fr;gap:0;min-height:calc(100vh - 60px)}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+#list{border-right:1px solid var(--line);padding:14px;overflow-y:auto;max-height:calc(100vh - 60px)}
+.dcard{border:1px solid var(--line);border-radius:10px;padding:10px 13px;margin-bottom:9px;
+  cursor:pointer;background:var(--card)}
+.dcard:hover{border-color:var(--accent)}
+.dcard.sel{border:2px solid var(--accent)}
+.dcard .row1{display:flex;justify-content:space-between;align-items:center}
+.dcard b{font-size:14px}
+.dcard .meta{font-size:12px;color:var(--ink2)}
+.pill{font-size:11px;padding:1px 9px;border-radius:10px;font-weight:600}
+.pill.pending{background:var(--card2);color:var(--ink2);border:1px solid var(--line)}
+.pill.promote{background:var(--ok);color:#fff}
+.pill.reject{background:var(--card2);color:var(--no);border:1px solid var(--no)}
+.pill.hold{background:var(--card2);color:var(--hold);border:1px dashed var(--hold)}
+#detail{padding:18px 24px;overflow-y:auto;max-height:calc(100vh - 60px)}
+h2{font-size:16.5px;margin:14px 0 6px}
+h3{font-size:14px;margin:16px 0 5px;color:var(--ink2)}
+.checks{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.checks span{font-size:12px;border:1px solid var(--line);border-radius:12px;padding:2px 10px;background:var(--card)}
+.checks .y{color:var(--ok);border-color:var(--ok)}
+.checks .n{color:var(--no);border-color:var(--no)}
+.zrow{display:grid;grid-template-columns:170px 1fr;gap:8px;align-items:center;margin:3px 0;font-size:12px}
+.zf{text-align:right;color:var(--ink2);font-family:ui-monospace,monospace;font-size:11px}
+.ztrack{position:relative;height:14px;background:var(--card);border-radius:4px}
+.ztrack i{position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--line)}
+.ztrack b{position:absolute;top:2px;height:10px;border-radius:0 3px 3px 0}
+.ztrack b.neg{border-radius:3px 0 0 3px}
+.ztrack em{position:absolute;top:-1px;font-size:10px;font-style:normal;color:var(--ink2);line-height:16px;white-space:nowrap}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;font-size:11.5px;min-width:640px}
+th,td{border:1px solid var(--line);padding:4px 8px;text-align:right;font-variant-numeric:tabular-nums}
+th{background:var(--card2);color:var(--ink2)}
+td:first-child,th:first-child{text-align:left}
+.judgebox{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:14px;margin-top:16px}
+.judgebox label{display:block;font-size:12px;color:var(--ink2);margin:8px 0 2px}
+.judgebox input[type=text]{width:100%;padding:6px 9px;border:1px solid var(--line);border-radius:7px;
+  background:var(--bg);color:var(--ink);font-size:13px}
+.judgebox .modes{display:flex;gap:12px;font-size:12.5px;margin:4px 0}
+button{border:0;border-radius:8px;padding:7px 15px;font-size:13.5px;cursor:pointer;font-weight:600}
+button.promote{background:var(--ok);color:#fff}
+button.reject{background:var(--no);color:#fff}
+button.hold{background:var(--card2);color:var(--ink2);border:1px solid var(--line)}
+button.retrain{background:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.btnrow{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+#msg{font-size:12.5px;margin-top:8px;color:var(--ink2);white-space:pre-wrap}
+#msg.err{color:var(--no)}
+#msg.okm{color:var(--ok)}
+.topbar{display:flex;gap:10px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line);
+  background:var(--card);flex-wrap:wrap}
+.topbar .info{font-size:12.5px;color:var(--ink2)}
+.verify{font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-top:10px}
+.hint{font-size:11.5px;color:var(--ink3)}
+.hl{background:color-mix(in srgb, var(--pos) 18%, transparent);font-weight:700}
+button.mapbtn{background:var(--card2);color:var(--ink2);border:1px solid var(--line)}
+.maplayout{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.viewbtns{display:flex;gap:0;margin:8px 0;border:1px solid var(--line);border-radius:9px;overflow:hidden;width:fit-content}
+.vb{border:0;border-radius:0;background:var(--card);color:var(--ink2);font-size:13px;padding:7px 16px;font-weight:500}
+.vb:not(:last-child){border-right:1px solid var(--line)}
+.vb.on{background:var(--accent);color:#fff;font-weight:700}
+.mapleft{flex:1 1 560px;min-width:420px}
+#mapStats{flex:0 0 330px;font-size:12.5px}
+#mapStats table{min-width:0;width:100%}
+#mapStats td,#mapStats th{padding:4px 7px}
+#mapStats tr.clickable{cursor:pointer}
+#mapStats tr.clickable:hover td{background:color-mix(in srgb, var(--accent) 8%, transparent)}
+.sw{display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid var(--ink3);margin-right:5px;vertical-align:baseline}
+.sum{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:9px 12px;margin-bottom:9px;line-height:1.7}
+#mapCv{width:100%;max-width:1100px;border:1px solid var(--line);border-radius:10px;
+  background:var(--bg);cursor:pointer;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:4px 6px;font-size:11.5px;color:var(--ink2);margin:8px 0;align-items:center}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}
+.lchip{cursor:pointer;user-select:none;border:1px solid var(--line);border-radius:10px;padding:1px 8px;background:var(--card)}
+.lchip:hover{border-color:var(--accent)}
+.lchip.off{opacity:.3}
+.lchip.ctl{color:var(--accent);font-weight:600}
+.nearrow{font-size:13px;margin:4px 0}
+.nearrow b{font-family:ui-monospace,monospace;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🧭 무결성 판정 콘솔</h1>
+  <span class="stat">모델 <b id="hVer">–</b></span>
+  <span class="stat">카테고리 <b id="hCat">–</b></span>
+  <span class="stat">Unknown 창고 <b id="hWh">–</b></span>
+  <span class="stat">게이트 임계 <b id="hGate">–</b></span>
+</header>
+<div class="topbar">
+  <button class="retrain" id="btnRetrain">재학습 실행</button>
+  <button class="mapbtn" onclick="showMap()">🗺 군집 지도</button>
+  <span class="info">승격/기각 판정 후 누르면 참조 지도가 재구축되고 신규 카테고리가 자동 분류되기 시작합니다 (모델 버전 +1)</span>
+</div>
+<main>
+  <div id="list"></div>
+  <div id="detail"><p class="hint">왼쪽에서 서류철을 선택하세요.</p></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+let STATE=null, SEL=null;
+const fmt=n=>n.toLocaleString('ko-KR');
+const PILL={pending:'대기',promote:'승격',reject:'기각',hold:'보류'};
+
+async function loadState(){
+  STATE=await (await fetch('/api/state')).json();
+  $('#hVer').textContent='v'+STATE.version.version;
+  $('#hCat').textContent=(STATE.n_base_categories+Object.keys(STATE.categories).length)+'종'
+    +(Object.keys(STATE.categories).length?` (신규 ${Object.keys(STATE.categories).length})`:'');
+  $('#hWh').textContent=fmt(STATE.warehouse.n_unknown)+'행 / 군집 '+fmt(STATE.warehouse.n_clustered);
+  $('#hGate').textContent=STATE.gate?STATE.gate.threshold.toFixed(2):'–';
+  $('#list').innerHTML=STATE.dossiers.map(d=>`
+    <div class="dcard ${SEL===d.id?'sel':''}" onclick="openDossier('${d.id}')">
+      <div class="row1"><b>${d.id}</b><span class="pill ${d.status}">${PILL[d.status]||d.status}${d.category?' · '+d.category:''}</span></div>
+      <div class="meta">${fmt(d.size)}행 · 유효 ${d.n_valid_mmsi}척 · 수신지 ${d.n_sites}곳 · 활동 ${d.active_days}일</div>
+      <div class="meta">특징: ${d.profile[0].f} ${d.profile[0].z>0?'+':''}${d.profile[0].z}σ</div>
+    </div>`).join('');
+}
+
+async function openDossier(id){
+  SEL=id;
+  const d=await (await fetch('/api/dossier/'+id)).json();
+  const CLIP=10;
+  const zrows=d.profile.map(p=>{
+    const cl=Math.max(-CLIP,Math.min(CLIP,p.z)), w=Math.abs(cl)/CLIP*50, left=cl>=0?50:50-w;
+    const lab=(Math.abs(p.z)>CLIP?'▸':'')+p.z+'σ';
+    const lp=cl>=0?`left:calc(${50+w}% + 4px)`:`right:calc(${50+w}% + 4px)`;
+    return `<div class="zrow"><div class="zf">${p.f}</div>
+      <div class="ztrack"><i></i><b class="${cl<0?'neg':''}" style="left:${left}%;width:${w}%;background:${cl>=0?'var(--pos)':'var(--neg)'}"></b><em style="${lp}">${lab}</em></div></div>`;
+  }).join('');
+  const cols=Object.keys(d.samples[0]||{});
+  const marker=(c,v)=> (c==='pos_valid'&&v===0)||(c==='sog_valid'&&v===0)||(c==='speed'&&v>=102)||(c==='mmsi'&&v<1000000);
+  const tbl=`<table><thead><tr>${cols.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>`+
+    d.samples.map(r=>`<tr>${cols.map(c=>{let v=r[c];
+      const s=v==null?'—':(typeof v==='number'&&!Number.isInteger(v)?v.toFixed(2):String(v).replace('T',' ').slice(0,19));
+      return `<td class="${marker(c,v)?'hl':''}">${s}</td>`;}).join('')}</tr>`).join('')+'</tbody></table>';
+  const checks=Object.entries(d.checklist).map(([k,v])=>`<span class="${v?'y':'n'}">${v?'✓':'✗'} ${k}</span>`).join('');
+  const holdmix=Object.entries(d.hold_mix).map(([k,v])=>`${k}: ${v}행`).join(' · ');
+  $('#detail').innerHTML=`
+    <h2>${d.id} — ${fmt(d.size)}행 · 유효 MMSI ${d.n_valid_mmsi}척 (무효 행 ${d.n_invalid_mmsi_rows}) · 수신지 ${d.n_sites}곳</h2>
+    <p class="hint">${d.t0} ~ ${d.t1} · 활동 ${d.active_days}일 · 게이트 점수 중앙값 ${d.gate_score_med} · 규칙엔진 보류 출처: ${holdmix}
+      · 행 많은 선박: ${Object.entries(d.top_mmsi).map(([k,v])=>`${k}(${v})`).join(', ')||'–'}</p>
+    ${nearSection(d)}
+    <h3>판정 체크리스트 (자동 집계)</h3><div class="checks">${checks}</div>
+    <h3>특징 프로파일 — 정상 대비 편차 (σ, 표시 상한 ±10)</h3>${zrows}
+    <h3>샘플 행 (붉은 칸 = 무효값·마커)</h3><div class="tw">${tbl}</div>
+    <div class="judgebox">
+      <b>판정</b> ${d.judgment?`<span class="hint">— 마지막 판정: ${PILL[d.judgment.decision]} (${d.judgment.at})</span>`:''}
+      <label>승격 시 카테고리 이름 (영문 대문자·밑줄)</label>
+      <input type="text" id="jCat" placeholder="예: INVALID_NAV_DEVICE" value="${d.judgment?.category||''}">
+      <label>라벨 부여 방식</label>
+      <div class="modes">
+        <label><input type="radio" name="jMode" value="definition" checked> 정의 조건식 (권장 — 재현 가능, 신규 데이터 적용)</label>
+        <label><input type="radio" name="jMode" value="rows"> 군집 행 직접</label>
+      </div>
+      <label>정의 조건식 (pandas query, definition 방식일 때) <span class="hint" id="defPrev"></span></label>
+      <input type="text" id="jDef" placeholder="예: pos_valid == 0 and speed == 102.3" value="${d.judgment?.definition||''}" onblur="previewDef()">
+      <label>메모</label>
+      <input type="text" id="jNote" placeholder="판정 근거 한 줄">
+      <div class="btnrow">
+        <button class="promote" onclick="judge('promote')">승격</button>
+        <button class="reject" onclick="judge('reject')">기각</button>
+        <button class="hold" onclick="judge('hold')">보류</button>
+        ${d.judgment?.decision==='promote'&&d.judgment?.category?`<button class="retrain" onclick="verifyCat('${d.judgment.category}')">이 카테고리 검증</button>`:''}
+      </div>
+      <div id="msg"></div>
+    </div>`;
+  loadState();
+}
+
+async function previewDef(){
+  const q=$('#jDef').value.trim(); if(!q){$('#defPrev').textContent='';return;}
+  const r=await fetch('/api/preview_definition?q='+encodeURIComponent(q));
+  $('#defPrev').textContent=r.ok?`→ 전체에서 ${fmt((await r.json()).n_rows)}행 해당`:'조건식 오류';
+}
+
+async function judge(decision){
+  const body={dossier:SEL,decision,
+    category:$('#jCat').value.trim()||null,
+    label_mode:document.querySelector('input[name=jMode]:checked').value,
+    definition:$('#jDef').value.trim()||null,
+    note:$('#jNote').value.trim()};
+  const r=await fetch('/api/judge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const m=$('#msg');
+  if(!r.ok){m.className='err';m.textContent='실패: '+(await r.json()).detail;return;}
+  m.className='okm';m.textContent=`판정 저장됨 (${PILL[decision]}). ${decision==='promote'?'재학습을 실행하면 반영됩니다.':''}`;
+  openDossier(SEL);
+}
+
+async function verifyCat(cat){
+  const m=$('#msg');m.className='';m.textContent='검증 중…';
+  const r=await fetch('/api/verify/'+cat);
+  if(!r.ok){m.className='err';m.textContent='검증 실패: '+(await r.json()).detail;return;}
+  const v=await r.json();
+  m.className='okm';
+  m.textContent=`검증 — 대상 ${fmt(v.n_eval)}행(참조 밖) 중 ${(v.assigned_rate*100).toFixed(1)}% 가 ${cat} 로 자동 분류됨 (평균 확률 ${v.mean_prob}). 판정 분포: ${JSON.stringify(v.verdicts)}`;
+}
+
+// ── 최근접 기존 카테고리 섹션 (서류철 상세) ──────────────────────────
+function nearSection(d){
+  if(!d.nearest_categories||!d.nearest_categories.length)
+    return `<h3>최근접 기존 카테고리</h3><p class="hint">데이터 없음 — scripts/run_cluster.py 를 다시 실행하면 계산됩니다.</p>`;
+  const n0=d.nearest_categories[0];
+  const rows=d.nearest_categories.map((n,i)=>
+    `<div class="nearrow">${i+1}. <b>${n.category}</b> — 거리 ${n.dist}</div>`).join('');
+  const vsNormal=d.dist_normal!=null?
+    (n0.dist<d.dist_normal
+      ?`이 군집은 정상 중심(거리 ${d.dist_normal})보다 <b>${n0.category}</b> 쪽에 더 가깝습니다 — 기존 유형의 변형일 가능성을 먼저 검토하세요.`
+      :`이 군집은 어떤 위반 카테고리보다 정상 중심(거리 ${d.dist_normal})에 더 가깝습니다 — 위반보다는 "특이한 정상"일 가능성도 함께 보세요.`):'';
+  return `<h3>최근접 기존 카테고리 — 군집 중심 ↔ 카테고리 중심 거리 (원공간)</h3>
+    ${rows}
+    <p class="hint">${vsNormal} 거리가 클수록 아는 유형과 다른 새 패턴입니다.
+    <button class="mapbtn" style="padding:2px 10px;font-size:12px" onclick="showMap('${d.id}')">🗺 지도에서 보기</button></p>`;
+}
+
+// ── 군집 지도 (PCA 2D 조감도) ────────────────────────────────────────
+const PAL=['#e34948','#2a78d6','#2f9e63','#c78f2f','#8a5fd0','#d0568f','#3fa9b8','#97a832','#b3672f','#6b7dd6','#4f9e8f','#c05fd0'];
+let MAPD=null, MAPVIEW='all', _mapRender=null, CATON=null, SPOKES=true;
+
+function toggleCat(c){
+  CATON[c]=CATON[c]===false;
+  document.querySelectorAll('.lchip[data-c="'+c+'"]').forEach(el=>el.classList.toggle('off',CATON[c]===false));
+  if(_mapRender)_mapRender();
+}
+function setAllCats(v){
+  Object.keys(CATON).forEach(k=>CATON[k]=v);
+  document.querySelectorAll('.lchip[data-c]').forEach(el=>el.classList.toggle('off',!v));
+  if(_mapRender)_mapRender();
+}
+function soloCat(c){setAllCats(false);toggleCat(c);}
+const catColor=c=>PAL[Object.keys(MAPD.map.centroids).indexOf(c)%PAL.length];
+
+async function showMap(focusId){
+  const r=await fetch('/api/map');
+  if(!r.ok){$('#detail').innerHTML='<p class="hint">군집 지도 데이터가 없습니다 — <code>./venv/bin/python scripts/run_cluster.py</code> 실행 후 새로고침하세요.</p>';return;}
+  MAPD=await r.json();
+  if(!STATE)await loadState();
+  const m=MAPD.map;
+  if(!CATON){CATON={};Object.keys(m.centroids).forEach(c=>CATON[c]=true);CATON.NORMAL=true;}
+  const catLegend=Object.keys(m.centroids).map(c=>
+    `<span class="lchip ${CATON[c]===false?'off':''}" data-c="${c}" onclick="toggleCat('${c}')" ondblclick="soloCat('${c}')" title="클릭=켜기/끄기 · 더블클릭=이것만"><i style="background:${catColor(c)}"></i>${c}</span>`).join('')
+    +`<span class="lchip ${CATON.NORMAL===false?'off':''}" data-c="NORMAL" onclick="toggleCat('NORMAL')" ondblclick="soloCat('NORMAL')" title="클릭=켜기/끄기 · 더블클릭=이것만"><i style="background:#999"></i>정상</span>`
+    +`<span class="lchip ctl" onclick="setAllCats(true)">모두 켬</span>`
+    +`<span class="lchip ctl" onclick="setAllCats(false)">모두 끔</span>`
+    +`<label class="lchip"><input type="checkbox" ${SPOKES?'checked':''} onchange="SPOKES=this.checked;_mapRender&&_mapRender()"> ★→○ 연결선</label>`;
+  const focus=focusId?` — <b>${focusId}</b> 강조`:'';
+  $('#detail').innerHTML=`
+    <h2>🗺 군집 지도 — 참조 구름과 Unknown 군집 (PCA 3D · 드래그로 회전${focus})</h2>
+    <p class="hint">회색 점=정상 참조 표본 · 색 점=기존 카테고리 참조 행 · <b>○=kNN 판정 결과 표본</b> (분류에 성공한 행 — 색이 판정) · 검은 테두리 큰 점=Unknown 군집(D####) · ×=노이즈 ·
+    ★=카테고리 중심 · ◈=군집 중심. <b>3D 투영(로그 압축 + PCA)이라 화면 거리 ≠ 실제 거리</b> — 판정 수치는 서류철의 원공간 거리를 보세요 (PCA 설명분산 ${m.explained.map(v=>(v*100).toFixed(0)+'%').join('+')}). <b>드래그=회전 · Shift+드래그=이동 · 휠=확대/축소 · 더블클릭=원위치</b> · 군집 중심(◈) 클릭=서류철 열기 · <b>범례 클릭=그 기준 켜기/끄기 · 범례 더블클릭=그 기준만 보기</b>.</p>
+    <div class="maplayout">
+      <div class="mapleft">
+        <div class="viewbtns">
+          <button class="vb ${MAPVIEW==='all'?'on':''}" data-v="all" onclick="setMapView('all')">모두 겹쳐 보기</button>
+          <button class="vb ${MAPVIEW==='knn'?'on':''}" data-v="knn" onclick="setMapView('knn')">kNN 판정만 (○)</button>
+          <button class="vb ${MAPVIEW==='unknown'?'on':''}" data-v="unknown" onclick="setMapView('unknown')">Unknown 군집만</button>
+        </div>
+        <div class="legend">${catLegend}</div>
+        <canvas id="mapCv"></canvas>
+      </div>
+      <div id="mapStats">${statsPanel()}</div>
+    </div>`;
+  drawMap(m,focusId);
+}
+
+function setMapView(v){
+  MAPVIEW=v;
+  document.querySelectorAll('.vb').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  if(_mapRender)_mapRender();
+}
+
+// ── 판정 현황 통계표 (지도 옆) — 창고의 행이 어디까지 처리됐나 ─────────
+function statsPanel(){
+  if(!STATE)return'';
+  const ds=STATE.dossiers, wh=STATE.warehouse;
+  const noise=wh.n_unknown-wh.n_clustered;
+  const cnt={promote:0,reject:0,hold:0,pending:0}, rows={promote:0,reject:0,hold:0,pending:0};
+  ds.forEach(d=>{cnt[d.status]=(cnt[d.status]||0)+1;rows[d.status]=(rows[d.status]||0)+d.size;});
+  const tr=ds.map(d=>{
+    const cid=parseInt(d.id.slice(1))-1, col=PAL[(cid+3)%PAL.length];
+    const st=d.status==='promote'
+      ?`<span class="pill promote">승격 · ${d.category}</span>`
+      :`<span class="pill ${d.status}">${PILL[d.status]||d.status}</span>`;
+    const near=d.nearest_categories?.[0];
+    return `<tr class="clickable" onclick="openDossier('${d.id}')">
+      <td><span class="sw" style="background:${col}"></span><b>${d.id}</b></td>
+      <td>${fmt(d.size)}</td><td style="text-align:left">${st}</td>
+      <td style="text-align:left" class="hint">${near?near.category+' '+near.dist:'–'}</td></tr>`;
+  }).join('');
+  return `
+    <div class="sum">
+      <b>Unknown 창고 ${fmt(wh.n_unknown)}행</b><br>
+      ├ 군집화됨 ${fmt(wh.n_clustered)}행 → 서류철 ${ds.length}건<br>
+      │  ├ <b style="color:var(--ok)">승격 ${cnt.promote}건</b> (${fmt(rows.promote)}행 — 카테고리 확정)<br>
+      │  ├ 기각 ${cnt.reject}건 (${fmt(rows.reject)}행) · 보류 ${cnt.hold}건 (${fmt(rows.hold)}행)<br>
+      │  └ <b>대기 ${cnt.pending}건</b> (${fmt(rows.pending)}행 — 아직 판정 안 됨)<br>
+      └ 노이즈 ${fmt(noise)}행 (군집 못 이룸 — 판정 대상 아님, 다음 군집화 때 재도전)
+    </div>
+    <table><thead><tr><th>서류철</th><th>행</th><th>판정 상태</th><th>최근접 카테고리</th></tr></thead>
+    <tbody>${tr}</tbody></table>
+    <p class="hint">행을 클릭하면 서류철이 열립니다. "승격"은 재학습 후부터 해당 카테고리로 자동 분류됩니다.</p>`;
+}
+
+function drawMap(m,focusId){
+  const cv=$('#mapCv'),W=1100,H=560,dpr=window.devicePixelRatio||1;
+  cv.width=W*dpr;cv.height=H*dpr;cv.style.height=(cv.clientWidth*H/W)+'px';
+  const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);
+  const all=[...m.ref_normal,...Object.values(m.ref_cat).flat(),
+    ...Object.values(m.unknown).flat(),...(m.judged?Object.values(m.judged).flat():[])];
+  // 좌표 로그 압축(symlog) — 극단적으로 먼 군집(원공간 거리 수백)이 있어도
+  // 가까운 구조가 뭉개지지 않게. 화면 거리는 어차피 투영 참고용.
+  const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[s.length>>1];};
+  const mx=med(all.map(p=>p[0])),my=med(all.map(p=>p[1])),mz=med(all.map(p=>p[2]||0));
+  const tf=v=>Math.sign(v)*Math.log1p(Math.abs(v));
+  const T=p=>[tf(p[0]-mx),tf(p[1]-my),tf((p[2]||0)-mz)];
+  let R=0;all.forEach(p=>{const t=T(p);
+    R=Math.max(R,Math.abs(t[0]),Math.abs(t[1]),Math.abs(t[2]));});
+  const P=40,S=(Math.min(W,H)/2-P)/(R||1);
+  let zoom=1,ox=0,oy=0,yaw=0,pitch=0;        // 확대/이동/회전 상태
+  let cY=1,sY=0,cP=1,sP=0;
+  const upd=()=>{cY=Math.cos(yaw);sY=Math.sin(yaw);cP=Math.cos(pitch);sP=Math.sin(pitch);};
+  // 3D 회전(요·피치) 후 정사영 — 드래그로 다른 각도에서 구조 확인
+  const PR=p=>{const t=T(p);
+    const a=t[0]*cY+t[2]*sY, zz=-t[0]*sY+t[2]*cY, b=t[1]*cP-zz*sP;
+    return[W/2+a*S*zoom+ox,H/2-b*S*zoom+oy];};
+  const X=p=>PR(p)[0], Y=p=>PR(p)[1];
+  const ink=getComputedStyle(document.body).color;
+  function render(){
+  upd();
+  ctx.clearRect(0,0,W,H);
+  const dot=(p,r,c,a=1)=>{ctx.globalAlpha=a;ctx.fillStyle=c;ctx.beginPath();ctx.arc(X(p),Y(p),r,0,7);ctx.fill();ctx.globalAlpha=1;};
+  const catOn=c=>!CATON||CATON[c]!==false;
+  if(catOn('NORMAL'))m.ref_normal.forEach(p=>dot(p,1.5,'#999',.3));
+  Object.entries(m.ref_cat).forEach(([c,pts])=>{if(!catOn(c))return;
+    pts.forEach(p=>dot(p,2,catColor(c),.45));});
+  if(SPOKES&&MAPVIEW!=='unknown'&&m.judged){ctx.globalAlpha=.45;ctx.lineWidth=1.4;
+    Object.entries(m.judged).forEach(([c,pts])=>{
+      if(c==='NORMAL'||!m.centroids[c]||!catOn(c))return;
+      const ce=m.centroids[c],cx2=X(ce),cy2=Y(ce);ctx.strokeStyle=catColor(c);
+      pts.forEach(p=>{ctx.beginPath();ctx.moveTo(cx2,cy2);ctx.lineTo(X(p),Y(p));ctx.stroke();});});
+    ctx.globalAlpha=1;}
+  if(MAPVIEW!=='unknown'&&m.judged){ctx.globalAlpha=.7;ctx.lineWidth=1;
+    Object.entries(m.judged).forEach(([c,pts])=>{if(!catOn(c))return;
+      ctx.strokeStyle=c==='NORMAL'?'#999':catColor(c);
+      pts.forEach(p=>{ctx.beginPath();ctx.arc(X(p),Y(p),2.6,0,7);ctx.stroke();});});
+    ctx.globalAlpha=1;}
+  if(MAPVIEW!=='knn'){
+  ctx.globalAlpha=.25;ctx.strokeStyle='#999';
+  (m.unknown['-1']||[]).forEach(p=>{const x=X(p),y=Y(p);
+    ctx.beginPath();ctx.moveTo(x-2,y-2);ctx.lineTo(x+2,y+2);ctx.moveTo(x+2,y-2);ctx.lineTo(x-2,y+2);ctx.stroke();});
+  ctx.globalAlpha=1;
+  Object.entries(m.unknown).forEach(([cid,pts])=>{ if(cid==='-1')return;
+    const did='D'+String(+cid+1).padStart(4,'0');
+    const col=PAL[(+cid+3)%PAL.length], hi=did===focusId;
+    pts.forEach(p=>{dot(p,hi?4:3,col,.85);
+      ctx.strokeStyle=ink;ctx.lineWidth=.4;ctx.beginPath();ctx.arc(X(p),Y(p),hi?4:3,0,7);ctx.stroke();});});
+  }
+  const star=(p,c,label)=>{const x=X(p),y=Y(p);
+    ctx.fillStyle=c;ctx.strokeStyle=ink;ctx.lineWidth=1;ctx.beginPath();
+    for(let i=0;i<10;i++){const r=i%2?4:9,t=Math.PI*i/5-Math.PI/2;
+      ctx[i?'lineTo':'moveTo'](x+r*Math.cos(t),y+r*Math.sin(t));}
+    ctx.closePath();ctx.fill();ctx.stroke();
+    ctx.fillStyle=ink;ctx.font='10px sans-serif';ctx.fillText(label,x+11,y+3);};
+  Object.entries(m.centroids).forEach(([c,p])=>{if(catOn(c))star(p,catColor(c),c);});
+  if(m.normal_centroid&&catOn('NORMAL'))star(m.normal_centroid,'#bbb','정상 중심');
+  const focusD=MAPVIEW!=='knn'&&focusId&&STATE?STATE.dossiers.find(d=>d.id===focusId):null;
+  if(focusD&&focusD.nearest_categories&&focusD.nearest_categories.length){
+    const a=m.cluster_centroids[focusId],n0=focusD.nearest_categories[0],b=m.centroids[n0.category];
+    if(a&&b){ctx.setLineDash([6,4]);ctx.strokeStyle=ink;ctx.lineWidth=1.4;
+      ctx.beginPath();ctx.moveTo(X(a),Y(a));ctx.lineTo(X(b),Y(b));ctx.stroke();ctx.setLineDash([]);
+      const lx=(X(a)+X(b))/2,ly=(Y(a)+Y(b))/2;
+      ctx.font='bold 12px sans-serif';const t=`원공간 거리 ${n0.dist}`;
+      ctx.fillStyle=getComputedStyle(document.body).backgroundColor;
+      ctx.fillRect(lx+4,ly-16,ctx.measureText(t).width+8,18);
+      ctx.fillStyle=ink;ctx.fillText(t,lx+8,ly-3);}}
+  if(MAPVIEW!=='knn')Object.entries(m.cluster_centroids).forEach(([did,p])=>{const x=X(p),y=Y(p);
+    ctx.save();ctx.translate(x,y);ctx.rotate(Math.PI/4);
+    ctx.fillStyle=did===focusId?'var(--accent)':'#fff';
+    ctx.fillStyle=did===focusId?'#2a78d6':'#fff';ctx.strokeStyle=ink;ctx.lineWidth=1.6;
+    ctx.fillRect(-5,-5,10,10);ctx.strokeRect(-5,-5,10,10);ctx.restore();
+    ctx.fillStyle=ink;ctx.font='bold 11px sans-serif';ctx.fillText(did,x+9,y-7);});
+  }
+  render();
+  _mapRender=render;
+  // 조작: 드래그=3D 회전 · Shift+드래그=이동 · 휠=확대/축소 · 더블클릭=원위치
+  const pos=e=>{const r=cv.getBoundingClientRect();
+    return[(e.clientX-r.left)*W/r.width,(e.clientY-r.top)*H/r.height];};
+  cv.onwheel=e=>{e.preventDefault();const[px,py]=pos(e),k=e.deltaY<0?1.25:0.8;
+    ox=px-(px-ox)*k;oy=py-(py-oy)*k;zoom*=k;render();};
+  let drag=null,moved=false;
+  cv.onmousedown=e=>{e.preventDefault();drag=pos(e);moved=false;};
+  cv.onmousemove=e=>{if(!drag)return;const p=pos(e);
+    const dx=p[0]-drag[0],dy=p[1]-drag[1];
+    if(Math.hypot(dx,dy)>3)moved=true;
+    if(e.shiftKey){ox+=dx;oy+=dy;}
+    else{yaw+=dx*0.008;pitch=Math.max(-1.5,Math.min(1.5,pitch+dy*0.008));}
+    drag=p;render();};
+  cv.onmouseup=()=>{drag=null;};cv.onmouseleave=()=>{drag=null;};
+  cv.ondblclick=()=>{zoom=1;ox=0;oy=0;yaw=0;pitch=0;render();};
+  cv.onclick=e=>{if(moved||MAPVIEW==='knn')return;const[px,py]=pos(e);
+    for(const[did,p]of Object.entries(m.cluster_centroids))
+      if(Math.hypot(X(p)-px,Y(p)-py)<14){openDossier(did);return;}};
+}
+
+$('#btnRetrain').onclick=async()=>{
+  const b=$('#btnRetrain');b.disabled=true;b.textContent='재학습 중…';
+  try{
+    const r=await fetch('/api/retrain',{method:'POST'});
+    const v=await r.json();
+    alert(`재학습 완료 — 모델 v${v.version}\n신규 카테고리: ${v.new_categories.join(', ')||'없음'}`);
+  }finally{b.disabled=false;b.textContent='재학습 실행';loadState();}
+};
+
+loadState().then(()=>showMap());
+</script>
+</body>
+</html>

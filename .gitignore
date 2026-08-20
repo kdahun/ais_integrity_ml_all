@@ -1,0 +1,17 @@
+venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# 대용량 산출물 — 이관 스크립트가 동결본에서 복사해 오는 것들.
+# 저장소에 넣지 않는 이유: 모델 하나가 98MB 라 이력에 들어가면 clone 이 불가능해진다.
+# 복구는  python scripts/migrate/migrate_from_legacy.py --with-data
+artifacts/
+data/
+
+# 채점 원장만은 예외로 남긴다 — 작고, 재채점 방지를 위해 이력에 있어야 한다.
+# git 은 제외된 디렉터리 안으로 내려가지 않으므로, 단계마다 열어주며 내려간다.
+output/*
+!output/knn/
+output/knn/*
+!output/knn/test_eval_log.jsonl

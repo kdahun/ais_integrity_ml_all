@@ -1,0 +1,203 @@
+"""M4 — 판정 웹앱 (FastAPI).
+
+실행: ./venv/bin/uvicorn loop.webapp.app:app --app-dir src --port 8765
+사람이 서류철을 보고 승격/기각 → judgments.jsonl 저장 → 재학습 버튼 →
+신규 카테고리 자동 분류 검증까지 이 화면에서 이뤄진다 (특허 도 5의 하단부).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from aisint.core import config
+from aisint.engines.knn import registry
+from aisint.engines.knn.classify import Engine
+from aisint.core.codes import EVENT9
+from aisint.engines.knn import retrain as retrain_mod
+
+app = FastAPI(title="ais_integrity_loop 판정 콘솔")
+STATIC = Path(__file__).parent / "static"
+
+_state: dict = {"engine": None, "table": None, "bucket": None,
+                "engine_mtime": None, "table_mtime": None}
+
+# 리뷰 결함 수정(2026-08-18): CLI 재학습·재ingest 후 웹앱이 stale 캐시로
+# 두 아티팩트 세대를 섞던 문제 — 파일 mtime 이 바뀌면 자동 재로드한다.
+_ENGINE_FILES = ("reference.joblib", "percode.joblib", "gate.json",
+                 "thresholds.json")
+
+
+def _mtime(*paths) -> tuple:
+    return tuple(p.stat().st_mtime if p.exists() else None for p in paths)
+
+
+def engine() -> Engine:
+    now = _mtime(*(config.ARTIFACTS / f for f in _ENGINE_FILES))
+    if _state["engine"] is None or _state["engine_mtime"] != now:
+        _state["engine"] = Engine()
+        _state["engine_mtime"] = now
+    return _state["engine"]
+
+
+def table() -> pd.DataFrame:
+    now = _mtime(config.DATA / "table.parquet")
+    if _state["table"] is None or _state["table_mtime"] != now:
+        _state["table"] = pd.read_parquet(config.DATA / "table.parquet")
+        _state["bucket"] = pd.read_parquet(
+            config.ARTIFACTS / "buckets.parquet")["bucket"]
+        _state["table_mtime"] = now
+    return _state["table"]
+
+
+def dossiers() -> dict:
+    return json.load(open(config.DATA / "dossiers" / "dossiers.json"))
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/state")
+def state():
+    d = dossiers()
+    decisions = registry.latest_decisions()
+    for item in d["dossiers"]:
+        rec = decisions.get(item["id"])
+        item["status"] = rec["decision"] if rec else "pending"
+        item["category"] = rec.get("category") if rec else None
+    store = pd.read_parquet(config.DATA / "unknown_store.parquet")
+    return {
+        "version": registry.model_version(),
+        "categories": registry.load_categories(),
+        "n_base_categories": len(EVENT9),
+        "warehouse": {"n_unknown": int(len(store)),
+                      "n_clustered": int((store["cluster"] >= 0).sum()),
+                      "noise_rate": d["noise_rate"], "eps": d["eps"]},
+        "gate": engine().gate,
+        "dossiers": [{k: v for k, v in item.items() if k != "samples"}
+                     for item in d["dossiers"]],
+    }
+
+
+@app.get("/api/map")
+def cluster_map():
+    """군집 조감도 — 참조 구름·Unknown 군집·중심점의 PCA 2D 투영."""
+    d = dossiers()
+    if not d.get("map"):
+        raise HTTPException(404, "지도 데이터 없음 — scripts/run_cluster.py 를 "
+                                 "다시 실행하면 생성됩니다")
+    return {"map": d["map"], "eps": d["eps"], "noise_rate": d["noise_rate"]}
+
+
+@app.get("/api/dossier/{did}")
+def dossier_detail(did: str):
+    for item in dossiers()["dossiers"]:
+        if item["id"] == did:
+            rec = registry.latest_decisions().get(did)
+            item["status"] = rec["decision"] if rec else "pending"
+            item["judgment"] = rec
+            return item
+    raise HTTPException(404, f"서류철 {did} 없음")
+
+
+class Judgment(BaseModel):
+    dossier: str
+    decision: str                 # promote | reject | hold
+    category: str | None = None
+    label_mode: str = "definition"
+    definition: str | None = None
+    note: str = ""
+    by: str = "user"
+
+
+@app.post("/api/judge")
+def judge(j: Judgment):
+    row_ids: list[int] | None = None
+    if j.decision == "promote":
+        if not j.category:
+            raise HTTPException(422, "승격에는 카테고리 이름이 필요합니다")
+        if j.label_mode == "rows":
+            # 리뷰 결함 수정: cluster 번호는 휘발성 — 판정 시점 행을 스냅샷
+            store = pd.read_parquet(config.DATA / "unknown_store.parquet")
+            cluster = int(j.dossier[1:]) - 1
+            row_ids = [int(i) for i in
+                       store.loc[store["cluster"] == cluster, "row_id"]]
+            if not row_ids:
+                raise HTTPException(422, f"{j.dossier} 군집 행을 찾을 수 없습니다"
+                                         " (재군집 후 서류철이 갱신됐는지 확인)")
+        if j.label_mode == "definition":
+            if not j.definition:
+                raise HTTPException(422, "definition 방식에는 조건식이 필요합니다")
+            try:
+                m = table().eval(j.definition)
+                n = int(pd.Series(m).fillna(False).astype(bool).sum())
+            except Exception as e:
+                raise HTTPException(422, f"조건식 오류: {e}")
+            if n == 0:
+                raise HTTPException(422, "조건식에 해당하는 행이 0건입니다")
+    rec = j.model_dump()
+    if row_ids is not None:
+        rec["row_ids"] = row_ids
+    return registry.append_judgment(rec)
+
+
+@app.post("/api/retrain")
+def retrain():
+    result = retrain_mod.run()
+    _state["engine"] = None          # 새 참조 지도 로드
+    return result
+
+
+@app.get("/api/preview_definition")
+def preview_definition(q: str):
+    """조건식이 몇 행에 해당하는지 미리보기 (승격 폼 도우미)."""
+    try:
+        m = pd.Series(table().eval(q)).fillna(False).astype(bool)
+    except Exception as e:
+        raise HTTPException(422, f"조건식 오류: {e}")
+    return {"n_rows": int(m.sum())}
+
+
+@app.get("/api/verify/{category}")
+def verify(category: str):
+    """성공 기준 검증 — 승격 카테고리가 재분류에서 자동 부여되는가.
+
+    검증 표본: 카테고리에 해당하지만 **참조 지도에 편입되지 않은** 행
+    (승격 행의 나머지 절반) → 재학습된 엔진으로 judge → 부여율 보고.
+    """
+    cats = registry.load_categories()
+    if category not in cats:
+        raise HTTPException(404, f"{category} 는 등록된 카테고리가 아닙니다")
+    t = table()
+    c = cats[category]
+    if c["label_mode"] == "definition":
+        m = pd.Series(t.eval(c["definition"])).fillna(False).astype(bool)
+    else:
+        store = pd.read_parquet(config.DATA / "unknown_store.parquet")
+        cluster = int(c["source_dossier"][1:]) - 1
+        m = pd.Series(False, index=t.index)
+        m.loc[store.loc[store["cluster"] == cluster, "row_id"]] = True
+    import joblib
+    art = joblib.load(config.ARTIFACTS / "reference.joblib")
+    in_ref = pd.Index(art.get("extra_ref_rows", {}).get(category, []))
+    cand = t.index[m].difference(in_ref)
+    if len(cand) == 0:
+        return {"category": category, "n_eval": 0,
+                "message": "참조 밖 해당 행이 없어 검증 불가"}
+    rng = np.random.default_rng(0)
+    if len(cand) > 500:
+        cand = pd.Index(rng.choice(cand.to_numpy(), 500, replace=False))
+    out = engine().judge(t.loc[cand])
+    assigned = float((out[category] == 1).mean()) if category in out else 0.0
+    return {"category": category, "n_eval": int(len(cand)),
+            "assigned_rate": round(assigned, 3),
+            "verdicts": out["verdict"].value_counts().to_dict(),
+            "mean_prob": round(float(out[f"p_{category}"].mean()), 3)
+            if f"p_{category}" in out else None}
