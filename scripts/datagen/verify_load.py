@@ -9,8 +9,11 @@
   그래서 DB 행 하나하나를 생성기가 남긴 정답지와 맞춰 본다.
 
 대상 범위
-  DB 에는 여러 벌이 함께 쌓여 있다. `src_file` 이 `<RUN_ID>_...` 로 시작하므로 그것으로
-  이번 벌만 골라 낸다 — 안 그러면 다른 벌의 행이 전부 "정답지에 없음"으로 잡힌다.
+  DB 에는 여러 벌이 함께 쌓여 있다. `src_file` 로 이번 벌만 골라 낸다 — 안 그러면
+  다른 벌의 행이 전부 "정답지에 없음"으로 잡힌다.
+
+  `LIKE '%/RUN_%'` 로 거르면 앞에 와일드카드가 붙어 인덱스를 못 탄다(200만 행을
+  통째로 훑는다). 그래서 해당하는 `src_file` 목록을 먼저 뽑고 `= ANY(...)` 로 넘긴다.
 
 조인 키
   (mmsi, frame, vsi_slot, channel, sentence_type)
@@ -51,8 +54,10 @@ FROM (
          vsi_second, vsi_slot, vsi_rssi, vsi_snr FROM ais_msg_3
 ) t
 JOIN ais_messages m ON m.id = t.source_id
-WHERE m.src_file LIKE %s
+WHERE m.src_file = ANY(%s)
 """
+
+SRC_SQL = "SELECT DISTINCT src_file FROM ais_messages WHERE src_file LIKE %s"
 
 
 def load_truth(path: Path) -> dict:
@@ -85,10 +90,17 @@ def main() -> int:
     print(f"  Msg 1·3 수신분 {len(truth):,}행")
 
     conn = psycopg2.connect(**dbconf.dsn())
+    with conn.cursor() as c0:
+        c0.execute(SRC_SQL, (f"%/{a.run_id}_%",))
+        files = [r[0] for r in c0.fetchall()]
+    if not files:
+        print(f"\033[31m✗ DB 에 {a.run_id} 의 파일이 없다\033[0m")
+        return 1
+    print(f"  대상 파일 {len(files)}개")
+
     cur = conn.cursor(name="verify")     # 서버 커서 — 64만 행을 한 번에 안 올린다
     cur.itersize = 50_000
-    # '<수신소>/<RUN_ID>_<날짜>_<시>.txt' — 다른 벌이 섞이지 않게 이 벌만 고른다
-    cur.execute(SQL, (f"%/{a.run_id}_%",))
+    cur.execute(SQL, (files,))
 
     st = Counter()
     for (mmsi, slot, rssi, snr, mtype, sent, ch,
