@@ -45,12 +45,21 @@ from aisint.engines.threat import rules as threat_rules  # noqa: E402
 OUT = ROOT / "output" / "datagen"
 TRUTH_DIR = OUT / "truth"
 
-# 룰베이스 9코드 (위협 5). events.parquet 의 code 값 그대로
+# 룰베이스 위반 코드. events.parquet 의 code 값 그대로
 RULE_CODES = ["RI_TOO_FAST", "RI_UNDER_REPORT", "RI_INTERVAL_BAD",
               "TIMEOUT_NOT_DECREMENTED", "TIMEOUT_REINIT_OUT_OF_RANGE",
-              "SLOT_NUM_MISMATCH", "SLOT_NUM_OFFSET_SYNC",
+              "SLOT_NUM_MISMATCH", "SLOT_NUM_OFFSET_SYNC", "SLOT_CHAIN_BAD",
               "CH_NO_ALTERNATION", "CH_SINGLE_CHANNEL",
-              "INTRUSION_OFFENSE", "FATDMA_INTRUSION"]
+              "INTRUSION_OFFENSE", "INTRUSION_HABITUAL", "FATDMA_INTRUSION"]
+
+# 학습 라벨에서 빼는 코드.
+#
+# FATDMA_INTRUSION — 생성 데이터에서 45만 건(전체의 86%)이 붙는다. 생성기의 Msg 20 이
+# 실제로 예약한 66슬롯 대신 <b>644슬롯</b>을 선언해서다(블록의 increment 가 1·4 라
+# 프레임 대부분이 예약으로 펼쳐진다). 선박이 그 자리를 정상적으로 쓰면 룰베이스는
+# 규격대로 침범이라고 본다 — 룰이 틀린 게 아니라 <b>생성기가 틀렸다</b>.
+# 이 라벨로 학습하면 ML 은 "거의 모든 행이 침범"을 배운다. 생성기를 고칠 때까지 뺀다.
+LABEL_EXCLUDE = {"FATDMA_INTRUSION"}
 THREAT_CODES = list(threat_rules.CODES)
 
 KEY_TIME = ["site_id", "mmsi", "vsi_time"]
@@ -90,14 +99,31 @@ def attach_rule_labels(X: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
     X = X.merge(b, on=KEY_FRAME, how="left")
 
     for c in RULE_CODES:
+        if c not in X.columns:
+            X[c] = 0
         X[c] = X[c].fillna(0).astype("int8")
     return X
+
+
+def _norm_key(d: pd.DataFrame) -> pd.DataFrame:
+    """조인 키의 dtype 을 맞춘다.
+
+    parquet 에서 온 문자열은 Arrow 백엔드(`ArrowStringArray`)라 numpy object 문자열과
+    같은 값이어도 merge 가 어긋난다 — 조용히 일부만 붙어 라벨이 비는 사고가 난다.
+    """
+    d = d.copy()
+    d["vsi_slot"] = d["vsi_slot"].astype("Int64")
+    d["channel"] = d["channel"].astype(str)
+    d["frame"] = pd.to_datetime(d["frame"])
+    return d
 
 
 def attach_threat_labels(X: pd.DataFrame) -> pd.DataFrame:
     t = pd.read_parquet(OUT / "threat_df.parquet")
     t = t[t.sentence_type == "VDM"]
     key = ["mmsi", "frame", "vsi_slot", "channel"]
+    X = _norm_key(X)
+    t = _norm_key(t)
     t = t[key + THREAT_CODES].drop_duplicates(subset=key)
     X = X.merge(t, on=key, how="left")
     for c in THREAT_CODES:
@@ -111,16 +137,114 @@ def attach_truth(X: pd.DataFrame) -> pd.DataFrame:
     t = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
     t = t[t.sentence_type == "VDM"].copy()
     t["frame"] = pd.to_datetime(t["frame"]) + pd.Timedelta(hours=9)   # UTC → KST
-    t["vsi_slot"] = t["vsi_slot"].astype("Int64")
+    t = _norm_key(t)
     key = ["mmsi", "frame", "vsi_slot", "channel"]
     t = t[key + ["anomaly_types", "vessel_labels", "split", "vessel_profile"]]
     t = t.drop_duplicates(subset=key)
-    X["vsi_slot"] = X["vsi_slot"].astype("Int64")
+    X = _norm_key(X)
     X = X.merge(t.rename(columns={"anomaly_types": "truth_msg",
                                   "vessel_labels": "truth_vessel"}),
                 on=key, how="left")
+    X["truth_matched"] = X["truth_msg"].notna()
     X["truth_msg"] = X["truth_msg"].fillna("")
     X["truth_vessel"] = X["truth_vessel"].fillna("")
+    return X
+
+
+def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
+    """룰이 <b>안 보는</b> 축을 넣는다 — 설계 §6-4.
+
+    기존 52개 feature 는 전부 룰베이스가 판정에 쓰는 것과 같은 축이다. 그것만으로
+    학습하면 ML 은 룰의 결정경계를 근사할 뿐이고, 룰이 침묵한 자리에서 집을 것이 없다.
+    실제로 그렇게 나왔다(첫 학습에서 ML 이 룰을 넘은 코드가 하나도 없었다).
+
+    여기 넣는 것은 규칙이 보지 않거나(신호 세기·항행수역) 규칙이 단일 문턱으로만 보는
+    (프레임 점유·time-out 분포) 축이다.
+    """
+    from aisint.engines.threat.geo import on_land
+
+    d = raw.sort_values(["mmsi", "vsi_time"])
+    g = d.groupby("mmsi")
+
+    # ── 신호 세기·잡음비 — 룰베이스는 RSSI 를 판정에 쓰지 않는다
+    feat = pd.DataFrame(index=d.index)
+    feat["rssi"] = d.vsi_rssi.astype(float)
+    feat["snr"] = d.vsi_snr.astype(float)
+    for w in (20, 100):
+        feat[f"rssi_std_{w}"] = g["vsi_rssi"].transform(
+            lambda s, w=w: s.astype(float).rolling(w, min_periods=5).std())
+        feat[f"rssi_mean_{w}"] = g["vsi_rssi"].transform(
+            lambda s, w=w: s.astype(float).rolling(w, min_periods=5).mean())
+    feat["rssi_dev"] = feat["rssi"] - feat["rssi_mean_100"]
+
+    # ── 항행수역 — 좌표가 격자 밖인가
+    m = d.lat.notna() & d.lon.notna()
+    land = pd.Series(0.0, index=d.index)
+    if m.any():
+        land.loc[d.index[m]] = on_land(d.loc[m, "lat"].values,
+                                       d.loc[m, "lon"].values).astype(float)
+    feat["on_land_cell"] = land
+    feat["on_land_rate"] = land.groupby(d.mmsi).transform("mean")
+
+    # ── 프레임 점유 — 이 국이 이 프레임에서 몇 슬롯을 쓰나
+    feat["slots_in_frame"] = d.groupby(["mmsi", "frame"])["vsi_slot"].transform("size")
+    feat["frame_load"] = d.groupby("frame")["vsi_slot"].transform("size")
+
+    # ── time-out 분포 — 규칙은 단일 문턱만 본다
+    hi = (d.slot_timeout >= 3).astype(float)
+    feat["timeout_hi_40"] = hi.groupby(d.mmsi).transform(
+        lambda s: s.rolling(40, min_periods=10).mean())
+    feat["timeout_hi_all"] = hi.groupby(d.mmsi).transform("mean")
+
+    # ── 슬롯 오프셋이 37.5 의 배수인가 (시계 오차의 지문)
+    diff = (d.vsi_slot - d.sub_message) % 2250
+    signed = np.where(diff > 1125, diff - 2250, diff)
+    k = np.round(signed / 37.5)
+    feat["sync_mult_dev"] = np.abs(signed - k * 37.5)
+    feat["sync_mult_k"] = k
+
+    # ── 신규 MMSI 출현률 — 가짜 선박 무리
+    first = d.groupby("mmsi")["frame"].transform("min")
+    is_new = (d.frame == first).astype(float)
+    feat["new_mmsi_in_frame"] = is_new.groupby(d.frame).transform("sum")
+    span = (d.groupby("mmsi")["frame"].transform("max")
+            - d.groupby("mmsi")["frame"].transform("min")).dt.total_seconds() / 60.0
+    feat["residency_min"] = span
+
+    feat = feat.reindex(raw.index)
+    out = X.copy()
+    for c in feat.columns:
+        out[c] = feat[c].to_numpy()
+    return out
+
+
+def restratify(X: pd.DataFrame, codes: list[str], seed: int = 42) -> pd.DataFrame:
+    """MMSI 단위 층화 재분할 — 생성기 split 을 그대로 쓰면 test 에 양성이 거의 없다.
+
+    생성기는 위반을 배정할 때 split 을 고려하지 않는다. 그 결과 위반 선박이 train·
+    valid 로 쏠려 test 선박이 40척, 양성이 코드당 0~4건까지 떨어졌다 — 그 수치로는
+    아무것도 못 잰다. (kNN 트랙도 같은 문제를 로드맵 0번으로 잡아 두었다.)
+
+    그래서 <b>선박이 가진 라벨 조합</b>을 층으로 삼아 6:2:2 로 다시 나눈다. 분할이
+    MMSI 단위인 것은 그대로다 — 같은 배가 train 과 test 에 동시에 있으면 안 된다
+    (CLAUDE.md 불변 규칙).
+    """
+    rng = np.random.default_rng(seed)
+    per = X.groupby("mmsi")[codes].max()
+    stratum = per.astype(int).astype(str).agg("".join, axis=1)
+
+    assign = {}
+    for key, grp in stratum.groupby(stratum):
+        m = np.array(grp.index.to_numpy(), copy=True)
+        rng.shuffle(m)
+        n = len(m)
+        n_tr = max(1, int(round(n * 0.6)))
+        n_va = max(0, int(round(n * 0.2)))
+        # 층에 배가 한둘뿐이면 train 을 우선 채운다 — 참조 지도가 비면 안 된다
+        for i, mm in enumerate(m):
+            assign[mm] = "train" if i < n_tr else ("valid" if i < n_tr + n_va else "test")
+    X["split_gen"] = X["split"]
+    X["split"] = X["mmsi"].map(assign).fillna("train")
     return X
 
 
@@ -131,19 +255,26 @@ def main() -> int:
 
     df = enrich(df, sites)
     X = build_features(df)
-    print(f"  feature {X.shape[1]}열")
+    n0 = X.shape[1]
+    # build_features 는 정렬 후 index 를 재설정한다. 같은 순서로 맞춰 붙인다.
+    raw = df.sort_values(["site_id", "mmsi", "vsi_time"]).reset_index(drop=True)
+    X = add_threat_features(X, raw)
+    print(f"  feature {n0}열 + 위협용 {X.shape[1]-n0}열")
 
     ev = pd.read_parquet(OUT / "events.parquet")
     X = attach_rule_labels(X, ev)
     X = attach_threat_labels(X)
     X = attach_truth(X)
 
-    codes = RULE_CODES + THREAT_CODES
+    codes = [c for c in RULE_CODES + THREAT_CODES if c not in LABEL_EXCLUDE]
+    X = restratify(X, codes)
     print(f"\n  {'라벨':30s} {'양성':>10s}")
     for c in codes:
         print(f"  {c:30s} {int(X[c].sum()):>10,}")
     print(f"\n  split {X['split'].value_counts().to_dict()}")
-    print(f"  정답지 붙은 행 {X.truth_msg.ne('').mean()*100:.1f}%")
+    print(f"  정답지가 붙은 행   {X.truth_matched.mean()*100:.1f}%  "
+          f"(조인 성공률 — 100% 여야 한다)")
+    print(f"  그중 이상 라벨 보유 {X.truth_msg.ne('').mean()*100:.1f}%")
 
     OUT.mkdir(parents=True, exist_ok=True)
     X.to_parquet(OUT / "ml_table.parquet", index=False)

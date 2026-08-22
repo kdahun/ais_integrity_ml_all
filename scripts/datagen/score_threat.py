@@ -45,8 +45,10 @@ CODE_TO_CRITERION = {
 KEY = ["mmsi", "frame", "vsi_slot", "channel"]
 
 
-def load_truth() -> pd.DataFrame:
+def load_truth(runs: list[str] | None = None) -> pd.DataFrame:
     files = sorted(TRUTH_DIR.glob("*.parquet"))
+    if runs:
+        files = [f for f in files if f.stem in runs]
     if not files:
         sys.exit(f"정답지가 없다: {TRUTH_DIR}")
     t = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
@@ -57,9 +59,10 @@ def load_truth() -> pd.DataFrame:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=OUT / "score_threat.json")
+    ap.add_argument("--runs", nargs="*", help="이 벌의 정답지만 쓴다 (기본 전부)")
     a = ap.parse_args()
 
-    truth = load_truth()
+    truth = load_truth(a.runs)
     judged = pd.read_parquet(OUT / "threat_df.parquet")
     print(f"판정   {len(judged):,}행")
 

@@ -57,8 +57,10 @@ VESSEL_MIN_MSG = 50        # 이보다 적게 들은 배는 판정하지 않는�
 VESSEL_RATE = 0.05         # 위반율이 이 이상이면 그 배를 위반으로 본다
 
 
-def load_truth() -> pd.DataFrame:
+def load_truth(runs: list[str] | None = None) -> pd.DataFrame:
     files = sorted(TRUTH_DIR.glob("*.parquet"))
+    if runs:
+        files = [f for f in files if f.stem in runs]
     if not files:
         sys.exit(f"정답지가 없다: {TRUTH_DIR}\n  to_txt.py 를 먼저 돌릴 것")
     print(f"정답지 {len(files)}벌: {', '.join(f.stem for f in files)}")
@@ -68,9 +70,10 @@ def load_truth() -> pd.DataFrame:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=OUT / "score_rules.json")
+    ap.add_argument("--runs", nargs="*", help="이 벌의 정답지만 쓴다 (기본 전부)")
     a = ap.parse_args()
 
-    truth = load_truth()
+    truth = load_truth(a.runs)
     truth = truth[truth.station_role == "SHIP"]            # 기지국은 채점 대상이 아니다
     df = pd.read_parquet(OUT / "df.parquet")
     ev = pd.read_parquet(OUT / "events.parquet")

@@ -35,7 +35,7 @@ from aisint.core.features import FEATURE_EXCLUDE  # noqa: E402
 
 # 학습에서 반드시 빼는 것 — 라벨 자체, 정답지, 메타
 DROP_ALWAYS = {"mmsi", "vsi_time", "frame", "site_id", "channel", "vsi_slot",
-               "truth_msg", "truth_vessel", "split", "vessel_profile",
+               "truth_msg", "truth_vessel", "truth_matched", "split", "split_gen", "vessel_profile",
                "msg_type", "segment_id"}
 MIN_POSITIVE = 200          # 이보다 적은 양성은 학습하지 않는다
 
