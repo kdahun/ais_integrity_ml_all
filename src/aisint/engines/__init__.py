@@ -31,8 +31,13 @@ def _rulebase() -> Detector:
     return RulebaseDetector()
 
 
+def _threat() -> Detector:
+    from .threat.adapter import ThreatDetector
+    return ThreatDetector()
+
+
 _FACTORIES: dict[str, Callable[[], Detector]] = {
-    "knn": _knn, "xgb": _xgb, "rulebase": _rulebase,
+    "knn": _knn, "xgb": _xgb, "rulebase": _rulebase, "threat": _threat,
 }
 _CACHE: dict[str, Detector] = {}
 

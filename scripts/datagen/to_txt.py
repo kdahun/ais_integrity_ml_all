@@ -17,6 +17,11 @@
   · 맨 앞 시각은 KST naive — 적재기와 판정기 조회 SQL 이 그 전제로 쓰였다
   · VDM 과 그 짝인 VSI 는 같은 시각을 쓴다
 
+정답지는 따로 뽑아 둔다
+  DB 에는 안 넣지만(누설 방지) 채점에는 필요하다. manifest 는 벌당 81MB 라 적재 후
+  지우게 되므로, 채점에 쓸 열만 골라 `output/datagen/truth/<RUN_ID>.parquet` 으로
+  남긴다. 이걸 룰베이스·ML 판정과 조인해 재현율을 낸다.
+
 무엇을 넣고 무엇을 빼나
   · `received:true` 만 넣는다. 유실분(received:false)이 DB 에 들어가면 "탐지 실패"와
     "관측 한계"를 가를 수 없게 된다 — manifest 에는 그대로 남아 있다
@@ -42,6 +47,8 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
+
 # 생성기 ReceiverSite enum 과 1:1. 코드는 실해역 sites.yaml 과 같은 이름을 쓴다
 # (site 1·2 는 실제로 같은 지점이다) — 나중에 두 DB 를 나란히 볼 때 헷갈리지 않게.
 SITES = {
@@ -56,6 +63,12 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_GEN = Path(os.getenv("AISINT_GENERATOR_OUT",
                              REPO.parent / "integrity_msg_generator_datagen" / "out"))
 DEFAULT_OUT = REPO / "data" / "datagen"
+TRUTH_DIR = REPO / "output" / "datagen" / "truth"
+
+# 채점에 쓰는 열만 남긴다. 나머지(nmea·좌표·속도 등)는 DB 에 이미 있다.
+TRUTH_COLS = ["run_id", "mmsi", "msg_type", "vsi_time", "frame", "vsi_slot",
+              "channel", "sentence_type", "station_role", "vessel_profile",
+              "split", "anomaly_types", "vessel_labels"]
 
 
 def manifest_path(gen_dir: Path, run_id: str) -> Path:
@@ -88,7 +101,7 @@ def write_sites_yaml(out_dir: Path, used: set[int]) -> None:
     (out_dir / "sites.yaml").write_text("\n".join(lines), encoding="utf-8")
 
 
-def convert(run_id: str, gen_dir: Path, out_dir: Path) -> int:
+def convert(run_id: str, gen_dir: Path, out_dir: Path, truth_only: bool = False) -> int:
     src = manifest_path(gen_dir, run_id)
     print(f"읽는 중: {src}")
 
@@ -96,6 +109,7 @@ def convert(run_id: str, gen_dir: Path, out_dir: Path) -> int:
     stat = Counter()
     used_sites: set[int] = set()
     prev_ts: datetime | None = None
+    truth: list[dict] = []
 
     opener = gzip.open if src.suffix == ".gz" else open
     with opener(src, "rt", encoding="utf-8") as f:
@@ -126,25 +140,39 @@ def convert(run_id: str, gen_dir: Path, out_dir: Path) -> int:
             code = SITES[sid][0]
             key = (code, f"{kst:%Y-%m-%d_%H}")
 
-            fh = handles.get(key)
-            if fh is None:
+            fh = handles.get(key) if not truth_only else None
+            if fh is None and not truth_only:
                 d = out_dir / code
                 d.mkdir(parents=True, exist_ok=True)
                 fh = handles[key] = (d / f"{run_id}_{key[1]}.txt").open(
                     "w", encoding="utf-8")
 
-            fh.write(f"{ts}\t{nmea}\n")
+            if fh is not None:
+                fh.write(f"{ts}\t{nmea}\n")
             stat[row.get("sentence_type", "VDM")] += 1
+            truth.append({k: row.get(k) for k in TRUTH_COLS})
 
             # VDO 는 유선 사본이라 짝이 되는 VSI 가 없다
             vsi = row.get("vsi_nmea")
             if vsi:
-                fh.write(f"{ts}\t{vsi}\n")
+                if fh is not None:
+                    fh.write(f"{ts}\t{vsi}\n")
                 stat["VSI"] += 1
 
     for fh in handles.values():
         fh.close()
-    write_sites_yaml(out_dir, used_sites)
+    if not truth_only:
+        write_sites_yaml(out_dir, used_sites)
+
+    # 정답지 — 채점 전용. DB 에는 넣지 않는다(§0-2 누설 차단)
+    TRUTH_DIR.mkdir(parents=True, exist_ok=True)
+    t = pd.DataFrame(truth)
+    t["vsi_time"] = pd.to_datetime(t["vsi_time"].str.replace("Z", "", regex=False))
+    t["frame"] = pd.to_datetime(t["frame"].str.replace("Z", "", regex=False))
+    t["anomaly_types"] = t["anomaly_types"].map(lambda v: "|".join(v or []))
+    t["vessel_labels"] = t["vessel_labels"].map(lambda v: "|".join(v or []))
+    t.to_parquet(TRUTH_DIR / f"{run_id}.parquet", index=False)
+    print(f"정답지 {len(t):,}행 → {TRUTH_DIR / (run_id + '.parquet')}")
 
     print(f"\n파일 {len(handles)}개 → {out_dir}")
     for k in ("행", "유실(제외)", "nmea 없음(제외)", "VDM", "VDO", "VSI", "시간 역행"):
@@ -166,9 +194,12 @@ def main() -> int:
                     help=f"생성기 out 디렉터리 (기본 {DEFAULT_GEN})")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT,
                     help=f"TXT 를 쓸 곳 (기본 {DEFAULT_OUT})")
+    ap.add_argument("--truth-only", action="store_true",
+                    help="TXT 는 만들지 않고 정답지 parquet 만 뽑는다 "
+                         "(이미 적재한 벌의 채점 자료를 되살릴 때)")
     a = ap.parse_args()
     for run in a.run_id:
-        convert(run, a.gen_dir, a.out_dir)
+        convert(run, a.gen_dir, a.out_dir, a.truth_only)
     return 0
 
 
