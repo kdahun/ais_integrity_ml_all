@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""생성기 manifest → 실해역 수집 파일과 같은 형식의 TXT.
+
+    scripts/datagen/to_txt.py fix_v2
+
+이걸 왜 거치나
+  적재기(load_ais_raw.py)는 실해역 수집 파일을 읽도록 만들어졌고, 그 코드는 실측으로
+  검증됐다. 새로 적재기를 짜는 대신 **생성 데이터를 그 형식으로 맞춘다** — 멀티파트
+  조립·VSI 짝짓기·타입별 22개 테이블 파싱을 그대로 물려받는다.
+
+내보내는 형식 (실해역 `AIS_실해역_데이터/kmou/*.txt` 와 동일)
+
+    20200204 09:06:17.5990\t!AIVDM,1,1,3,A,177KI=00089>vAnD0L01=r`h0D@d,0*61
+    20200204 09:06:17.5990\t$AIVSI,0,3,000617.59,660,-79,22*7B
+
+  · 구분자는 탭 1개. 탭이 없는 줄은 적재기가 버린다
+  · 맨 앞 시각은 KST naive — 적재기와 판정기 조회 SQL 이 그 전제로 쓰였다
+  · VDM 과 그 짝인 VSI 는 같은 시각을 쓴다
+
+무엇을 넣고 무엇을 빼나
+  · `received:true` 만 넣는다. 유실분(received:false)이 DB 에 들어가면 "탐지 실패"와
+    "관측 한계"를 가를 수 없게 된다 — manifest 에는 그대로 남아 있다
+  · VDO 는 넣는다. 해안국 자기 송신 기록이라 사칭 판정의 직접 증거다.
+    무선이 아니라 유선 사본이므로 짝이 되는 VSI 가 없다(수신 품질이 없다)
+  · 정답지(anomaly_types·split 등)는 넣지 않는다. 전파에 실리는 정보가 아니고,
+    DB 에 있으면 룰베이스가 실수로 feature 로 읽을 수 있다
+
+파일 나누기
+  <out>/<수신소>/<RUN_ID>_<날짜>_<시>.txt
+
+  적재기는 `src_file` 단위로 "이미 넣었는지"를 판단한다. RUN_ID 가 파일명에 들어가므로
+  시드가 다른 여러 벌을 --rebuild 없이 그냥 쌓을 수 있다.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import os
+import sys
+from collections import Counter
+from datetime import datetime, timedelta
+from pathlib import Path
+
+# 생성기 ReceiverSite enum 과 1:1. 코드는 실해역 sites.yaml 과 같은 이름을 쓴다
+# (site 1·2 는 실제로 같은 지점이다) — 나중에 두 DB 를 나란히 볼 때 헷갈리지 않게.
+SITES = {
+    1: ("busan_station", "부산역 인근 호텔", 35.111937, 129.040026),
+    2: ("kmou", "국립한국해양대학교 아치캠퍼스", 35.080500, 129.088600),
+    7: ("yeosu_dolsan", "여수 돌산", 34.730406, 127.738480),
+    8: ("yeosu_hotel", "여수 호텔", 34.757351, 127.663402),
+}
+
+KST = timedelta(hours=9)
+REPO = Path(__file__).resolve().parents[2]
+DEFAULT_GEN = Path(os.getenv("AISINT_GENERATOR_OUT",
+                             REPO.parent / "integrity_msg_generator_datagen" / "out"))
+DEFAULT_OUT = REPO / "data" / "datagen"
+
+
+def manifest_path(gen_dir: Path, run_id: str) -> Path:
+    for suffix in (".manifest.jsonl.gz", ".manifest.jsonl"):
+        p = gen_dir / f"{run_id}{suffix}"
+        if p.exists():
+            return p
+    sys.exit(f"manifest 가 없다: {gen_dir}/{run_id}.manifest.jsonl[.gz]")
+
+
+def write_sites_yaml(out_dir: Path, used: set[int]) -> None:
+    """적재기가 읽는 장소 카탈로그. 선언 안 된 폴더가 있으면 적재가 거부된다."""
+    lines = [
+        "# 생성 데이터의 수신소 — generator 의 ReceiverSite enum 과 1:1.",
+        "# scripts/datagen/to_txt.py 가 만든다. 손으로 고치지 말 것.",
+        "",
+        "sites:",
+    ]
+    for sid in sorted(used):
+        code, name, lat, lon = SITES[sid]
+        lines += [
+            f"  - code: {code}",
+            f"    name: {name}",
+            f"    lat: {lat}",
+            f"    lon: {lon}",
+            f"    antenna_h_m: null",
+            f"    note: 생성 데이터 (generator site_id={sid})",
+            "",
+        ]
+    (out_dir / "sites.yaml").write_text("\n".join(lines), encoding="utf-8")
+
+
+def convert(run_id: str, gen_dir: Path, out_dir: Path) -> int:
+    src = manifest_path(gen_dir, run_id)
+    print(f"읽는 중: {src}")
+
+    handles: dict[tuple[str, str], object] = {}
+    stat = Counter()
+    used_sites: set[int] = set()
+    prev_ts: datetime | None = None
+
+    opener = gzip.open if src.suffix == ".gz" else open
+    with opener(src, "rt", encoding="utf-8") as f:
+        for line in f:
+            row = json.loads(line)
+            stat["행"] += 1
+            if not row.get("received"):
+                stat["유실(제외)"] += 1
+                continue
+
+            nmea = row.get("nmea")
+            if not nmea:
+                stat["nmea 없음(제외)"] += 1
+                continue
+
+            # vsi_time 은 UTC. 적재기·조회 SQL 은 KST naive 를 전제한다
+            utc = datetime.strptime(row["vsi_time"], "%Y-%m-%dT%H:%M:%S.%fZ")
+            kst = utc + KST
+            if prev_ts is not None and kst < prev_ts:
+                stat["시간 역행"] += 1
+            prev_ts = kst
+            ts = f"{kst:%Y%m%d %H:%M:%S}.{kst.microsecond // 100:04d}"
+
+            sid = row["site_id"]
+            if sid not in SITES:
+                sys.exit(f"모르는 site_id={sid} — SITES 에 추가할 것")
+            used_sites.add(sid)
+            code = SITES[sid][0]
+            key = (code, f"{kst:%Y-%m-%d_%H}")
+
+            fh = handles.get(key)
+            if fh is None:
+                d = out_dir / code
+                d.mkdir(parents=True, exist_ok=True)
+                fh = handles[key] = (d / f"{run_id}_{key[1]}.txt").open(
+                    "w", encoding="utf-8")
+
+            fh.write(f"{ts}\t{nmea}\n")
+            stat[row.get("sentence_type", "VDM")] += 1
+
+            # VDO 는 유선 사본이라 짝이 되는 VSI 가 없다
+            vsi = row.get("vsi_nmea")
+            if vsi:
+                fh.write(f"{ts}\t{vsi}\n")
+                stat["VSI"] += 1
+
+    for fh in handles.values():
+        fh.close()
+    write_sites_yaml(out_dir, used_sites)
+
+    print(f"\n파일 {len(handles)}개 → {out_dir}")
+    for k in ("행", "유실(제외)", "nmea 없음(제외)", "VDM", "VDO", "VSI", "시간 역행"):
+        if stat[k]:
+            print(f"  {k:16s} {stat[k]:>10,}")
+    if stat["VDM"] != stat["VSI"]:
+        print(f"  ⚠ VDM {stat['VDM']:,} ≠ VSI {stat['VSI']:,} — 짝이 없는 VDM 이 있다")
+    if stat["시간 역행"]:
+        print(f"  ⚠ 시각이 역행하는 줄이 있다 — 생성기 쪽을 볼 것")
+    print(f"  수신소 {len(used_sites)}곳: "
+          f"{', '.join(SITES[s][0] for s in sorted(used_sites))}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("run_id", nargs="+", help="생성기 RUN_ID (여러 개 가능)")
+    ap.add_argument("--gen-dir", type=Path, default=DEFAULT_GEN,
+                    help=f"생성기 out 디렉터리 (기본 {DEFAULT_GEN})")
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT,
+                    help=f"TXT 를 쓸 곳 (기본 {DEFAULT_OUT})")
+    a = ap.parse_args()
+    for run in a.run_id:
+        convert(run, a.gen_dir, a.out_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
