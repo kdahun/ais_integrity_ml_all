@@ -28,10 +28,11 @@ generator ──▶ TXT ──▶ ais_datagen_db ──┬─▶ 룰베이스 9�
 | 2 · manifest → TXT | ✅ `to_txt.py` |
 | 3 · 새 DB 적재 | ✅ `ais_datagen_db` 3벌 · 2,025,004행 · 972MB |
 | 4 · 적재 검증 | ✅ DB 행이 정답지와 100% 일치 |
-| 5 · 룰베이스 채점 | 진행 |
-| 6 · threat 엔진 11코드 | ✅ 6/11 기준 통과 (§3) |
-| 7 · ML 학습·채점 | 진행 |
-| 8 · 실해역 적용 · Unknown 군집화 | 진행 |
+| 5 · 룰베이스 채점 | ✅ **큰 문제 둘 발견** (§4) |
+| 6 · threat 엔진 11코드 | ✅ 7/11 기준 통과 (§3) |
+| 7 · ML 학습·채점 | ✅ ML 은 아직 룰을 못 넘는다 (§5) |
+| 8 · 실해역 적용 | ✅ 일반화 실패 — 과검출 (§6) |
+| 9 · Unknown 군집화 | ✅ **룰이 0건 잡은 코드를 되찾았다** (§7) |
 
 ---
 
@@ -102,20 +103,25 @@ VDM↔VSI 인접 짝     4.3% → 100%      짝 못 찾음  67,752 → 0
 | `INTERROGATION_FLOOD` | 99.8% | 100.0% | ✅ |
 | `GHOST_FLEET` | 98.3% | 100.0% | ✅ |
 | `ON_LAND` | 98.8% | 63.1% | ✅ |
-| `CONTROL_SPOOF_STATION` | 89.5% | 100.0% | ✅ |
+| `CONTROL_SPOOF_STATION` | 95.8% | 100.0% | ✅ |
 | `SLOT_FLOOD` | 100.0% | 82.2% | ✅ |
-| `SPOOF_STATIC_TX` | 98.3% | 28.2% | ✗ |
-| `TIMEOUT_DIST_BAD` | 91.6% | 16.2% | ✗ |
-| `SLOT_SYNC_OFFSET_DIST` | 72.4% | 35.8% | ✗ |
-| `SPOOF_POSITION` | 70.2% | 6.2% | ✗ |
-| `SLOT_RESELECT_OUT_OF_SI` | 51.5% | 3.6% | ✗ |
+| `SPOOF_STATIC_TX` | 98.8% | 32.5% | ✗ |
+| `TIMEOUT_DIST_BAD` | 89.2% | 13.3% | ✗ |
+| `SLOT_SYNC_OFFSET_DIST` | 97.4% | 81.0% | ✅ |
+| `SPOOF_POSITION` | 48.1% | 11.8% | ✗ |
+| `SLOT_RESELECT_OUT_OF_SI` | 51.3% | 3.1% | ✗ |
 
-**여섯은 통과, 다섯은 못 넘는다.** 그리고 못 넘는 다섯은 **문턱을 어떻게 잡아도 안
+**일곱은 통과, 넷은 못 넘는다.** 그리고 못 넘는 다섯은 **문턱을 어떻게 잡아도 안
 넘는다** — 훑어 보면 F1 곡선이 평평하다. 이것들은 "값이 선을 넘었나"가 아니라
 "분포가 다른가"라서, 결정적 규칙의 문제가 아니라 **ML 이 맡을 자리**라는 뜻이다.
 
-> ⚠ 정밀도가 낮은 다섯은 그대로 **잘못된 양성 라벨**이 된다. ML 학습에서 가중을
-> 낮추거나 제외해야 한다 — §7 열린 질문 1.
+> ⚠ 정밀도가 낮은 넷은 그대로 **잘못된 양성 라벨**이 된다. ML 학습에서 가중을
+> 낮추거나 제외해야 한다 — §8 열린 질문 1.
+
+> 📌 **한 벌로 재면 `SLOT_SYNC_OFFSET_DIST` 가 72%/36% → 97%/81% 로 뛴다.**
+> 세 벌을 합쳐 재던 때는 같은 MMSI 가 벌마다 다른 시계 오차를 갖는데 선박 단위로
+> 묶어 버려 지문이 희석됐다. **선박 단위 집계는 반드시 벌(또는 날짜) 안에서 해야
+> 한다** — 여러 벌을 쌓아 학습할 때 그대로 사고가 난다.
 
 ### 규칙을 짜며 확인한 것
 
@@ -127,3 +133,297 @@ VDM↔VSI 인접 짝     4.3% → 100%      짝 못 찾음  67,752 → 0
   고장 7.9 dB / 정상 10.2 dB 로 겹쳤다 — 이동창으로 봐야 주입 구간이 도드라진다.
 - 가짜 선박은 "무리로 등장"만으로 부족하다. 관측 시작 시점에는 정상 배도 한꺼번에
   나타난다 — **재적 길이**(20분 이하)가 갈라 준다.
+
+---
+
+## 4. 룰베이스를 생성 데이터에 돌려 보니 — 두 가지 큰 문제
+
+`fix_v5`(535,630행)에 기존 룰베이스를 그대로 돌렸다. 결과가 실해역과 전혀 달랐다.
+
+```
+FATDMA_INTRUSION       459,712 건   ← 전체 행의 86%
+SLOT_UNVERIF_PENDING   456,997
+RI_TOO_FAST             43,137
+SLOT_NUM_MISMATCH       33,324
+SLOT_NUM_OFFSET_SYNC     3,947
+RI_INTERVAL_BAD             11
+CH_SINGLE_CHANNEL           14
+…
+RI_UNDER_REPORT              0    ← 생성기는 주입했는데 룰은 0건
+TIMEOUT_NOT_DECREMENTED      0    ← 〃
+TIMEOUT_REINIT_OUT_OF_RANGE  0    ← 〃
+CH_NO_ALTERNATION            0    ← 〃
+INTRUSION_OFFENSE            0    ← 〃
+```
+
+### 4-1. 🔴 생성기 Msg 20 이 실제 예약의 10배를 선언한다
+
+생성기 로그는 **"기지국 3곳 / 슬롯 66개를 선박 탐색에서 제외"** 라고 찍는다. 그런데
+그 기지국이 방송하는 Msg 20 을 규격대로 펼쳐 보면 **644슬롯**(프레임의 28.6%)이
+예약으로 선언돼 있다.
+
+```
+offset1=1399  number1=1  increment1=1     ← "1슬롯을 1슬롯마다 반복" = 프레임 전체
+offset4=1125  number4=1  increment4=4
+```
+
+선박이 그 자리를 정상적으로 쓰면 룰베이스는 **규격대로** 침범이라고 본다.
+**룰이 틀린 게 아니라 생성기가 틀렸다.** 예약 블록의 `increment` 는 그 시리즈의
+반복 간격인데, 실제로 쓰지 않는 자리까지 선언하고 있다.
+
+→ 생성기 `Msg20Calculator` 가 `s.slots(chA)` 로 실제 배정한 자리만 선언하도록 고쳐야
+한다. 그때까지 `FATDMA_INTRUSION` 은 ML 라벨에서 제외했다.
+
+### 4-2. 🔴 룰베이스가 주입된 위반 다섯을 하나도 못 잡는다
+
+`RI_UNDER_REPORT` · `TIMEOUT_NOT_DECREMENTED` · `TIMEOUT_REINIT_OUT_OF_RANGE` ·
+`CH_NO_ALTERNATION` · `INTRUSION_OFFENSE` 가 **0건**이다. 생성기는 이 다섯을 분명히
+주입했고(정답지에 라벨이 있다), 생성기 저장소의 Java 채점기(`ScoreManifestMain`)는
+같은 데이터에서 91~100% 검출을 보고했다.
+
+**둘 중 하나가 틀렸다.**
+
+- Java 채점기가 `logic.py` 를 옮긴 것인데 실제 Python 룰베이스와 판정이 다르다, 또는
+- Python 룰베이스가 실해역 전제(수신 환경·FATDMA 표·보고주기 분포)에 묶여 있어
+  생성 데이터에서는 조건이 성립하지 않는다
+
+`TIMEOUT_REINIT_OUT_OF_RANGE` 는 후자가 확실하다 — 설계 §7-1 에서 이미 확인한
+"같은 슬롯 연속 두 프레임" 요구 때문에 기회의 99.6% 를 놓친다. 나머지 넷은
+**다음 주에 하나씩 확인해야 한다.** 이것이 지금 가장 중요한 미해결 항목이다.
+
+---
+
+## 5. ML 학습·채점 — 아직 룰을 못 넘는다
+
+### 5-1. 도중에 고친 것 둘
+
+**① 분할이 쓸 수 없는 상태였다.** 생성기는 위반을 배정할 때 split 을 보지 않는다.
+그 결과 test 가 선박 40척, 코드당 양성 0~4건이 되어 아무것도 못 쟀다.
+
+```
+             수정 전                     수정 후 (라벨 조합으로 층화, MMSI 단위 6:2:2)
+train        384척                       378척
+valid         65척                       115척
+test          40척  ← 양성 0~4건          116척  ← 양성 670~7,798건
+```
+
+kNN 트랙이 로드맵 0번으로 잡아 둔 "양성률 비대칭"과 같은 문제다.
+
+**② feature 가 룰이 보는 것과 같았다.** 기존 52개는 전부 룰베이스가 판정에 쓰는
+축이라, ML 은 룰의 결정경계를 근사할 뿐 룰이 침묵한 자리에서 집을 것이 없었다.
+설계 §6-4 가 예측한 그대로다. 룰이 안 보는 축 17개를 더했다 — RSSI·SNR 이동통계,
+항행수역 격자, 프레임 점유, time-out 분포, 슬롯 오프셋의 37.5 배수 여부, 신규 MMSI
+출현률, 재적 길이.
+
+### 5-2. 결과 (test 75,639행 · 116척)
+
+| 코드 | 룰 검출 | ML 검출 | ★ ML만 맞춤 | 오탐 |
+|---|---:|---:|---:|---:|
+| `SLOT_RESELECT_OUT_OF_SI` | 50.9% | **89.7%** | **258** | 4,168 |
+| `SLOT_NUM_MISMATCH` | 100.0% | 99.1% | 0 | 0 |
+| `GHOST_FLEET` | 100.0% | 100.0% | 0 | 78 |
+| `SLOT_SYNC_OFFSET_DIST` | 100.0% | 94.6% | 0 | 30,741 |
+| `SLOT_FLOOD` | 100.0% | 59.2% | 0 | 396 |
+| `ON_LAND` | 100.0% | 50.6% | 0 | 2,794 |
+| `SPOOF_STATIC_TX` | 95.9% | 16.9% | 0 | 327 |
+| `TIMEOUT_DIST_BAD` | 91.5% | 0.0% | 0 | 1,562 |
+| `SPOOF_POSITION` | 0.0% | 8.0% | 32 | 9,458 |
+
+```
+★ 룰이 침묵한 자리에서 ML 이 집은 정답   329건
+  그 자리에서 헛집은 것                50,500건
+  정밀도                                 0.6%
+```
+
+**ML 이 이긴 곳은 룰이 약한 곳뿐이다.** `SLOT_RESELECT_OUT_OF_SI` 는 룰이 50.9%
+밖에 못 잡는데 ML 이 89.7% 를 잡았고, 룰이 침묵한 자리에서 258건을 되찾았다.
+반대로 룰이 결정적으로 강한 코드(`SLOT_NUM_MISMATCH`·`GHOST_FLEET`)는 따라가기만 한다.
+
+라벨이 룰에서 오는 한 이건 당연한 결과다. 넘어서려면 **라벨 자체가 더 정확해져야
+한다** — 지금 threat 규칙 넷의 정밀도가 3~33% 라 그만큼이 잘못된 양성으로 들어간다.
+
+---
+
+## 6. 실해역 적용 — 일반화 실패
+
+실해역 989,129행에 그대로 적용했다. **읽기만 한다** — 실해역 DB 에 접속하지 않고
+`output/shared/{df,events}.parquet` 를 쓴다.
+
+```
+룰이 위반으로 본 행         391,936  (39.62%)
+룰이 아무 코드도 안 붙인 행  597,193  (60.38%)   ← 미분류
+그중 ML 이 집은 행           384,655  (64.41%)
+```
+
+**미분류의 64% 를 집는다는 것은 발견이 아니라 과검출이다.** 코드별로 봐도 생성
+데이터에 없던 규모가 나온다 — `SLOT_SYNC_OFFSET_DIST` 415,582건(42%),
+`ON_LAND` 250,028건(25%). 실해역에서 배 4척 중 1척이 육지 위에 있을 리 없다.
+
+원인은 §5 의 낮은 라벨 정밀도가 그대로 이어진 것이고, 여기에 **분포 이동**이 겹친다.
+생성 데이터의 RSSI·슬롯 점유·보고주기 분포가 실해역과 같지 않다.
+
+> ⚠ 실해역에는 정답이 없어 이 표만으로는 발견인지 오탐인지 가릴 수 없다. 정량은
+> 생성 데이터에서만 난다. **발표·보고에 쓸 때 이 한계를 정확히 써야 한다.**
+
+---
+
+## 7. Unknown 군집화 — 여기서 결과가 나왔다
+
+### 7-1. Unknown 이 무엇인가
+
+룰베이스가 **아무 코드도 안 붙인** 행이다. "정상"이 아니라 "판정하지 못했다"에
+가깝다 — 룰은 자기가 아는 모양만 보고, 모르는 모양은 조용히 지나간다.
+
+### 7-2. 어떻게 고르나 — 거리 게이트
+
+```
+① 라벨이 하나도 없는 train 행 60,000개로 참조 지도를 만든다   (정상의 모양)
+② 각 행에서 가장 가까운 7개 이웃까지의 평균 거리를 구한다      (= 이상도)
+③ 정상 valid 행 거리의 p99 를 문턱으로 삼는다 → 6.969
+④ 문턱을 넘은 행이 Unknown 이다
+```
+
+문턱을 **백분위**로 잡는 이유는 절대 거리에 뜻이 없기 때문이다. feature 축척이
+바뀌면 거리도 바뀌지만 "정상의 99% 가 드는 범위"는 축척과 무관하다. 이웃 7개는
+특허 도 4 의 `Nearest 7 Samples` 와 같은 값이다.
+
+판정 풀에서 **train 을 뺀다.** 참조 지도가 그걸로 만들어졌으므로 자기 자신을 다시
+판정하면 거리가 인위적으로 가까워진다.
+
+### 7-3. 어떻게 묶나 — DBSCAN
+
+Unknown 행을 그대로 사람에게 주면 볼 수 없다. 비슷한 것끼리 묶어 서류철로 줄인다.
+
+**DBSCAN 을 쓰는 이유**는 두 가지다.
+
+- **군집 수를 미리 정하지 않아도 된다.** 몇 종류의 미지 패턴이 있는지 모른다
+- **잡음을 남겨 둔다.** k-means 는 모든 점을 어딘가에 넣어야 해서 한 번씩 튀는 행까지
+  억지로 군집이 된다. Unknown 은 대부분이 잡음이고 일부만 되풀이되는 패턴이라
+  이쪽이 맞는다
+
+```
+eps = 7.374          Unknown 거리 분포의 하위 25%
+min_samples = 20     그만큼 모여야 군집 — 한두 건짜리 우연을 걸러 낸다
+```
+
+군집마다 남기는 것 — 크기 · 고유 MMSI 수 · 지속일수 · 대표 표본 · **정상 대비
+z-프로파일**. z-프로파일이 "이 군집이 정상과 어느 축에서 얼마나 다른가"를 보여줘서,
+사람이 새 기준의 이름을 붙일 수 있다.
+
+### 7-4. 결과 — 룰이 0건 잡은 코드를 되찾았다
+
+```
+판정 풀      133,809행 (라벨 없는 비-train)
+Unknown        2,093행 (1.56%)
+DBSCAN        군집 15개 · 잡음 857행
+```
+
+| 군집 | 행 | 선박 | 대표 축 (정상 대비 z) | **정답지 라벨** |
+|---:|---:|---:|---|---|
+| 0 | 484 | 3 | `sog_valid` 30.8 · `speed` 21.0 | `RI_TOO_FAST` |
+| 4 | 140 | 1 | `expected_interval` 7.3 · `rssi_std_100` 2.5 | `RI_TOO_FAST` |
+| 7 | 125 | 1 | `lon` 14.2 · `dist_km` 11.4 | `RI_TOO_FAST` |
+| **10** | **76** | **4** | `lon` 7.9 · `dist_km` 7.6 · `lat` 5.3 | **`TIMEOUT_NOT_DECREMENTED` · `CH_ALTERNATION_FAIL`** |
+| 9 | 55 | 5 | `slot_owned_by_other` 6.9 · `slots_in_frame` | `RI_TOO_FAST` · `SLOT_RESELECT_OUT_OF_SI` |
+| 14 | 34 | 2 | `slots_in_frame` 4.3 · `timeout_hi_all` 3.x | `SLOT_RESELECT_OUT_OF_SI` |
+| 2 | 23 | 4 | `new_mmsi_in_frame` 10.5 | `RI_TOO_FAST` |
+
+**군집 10 이 이 실험의 답이다.** 룰베이스가 `TIMEOUT_NOT_DECREMENTED` 와
+`CH_ALTERNATION_FAIL` 을 **0건** 잡았는데(§4-2), 그 위반 선박들이 Unknown 창고에
+모여 하나의 군집이 됐다. 사람이 그 서류철을 열면 "룰이 놓친 새 기준"이 보인다.
+
+이것이 설계가 말한 **미분류 이벤트 탐지**의 실증이다. ML 분류기가 못 한 것을
+거리 게이트 + 군집화가 해냈다 — 분류기는 룰 라벨을 배우지만, 게이트는 **라벨 없이
+"정상에서 얼마나 먼가"만** 보기 때문이다.
+
+> 다만 대부분의 군집이 `RI_TOO_FAST` 다. 이 코드는 룰이 잘 잡는데도 Unknown 에
+> 남았다 — 그 선박의 **일부 구간**만 룰이 잡고 나머지는 못 잡았다는 뜻이다.
+
+---
+
+## 8. 다음 주에 정할 것
+
+### 8-1. 🔴 룰베이스가 못 잡는 다섯을 어떻게 할 것인가 (§4-2)
+
+`RI_UNDER_REPORT` · `TIMEOUT_NOT_DECREMENTED` · `TIMEOUT_REINIT_OUT_OF_RANGE` ·
+`CH_NO_ALTERNATION` · `INTRUSION_OFFENSE` — 생성기는 주입했는데 룰은 0건이다.
+생성기 저장소의 Java 채점기는 같은 데이터에서 91~100% 를 보고했다.
+
+**이게 가장 중요하다.** 라벨러가 못 잡으면 그만큼이 통째로 잘못된 음성 라벨이 된다.
+셋 중 하나를 정해야 한다 —
+
+1. Java 채점기와 Python 룰베이스의 판정을 한 건씩 대조해 어느 쪽이 맞는지 확정
+2. 룰베이스를 생성 데이터에 맞게 고친다 (골든 테스트가 깨진다 — 새 코드로 분리 필요)
+3. 생성기의 주입 강도를 룰이 잡을 수 있는 대역으로 조정한다
+
+### 8-2. 🔴 생성기 Msg 20 수정 (§4-1)
+
+실제 예약한 66슬롯만 선언하도록. 지금은 644슬롯을 선언해 `FATDMA_INTRUSION` 이
+45만 건 붙는다. 고치기 전까지 그 코드는 ML 라벨에서 빠져 있다.
+
+### 8-3. 🟠 정밀도 낮은 threat 규칙 넷을 라벨로 쓸 것인가
+
+`SPOOF_POSITION`(11.8%) · `SLOT_RESELECT_OUT_OF_SI`(3.1%) · `TIMEOUT_DIST_BAD`(13.3%) ·
+`SPOOF_STATIC_TX`(32.5%). 그대로 쓰면 잘못된 양성 라벨이다. 가중을 낮출지, 빼고
+그 코드는 Unknown 경로로만 다룰지.
+
+### 8-4. 🟠 선박 단위 집계는 벌 안에서 (§3 📌)
+
+여러 벌을 쌓아 학습할 때 같은 MMSI 가 벌마다 다른 고장을 갖는다. 지금 threat 규칙의
+`groupby("mmsi")` 는 벌을 넘어 묶어 지문을 희석한다. `(run_id, mmsi)` 로 묶어야 한다.
+
+### 8-5. 🟡 MMSI 겹침 · DB 규모
+
+시드가 달라도 MMSI 가 89% 겹친다(시드 항적 풀 고정). 벌마다 새로 뽑으면 ML 이 특정
+배를 외울 여지가 사라지고 split 충돌도 함께 해결되지만 로스터 생성 로직을 손대야
+한다. 그리고 3벌에 972MB — 20벌이면 약 6GB 이고 **원격 공용 서버**(192.168.50.9)라
+디스크 여유 확인이 필요하다.
+
+---
+
+## 9. 이번에 만든 것
+
+```
+생성기 (integrity_msg_generator_datagen)
+  verify.py                       산출물 7항목 회귀 검사
+
+ais_integrity/scripts/datagen/
+  to_txt.py       manifest → 실해역 형식 TXT (+ 채점용 정답지 parquet)
+  next_epoch.py   DB 의 마지막 시각 + 하루 → 다음 벌의 기점
+  load_ais_raw.py 동결본 적재기 사본 (VDO·sentence_type·Msg 16/22/23 추가)
+  verify_load.py  적재 후 DB 행을 정답지와 대조
+  loaded.py       중복 적재 방지
+  dbconf.py       접속정보 한 곳. 실해역 DB 이름 거부
+  collect.sh      생성 → 검증 → TXT → 적재 → 대조를 벌 단위로 반복
+  run_rules.py    룰베이스를 생성 DB 에 (산출은 output/datagen/)
+  run_threat.py   threat 엔진 실행
+  score_rules.py  룰베이스 채점
+  score_threat.py threat 채점
+  build_ml_table.py  feature + 라벨 20종 + 층화 재분할
+  train_ml.py     코드별 XGBoost
+  eval_ml.py      "룰이 침묵한 자리에서 ML 이 집은 것" 채점
+  apply_real.py   실해역 적용 · 룰 대비 비교
+  unknown_cluster.py  거리 게이트 → DBSCAN 서류철
+
+ais_integrity/src/aisint/engines/threat/
+  data.py · rules.py · geo.py · adapter.py    위협 1~3 탐지기 11코드
+```
+
+### 실행 순서
+
+```bash
+scripts/datagen/collect.sh 1 ds 900000          # 생성 → 검증 → 적재
+AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/run_rules.py
+AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/run_threat.py
+./venv/bin/python scripts/datagen/score_rules.py  --runs fix_v5
+./venv/bin/python scripts/datagen/score_threat.py --runs fix_v5
+AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/build_ml_table.py
+./venv/bin/python scripts/datagen/train_ml.py
+./venv/bin/python scripts/datagen/eval_ml.py
+./venv/bin/python scripts/datagen/apply_real.py
+./venv/bin/python scripts/datagen/unknown_cluster.py
+```
+
+> 룰베이스는 100만 행 규모로 검증된 코드다. 200만 행을 넣으면 이 맥에서 스왑을 친다
+> (RSS 4.7GB). 그래서 실행용 DB `ais_datagen_s1` 은 **한 벌만** 담는다.
+> `ais_datagen_db`(3벌)는 누적 적재가 되는지 확인한 증거로 남겨 뒀다.

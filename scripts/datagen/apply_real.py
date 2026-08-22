@@ -34,8 +34,10 @@ sys.path.insert(0, str(ROOT / "src"))
 OUT = ROOT / "output" / "datagen"
 SHARED = ROOT / "output" / "shared"
 
-from aisint.core.enrich import enrich  # noqa: E402
 from aisint.core.features import build_features  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_ml_table import add_threat_features  # noqa: E402
 
 
 def main() -> int:
@@ -54,16 +56,20 @@ def main() -> int:
     raw = ["mmsi", "msg_type", "vsi_time", "vsi_slot", "slot_timeout", "sub_message",
            "speed", "status", "heading", "course", "vsi_rssi", "vsi_snr",
            "lon", "lat", "site_id", "channel"]
-    sites = pd.read_parquet(SHARED / "vessels.parquet") if False else None
-    base = df[raw].copy()
-    # enrich 에 필요한 수신소 좌표 — df 에 이미 dist_km 이 있으므로 그것을 재사용한다
-    X = base.copy()
+    # enrich 는 다시 돌리지 않는다 — df.parquet 에 frame·segment_id·dist_km·
+    # changing_course 가 이미 있고, 그 값이 룰베이스가 실제로 쓴 값이다.
+    X = df[raw].copy()
     X["frame"] = X["vsi_time"].dt.floor("min")
-    X["segment_id"] = df["segment_id"].values
-    X["dist_km"] = df["dist_km"].values
-    X["changing_course"] = df["changing_course"].values
+    for c in ("segment_id", "dist_km", "changing_course"):
+        X[c] = df[c].values
     X = build_features(X)
-    print(f"  feature {X.shape[1]}열")
+    n0 = X.shape[1]
+    src = X[["mmsi", "vsi_time", "frame", "vsi_slot", "slot_timeout",
+             "sub_message", "lat", "lon"]].copy()
+    src["vsi_rssi"] = df.sort_values(["site_id", "mmsi", "vsi_time"])["vsi_rssi"].values
+    src["vsi_snr"] = df.sort_values(["site_id", "mmsi", "vsi_time"])["vsi_snr"].values
+    X = add_threat_features(X, src)
+    print(f"  feature {n0}열 + 위협용 {X.shape[1]-n0}열")
 
     feats = json.loads((OUT / "ml_features.json").read_text())
     missing = [c for c in feats if c not in X.columns]
