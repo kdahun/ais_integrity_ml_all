@@ -21,6 +21,12 @@
   시각이 아니라 <b>프레임+슬롯</b>으로 맞춘다. VSI 의 시각 필드는 1/100초까지만 실려
   (실측 장비는 1/1,000,000초) 밀리초 단위로는 정답지와 정확히 같지 않기 때문이다.
   프레임과 슬롯은 그 송신의 물리적 자리라 반올림의 영향을 받지 않는다.
+
+ASM 도 같은 방식으로 본다 (asm_messages → asm_msg_1·3·5·7)
+  ASM 은 여기에 하나가 더 붙는다 — <b>comm state 38비트 날것</b>을 정답지의
+  asm_comm_state 와 그대로 비교한다. 비트 배치를 한 칸이라도 잘못 짚으면 값이
+  통째로 달라지므로, 이 한 줄이 파서 전체를 검사하는 셈이 된다.
+  ASM 을 안 켠 벌에서는 이 절이 조용히 넘어간다.
 """
 from __future__ import annotations
 
@@ -59,18 +65,119 @@ WHERE m.src_file = ANY(%s)
 
 SRC_SQL = "SELECT DISTINCT src_file FROM ais_messages WHERE src_file LIKE %s"
 
+# ── ASM ─────────────────────────────────────────────────────────────
+# 네 테이블의 열 구성이 달라 UNION 이 맞도록 없는 것은 NULL 로 채운다.
+# comm_state 는 Msg 1·3 에만, dest_mmsi 는 Msg 3·5 에만 있다.
+ASM_SQL = """
+SELECT t.mmsi, t.vsi_slot, t.vsi_rssi, t.vsi_snr, t.msg_type,
+       t.comm_state, t.dest_mmsi,
+       split_part(m.asm_raw, ',', 5) AS channel,
+       t.recv_time, t.vsi_hour, t.vsi_minute, t.vsi_second
+FROM (
+  SELECT source_id, mmsi, 1 AS msg_type, comm_state, NULL::INTEGER AS dest_mmsi,
+         recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, vsi_rssi, vsi_snr
+    FROM asm_msg_1
+  UNION ALL
+  SELECT source_id, mmsi, 3, comm_state, dest_mmsi,
+         recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, vsi_rssi, vsi_snr
+    FROM asm_msg_3
+  UNION ALL
+  SELECT source_id, mmsi, 5, NULL::BIGINT, dest_mmsi,
+         recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, vsi_rssi, vsi_snr
+    FROM asm_msg_5
+  UNION ALL
+  SELECT source_id, mmsi, 7, NULL::BIGINT, NULL::INTEGER,
+         recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, vsi_rssi, vsi_snr
+    FROM asm_msg_7
+) t
+JOIN asm_messages m ON m.id = t.source_id
+WHERE m.src_file = ANY(%s)
+"""
 
-def load_truth(path: Path) -> dict:
+ASM_SRC_SQL = "SELECT DISTINCT src_file FROM asm_messages WHERE src_file LIKE %s"
+
+# ASM 테이블이 아직 없는 DB(이 분기 전에 적재한 것)에서 조용히 넘어가려고 먼저 본다.
+ASM_EXISTS_SQL = "SELECT to_regclass('asm_msg_1')"
+
+
+def load_truth(path: Path) -> tuple[dict, dict]:
+    """manifest → (AIS 정답지, ASM 정답지). 둘 다 조인 키로 색인한 dict.
+
+    link 로 먼저 가른다. ASM 의 Msg 1·3 은 AIS 의 1·3 과 <b>번호만 같고 다른
+    메시지</b>라, 한 사전에 섞으면 엉뚱한 행끼리 붙는다.
+    """
     op = gzip.open if path.suffix == ".gz" else open
-    truth = {}
+    ais, asm = {}, {}
     with op(path, "rt", encoding="utf-8") as f:
         for line in f:
             d = json.loads(line)
-            if not d.get("received") or d["msg_type"] not in (1, 3):
+            if not d.get("received"):
                 continue
-            truth[(d["mmsi"], d["frame"], d["vsi_slot"],
-                   d["channel"], d["sentence_type"])] = d
-    return truth
+            key = (d["mmsi"], d["frame"], d["vsi_slot"],
+                   d["channel"], d["sentence_type"])
+            # 옛 manifest 에는 link 가 없다 — 그때는 전부 AIS 였다
+            if d.get("link", "AIS") == "ASM":
+                asm[key] = d
+            elif d["msg_type"] in (1, 3):
+                ais[key] = d
+    return ais, asm
+
+
+def _vsi_frame(recv, h, mi, se) -> str:
+    """DB 행의 (recv_time KST, VSI 시각) → 정답지 frame 문자열(UTC)."""
+    utc_date = (recv - dt.timedelta(hours=9)).date()
+    vsi = (dt.datetime.combine(utc_date, dt.time())
+           + dt.timedelta(hours=h, minutes=mi, seconds=float(se)))
+    return vsi.strftime("%Y-%m-%dT%H:%M:00Z")
+
+
+def check_asm(conn, run_id: str, truth: dict) -> tuple[Counter, bool]:
+    """ASM 원문 층 → 정답지 대조. ASM 이 없는 벌이면 (빈 Counter, True)."""
+    st = Counter()
+    with conn.cursor() as c0:
+        c0.execute(ASM_EXISTS_SQL)
+        if c0.fetchone()[0] is None:
+            return st, True                      # 테이블 자체가 없다 = ASM 안 켠 DB
+        c0.execute(ASM_SRC_SQL, (f"%/{run_id}_%",))
+        files = [r[0] for r in c0.fetchall()]
+    if not files and not truth:
+        return st, True                          # DB 에도 정답지에도 없다 — 정상
+    if not files:
+        print(f"\033[31m✗ 정답지에 ASM {len(truth):,}행이 있는데 DB 에는 없다\033[0m")
+        return st, False
+
+    cur = conn.cursor(name="verify_asm")
+    cur.itersize = 50_000
+    cur.execute(ASM_SQL, (files,))
+    for (mmsi, slot, rssi, snr, mtype, comm, dest, ch, recv, h, mi, se) in cur:
+        st["DB 행"] += 1
+        t = truth.get((mmsi, _vsi_frame(recv, h, mi, se), slot, ch, "ADM"))
+        if t is None:
+            st["정답지에 없음"] += 1
+            continue
+        st["맞음"] += 1
+        if abs(round(t["vsi_rssi"]) - rssi) > 1: st["RSSI 어긋남"] += 1
+        if abs(round(t["vsi_snr"]) - snr) > 1:   st["SNR 어긋남"] += 1
+        if t["msg_type"] != mtype:               st["msg_type 어긋남"] += 1
+        # 예고를 실은 38비트. 여기가 맞으면 헤더 비트 배치가 전부 맞은 것이다.
+        if mtype in (1, 3) and comm != t.get("asm_comm_state"):
+            st["comm state 어긋남"] += 1
+        if mtype in (3, 5) and dest != t.get("peer_mmsi"):
+            st["상대 MMSI 어긋남"] += 1
+    cur.close()
+
+    n = st["DB 행"]
+    print(f"\n── ASM 대조 ({len(files)}개 파일) ──")
+    if n == 0:
+        print("  ASM 행 없음")
+        return st, not truth
+    for k in ("DB 행", "맞음", "정답지에 없음", "RSSI 어긋남", "SNR 어긋남",
+              "msg_type 어긋남", "comm state 어긋남", "상대 MMSI 어긋남"):
+        print(f"  {k:16s} {st[k]:>9,}  ({st[k] / n * 100:6.3f}%)")
+    if n != len(truth):
+        print(f"  ⚠ DB {n:,}행 ≠ 정답지 {len(truth):,}행 — 빠진 행이 있다")
+    bad = sum(st[k] for k in st if k not in ("DB 행", "맞음"))
+    return st, bad == 0 and n == len(truth)
 
 
 def main() -> int:
@@ -86,8 +193,9 @@ def main() -> int:
         sys.exit(f"manifest 가 없다: {man}")
 
     print(f"정답지: {man}")
-    truth = load_truth(man)
-    print(f"  Msg 1·3 수신분 {len(truth):,}행")
+    truth, asm_truth = load_truth(man)
+    print(f"  AIS Msg 1·3 수신분 {len(truth):,}행"
+          + (f" · ASM 수신분 {len(asm_truth):,}행" if asm_truth else ""))
 
     conn = psycopg2.connect(**dbconf.dsn())
     with conn.cursor() as c0:
@@ -106,11 +214,7 @@ def main() -> int:
     for (mmsi, slot, rssi, snr, mtype, sent, ch,
          recv, h, mi, se) in cur:
         st["DB 행"] += 1
-        utc_date = (recv - dt.timedelta(hours=9)).date()
-        vsi = (dt.datetime.combine(utc_date, dt.time())
-               + dt.timedelta(hours=h, minutes=mi, seconds=float(se)))
-        key = (mmsi, vsi.strftime("%Y-%m-%dT%H:%M:00Z"), slot, ch, sent)
-        t = truth.get(key)
+        t = truth.get((mmsi, _vsi_frame(recv, h, mi, se), slot, ch, sent))
         if t is None:
             st["정답지에 없음"] += 1
             continue
@@ -120,22 +224,31 @@ def main() -> int:
         if abs(round(t["vsi_rssi"]) - rssi) > 1: st["RSSI 어긋남"] += 1
         if abs(round(t["vsi_snr"]) - snr) > 1:   st["SNR 어긋남"] += 1
         if t["msg_type"] != mtype:               st["msg_type 어긋남"] += 1
-    conn.close()
+    cur.close()
 
-    print("\n── 대조 결과 ──")
+    print("\n── AIS 대조 결과 ──")
     n = st["DB 행"]
     if n == 0:
+        conn.close()
         print(f"\033[31m✗ DB 에 {a.run_id} 의 행이 없다 — 적재됐는지 확인할 것\033[0m")
         return 1
     for k in ("DB 행", "맞음", "정답지에 없음", "RSSI 어긋남", "SNR 어긋남", "msg_type 어긋남"):
         print(f"  {k:16s} {st[k]:>9,}  ({st[k] / n * 100:6.3f}%)")
-
     bad = st["정답지에 없음"] + st["RSSI 어긋남"] + st["SNR 어긋남"] + st["msg_type 어긋남"]
+
+    asm_st, asm_ok = check_asm(conn, a.run_id, asm_truth)
+    conn.close()
+
     print()
     if bad:
-        print(f"\033[31m✗ 어긋난 행 {bad:,} — VDM↔VSI 짝짓기를 의심할 것\033[0m")
+        print(f"\033[31m✗ AIS 어긋난 행 {bad:,} — VDM↔VSI 짝짓기를 의심할 것\033[0m")
+    if not asm_ok:
+        print("\033[31m✗ ASM 이 정답지와 어긋난다 — 비트 배치와 짝짓기를 의심할 것\033[0m")
+    if bad or not asm_ok:
         return 1
-    print("\033[32m✓ DB 전 행이 정답지와 일치한다\033[0m")
+    print("\033[32m✓ DB 전 행이 정답지와 일치한다"
+          + (f" (AIS {n:,} · ASM {asm_st['DB 행']:,})" if asm_st["DB 행"] else "")
+          + "\033[0m")
     return 0
 
 
