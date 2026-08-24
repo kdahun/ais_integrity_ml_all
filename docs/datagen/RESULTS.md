@@ -427,3 +427,103 @@ AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/build_ml_table.py
 > 룰베이스는 100만 행 규모로 검증된 코드다. 200만 행을 넣으면 이 맥에서 스왑을 친다
 > (RSS 4.7GB). 그래서 실행용 DB `ais_datagen_s1` 은 **한 벌만** 담는다.
 > `ais_datagen_db`(3벌)는 누적 적재가 되는지 확인한 증거로 남겨 뒀다.
+
+---
+
+## 10. ASM 적재 — 적재기가 두 링크를 함께 받는다 (2026-08-24)
+
+### 10-1. 🔴 적재기가 ASM 을 모르면 AIS 짝이 함께 무너진다
+
+`!ABADM` 분기가 없을 때 두 가지가 동시에 깨진다. 하나는 예상한 것이고, 하나는 아니다.
+
+```
+① ASM 8,985행이 stats["ignored"] 로 버려진다          ← 예상한 것
+② AIS 짝 585,812건 중 47.8%(279,818행)가 남의 VSI 를 문다   ← 예상 못 한 것
+```
+
+②가 일어나는 이유는 **시퀀스가 송신자의 것이 아니기 때문**이다. `!AIVDM,1,1,<seq>`
+의 seq 는 수신기가 올려 보내는 순서(0~9 순환)고, 수신기 하나가 AIS 와 ASM 을 함께
+올리면 **두 링크가 한 벌을 나눠 쓴다**. 생성기의 `nextRxSeq()` 도 그렇게 돼 있다.
+
+그래서 `!ABADM` 을 무시하면 그 뒤의 `$AIVSI` 가 갈 곳을 잃고, AIS 큐가 그것을
+집는다. 그 다음 AIS 메시지는 한 칸 밀린 VSI 를 받는다. **행 수는 정확히 맞고
+오류도 안 난다** — 슬롯·RSSI·수신시각만 남의 배 것이 된다.
+
+고친 방법은 큐를 하나로 두는 것이다. `pend_tx` 에 링크 표시를 달아 같은 seq
+공간에서 FIFO 로 짝짓고, 멀티파트 조립 버퍼만 링크별로 나눈다(조립이 끝나야 큐에
+들어가므로 안전하다).
+
+| | 고치기 전 | 고친 뒤 |
+|---|---:|---:|
+| 짝지은 VSI 가 원래 이웃이던 줄 | 52.2% | **100.0%** |
+| 어긋난 짝 | 279,818 | **0** |
+| 버려진 ASM 행 | 8,985 | **0** |
+
+### 10-2. 테이블을 나눈 이유 — msg_type 이 겹친다
+
+ASM 원문은 `ais_messages` 가 아니라 **`asm_messages`** 로 간다. ASM 의 Message ID 는
+4비트라 AIS 의 6비트 번호와 **값은 겹치는데 뜻이 다르다** — ASM 1 은 Scheduled
+Broadcast, AIS 1 은 위치보고다. 한 테이블에 두면 `WHERE msg_type = 1` 을 쓰는 기존
+룰·조회가 두 종류를 조용히 함께 집는다. 채널도 같은 함정이다(ASM1/ASM2 는 AIS1/AIS2
+와 다른 주파수라 슬롯 번호가 같아도 다른 자리다).
+
+```
+asm_messages                원문 + link + sentence_type('ADM') + site + src_file
+asm_msg_1 · _3              comm_state(38비트 날것) + tbc·block_id·si1~3·ns1~3
+                            + data_count + asm_id(첫 블록만)
+asm_msg_5                   dest_mmsi · ack_mask(1 = 실패) · channel_quality
+asm_msg_7                   offset1~4 · number · timeout · increment
+```
+
+pyais 는 ASM 을 모른다. 비트를 직접 세는데, **정답은 생성기의 `AsmMessages.java`**
+다 — 10,779행을 되읽어 생성기가 인코딩 전에 들고 있던 값과 대조해 전부 일치를
+확인했다(comm state 38비트·Block ID·상대 MMSI·첫 블록 ASM Identifier 포함).
+
+**누적 참조 해석(SI2 의 기준은 SI1 이 가리킨 자리)은 적재기가 하지 않는다.** AIS
+쪽에서 `slot_timeout`·`sub_message` 를 날것으로만 두는 것과 같은 이유다 — 예고
+슬롯을 풀어 넣으면 판정 로직이 적재기로 새고, 규칙이 바뀔 때마다 DB 를 다시
+만들어야 한다.
+
+### 10-3. 🔴 생성기 Data count 가 문장 길이를 그대로 선언하고 있었다
+
+적재기를 검증하다 찾았다. `AsmMessages.capacity()` 의 주석은 "슬롯 payload −
+메시지 헤더"인데 코드는 헤더를 빼지 않았고, `AsmTraffic` 이 그 값 하나를
+**Data count 와 문장 길이 두 곳에** 함께 넘기고 있었다.
+
+```
+asm_v4  Msg 1·3 체인 8,733행 전부 과다 선언
+  msg 1 · 1슬롯 · 첫블록   선언   352   실제   240      (헤더 112 초과)
+  msg 3 · 3슬롯            선언 1,376   실제 1,248      (헤더 128 초과)
+```
+
+**§4-1 의 `FATDMA_INTRUSION` 45만 건과 같은 종류**다 — 생성기가 실제로 쓰는 것보다
+많이 선언하고, 규격대로 읽는 판정기가 정상 송신을 전부 위반으로 본다. 지금 위배
+6종은 `data_count` 를 안 봐서 라벨이 오염되지는 않았지만, ASM 규칙에 "선언 ↔ 실제"
+검사를 넣는 순간 100% 가 걸린다.
+
+문장 길이와 데이터 비트를 나눴다. 문장 길이는 슬롯 payload 그대로 두어야 하므로
+`capacity()` 에서 빼면 안 된다 — 빼면 문장이 슬롯보다 짧아진다.
+
+```java
+capacity(slots, fec)                      전체 payload 비트 (문장 길이)
+headerBits(msgType, firstBlock)           96 / 128 (+16 첫 블록)
+dataBits(slots, fec, msgType, firstBlock) capacity − headerBits
+```
+
+고친 뒤 뽑은 것이 `asm_v5` 다. 같은 8,733행에서 **과다 선언 0건**.
+
+### 10-4. 최종 확인 — DB 전 행이 정답지와 일치
+
+`asm_v5` 를 `ais_datagen_s1` 에 붙였다(누적 적재 — `fix_v5` 는 그대로 둔다).
+
+```
+적재    645,612행 + ASM 8,985행 (51.4s) · 파싱 실패 0건
+파싱    AIS 645,612 / 원문 645,612  ✓    ASM 8,985 / 원문 8,985  ✓
+verify_load
+  AIS  537,771행  맞음 537,771  (RSSI·SNR·msg_type 어긋남 0)
+  ASM    8,985행  맞음   8,985  (+ comm state 38비트 · 상대 MMSI 어긋남 0)
+```
+
+`verify_load` 에 ASM 절을 넣으면서 검사가 하나 늘었다 — **comm state 38비트 날것을
+정답지의 `asm_comm_state` 와 그대로 비교**한다. 비트 배치를 한 칸이라도 잘못 짚으면
+값이 통째로 달라지므로, 이 한 줄이 헤더 파서 전체를 검사하는 셈이 된다.
