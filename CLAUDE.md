@@ -70,6 +70,9 @@ DB 접속정보는 동결본 규칙엔진의 `secrets.toml` — `AISINT_SECRETS`
 
 ## 문서 지도
 
+- **생성데이터 트랙: `docs/datagen/NEXT_SESSION.md` 를 먼저 읽을 것** (설계 `DESIGN.md`,
+  측정값 `RESULTS.md`). ASM/MITDMA 표준 근거는 Obsidian
+  `해양/정리/구현/MITDMA 구현 설계.md`
 - 통합 설계: `docs/ideas/2026-08-20-통합저장소-라이브러리화.md`
 - kNN 트랙: `docs/knn/` (DESIGN·TASKS·NEXT_SESSION·reviews)
 - XGBoost 트랙: `docs/xgb/` (ML_RATIONALE·changes·patent)
