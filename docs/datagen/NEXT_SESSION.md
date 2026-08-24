@@ -1,6 +1,6 @@
 # 다음 세션 인수인계 — 생성데이터 파이프라인 · ASM
 
-> 작성 2026-08-24 · 갱신 2026-08-24(적재기 ASM 분기 완료).
+> 작성 2026-08-24 · 갱신 2026-08-24(ASM 판정 엔진·ML 까지 완료).
 > **이 문서만 읽으면 바로 이어갈 수 있게** 정리했다.
 > 순서: ① 지금 상태 → ② 바로 이어갈 곳 → ③ 명령 지도 → ④ 함정 → ⑤ 결정된 것·미결
 
@@ -15,8 +15,8 @@ ASM 표준 근거는 Obsidian `해양/정리/구현/MITDMA 구현 설계.md` —
 
 | 저장소 | 브랜치 | HEAD |
 |---|---|---|
-| `~/dev/ais_integrity` | `docs/datagen-pipeline` | 적재기 ASM 분기 4커밋 |
-| `~/dev/integrity_msg_generator_datagen` | `feat/data-gen` | `61a7dce` (Data count 수정) |
+| `~/dev/ais_integrity` | `docs/datagen-pipeline` | ASM: 적재기→엔진→ML 완료 |
+| `~/dev/integrity_msg_generator_datagen` | `feat/data-gen` | `3ad21b8` (주입 3건 수정) |
 
 ### 완료 — AIS 트랙 (RESULTS.md 에 수치 전부)
 
@@ -52,55 +52,27 @@ PREDICT_MISMATCH 906 · BUDGET_EXCEEDED 488 · INCREMENT_BAD 289
 
 ---
 
-## ② 바로 이어갈 곳 — threat 엔진에 ASM 규칙 6종
-
-**적재기 ASM 분기는 끝났다.** 아래 ③·④ 가 남은 것이다.
+## ② 지금 상태 — ASM 트랙은 생성기→적재기→엔진→ML 이 다 이어졌다
 
 ```
-③ threat 엔진에 ASM 규칙 6종   engines/threat/ 에 asm_rules.py 를 더한다
-④ 채점 → 라벨 → ML             기존 score_threat.py · build_ml_table.py 를 확장
+생성기    ASM 코덱·체인·위반 6종 (+ Data count·주입 3건 수정 = 결함 4건 잡음)
+적재기    !ABADM 분기 · asm_messages + asm_msg_1·3·5·7 · verify_load 대조
+엔진      engines/asm/ 6종 — 다섯이 기준 통과, 정밀도 넷이 100% (RESULTS §11)
+ML        asm_ml_table 25 feature — INTRUSION 에서 룰 33.9% → ML 70.7% (§11-5)
 ```
 
-ASM 규칙은 **AIS 보다 라벨이 정확할 것**이다. 예고(comm state)와 실제(VSI 슬롯)를
-대조하는 구조라 추정이 아니라 뺄셈이다. AIS 에서 ML F1 이 낮았던 이유가 라벨 정밀도
-(3~33%)였으므로, ASM 은 90% 목표가 오히려 쉽다 — 근거는 RESULTS.md §5.
+실행용 DB `ais_datagen_s1` 에는 `fix_v5`(AIS 벤치) + `asm_v6` 이 있다.
+**asm_v1~v5 는 결함 벌** — v4 이하는 Data count 과다, v5 는 주입 3건이 관측
+불가능한 라벨을 만든다. DB 에서 뺐고 manifest 만 생성기 `out/` 에 남아 있다.
 
-### 규칙이 읽을 것 — DB 에 이미 다 있다
+### 다음 후보 (우선순위 논의 필요)
 
-| 테이블 | 무엇 |
-|---|---|
-| `asm_messages` | 원문 층. `!ABADM` + 짝지은 `$AIVSI` + `link` + `sentence_type='ADM'` + site + src_file |
-| `asm_msg_1` · `_3` | 체인. `comm_state`(38비트 날것) + `tbc`·`block_id`·`si1~3`·`ns1~3` + `data_count` + `asm_id` |
-| `asm_msg_5` | ACK. `dest_mmsi` · `ack_mask`(**1 = 실패**) · `channel_quality` |
-| `asm_msg_7` | ASM FATDMA 선언. `offset1~4`·`number`·`timeout`·`increment` |
-
-**누적 참조 해석은 적재기가 하지 않는다.** SI2 의 기준은 SI1 이 가리킨 자리다
-(`MitdmaCommState.resolve()` 와 같은 계산) — 이걸 규칙 쪽에서 한다. AIS 에서
-`slot_timeout`·`sub_message` 를 날것으로만 두는 것과 같은 이유다.
-
-예고 슬롯 = `resolve(vsi_slot)`, 실제 = 다음 블록의 `vsi_slot`. 둘의 차가 곧
-`ASM_PREDICT_MISMATCH` 다. 정답지 parquet 의 `asm_announced_slot` 이 채점 기준.
-
-### 완료 — 적재기 ASM 분기 (2026-08-24 오후)
-
-`scripts/datagen/` 네 파일 + 생성기 결함 1건.
-
-```
-load_ais_raw.py   !ABADM 분기. AIVDM 과 같은 seq 공간에서 FIFO 짝짓기
-schema.py         asm_messages 원문 층 · SELECT_LOADED_FILES 를 두 층 합집합으로
-parse_by_type.py  asm_msg_1·3·5·7. pyais 가 모르는 형식이라 비트를 직접 센다
-to_txt.py         정답지 parquet 에 asm_* 6열 + link. VDM≠VSI 헛경고 제거
-AsmTraffic.java   Data count 과다 선언 수정 (§4 함정표)
-```
-
-고치기 전 상태가 이랬다 — **AIS 짝의 47.8%(279,818행)가 남의 VSI 를 물고 있었다.**
-`!ABADM` 뒤의 `$AIVSI` 를 AIS 큐가 먹어서다. 행 수는 맞아 조용히 지나간다.
-
-```
-asm_v5 · ais_datagen_s1 적재 645,612행 + ASM 8,985행 · 파싱 실패 0
-verify_load  AIS 537,771 · ASM 8,985  전부 정답지와 일치
-             comm state 38비트 · 상대 MMSI 까지 어긋남 0
-```
+1. **ASM 위반의 로스터 배정을 넓힌다** — QUIET 1척·MISMATCH 3척뿐이라 MMSI
+   분할 뒤 valid/test 에 양성이 없어 ML 학습이 안 된다 (§11-5 📌)
+2. **AIS 쪽 미결**이 그대로 남아 있다 — 룰이 못 잡는 다섯(§8-1)·Msg 20(§8-2)
+3. ASM 을 위험군 층(risk/threats.py)에 잇는다 — 위협 매핑은 AsmViolation.Kind.threat()
+   에 이미 있다 (MISMATCH→스푸핑, BUDGET→DOS, 나머지→오작동)
+4. 여러 벌 쌓기 — 지금 ASM 은 한 벌(10,170행)이다. 채점 신뢰구간이 좁다
 
 ## ③ 명령 지도
 
@@ -119,6 +91,13 @@ cd ~/dev/ais_integrity
 ( cd scripts/datagen && AIS_DB_NAME=ais_datagen_s1 ../../venv/bin/python \
     load_ais_raw.py --data-dir ~/dev/ais_integrity/data/datagen_asm )
 AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/verify_load.py asm_v6
+
+# ASM 판정·채점·ML
+AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/run_asm.py
+./venv/bin/python scripts/datagen/score_asm.py --runs asm_v6
+./venv/bin/python scripts/datagen/build_asm_ml.py
+./venv/bin/python scripts/datagen/train_ml.py --table output/datagen/asm_ml_table.parquet --prefix asm_ --min-pos 50
+./venv/bin/python scripts/datagen/eval_ml.py  --table output/datagen/asm_ml_table.parquet --prefix asm_
 
 # 적재·판정 (ais_integrity)
 scripts/datagen/collect.sh 1 ds 900000                   # 생성→검증→TXT→적재→대조
@@ -143,10 +122,12 @@ AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/build_ml_table.py
 | 이름 | 무엇 | 왜 |
 |---|---|---|
 | `ais_datagen_db` | 3벌 · 2,025,004행 · 972MB | 누적 적재가 되는지 확인한 증거. 건드리지 말 것 |
-| `ais_datagen_s1` | **2벌 · 1,289,743행** (`fix_v5` + `asm_v5`) | **실행용.** 룰엔진이 200만 행에서 스왑을 친다 — 아직 여유가 있다 |
+| `ais_datagen_s1` | **2벌 · 1,307,849행** (`fix_v5` + `asm_v6`) | **실행용.** 룰엔진이 200만 행에서 스왑을 친다 — 아직 여유가 있다 |
 
-`asm_v5` 는 2020-02-26~27, `fix_v5` 는 02-12~13 이라 날짜가 겹치지 않는다. ASM 원문은
-`asm_messages`(8,985행) + `asm_msg_1·3·5·7` 에 따로 들어가 있다.
+`asm_v6` 은 2020-02-28~29, `fix_v5` 는 02-12~13 이라 날짜가 겹치지 않는다. ASM 원문은
+`asm_messages`(10,170행) + `asm_msg_1·3·5·7` 에 따로 들어가 있다. **asm_v5 는 결함
+라벨이라 DB 에서 뺐다**(§11-2) — 대량 삭제는 자식 테이블의 `source_id` 인덱스가
+있어야 분 단위로 끝난다(b8d03a2).
 
 접속정보는 `scripts/datagen/dbconf.py` — 환경변수 없이 동작한다. 원격 공용 서버
 `192.168.50.9` 이고 다른 프로젝트 DB 와 같은 디스크를 쓴다.
@@ -170,6 +151,9 @@ AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/build_ml_table.py
 | **ASM 이 AIS 의 VSI 를 밀어낸다** | AIS 짝의 47.8%(279,818행)가 남의 RSSI·슬롯을 물음. 행 수는 맞다 | 시퀀스는 **수신기가 올려 보내는 순서**다 — `!AIVDM` 과 `!ABADM` 을 한 큐로 짝짓는다 |
 | **ASM Message ID 를 6비트로 읽음** | AIS 는 6비트지만 ASM 은 **4비트** — 값이 4배로 틀어져 "미지원 msg_type" 으로 버려진다 | `(sixbit >> 2) & 0xF` |
 | **Data count 가 문장 길이를 그대로 선언** | Msg 1·3 체인 8,733행 전부 헤더 96~144비트만큼 과다. Msg 20 과 같은 종류 | 문장 길이(`capacity`)와 데이터 비트(`dataBits`)를 나눈다 |
+| **주입만 하고 방출은 규격 안** | OVERSIZE·BUDGET 검출 0% — 라벨 1,550건이 원리적으로 안 잡히는 양성 | 라벨은 배정이 아니라 **실제 방출한 행동**에서 계산한다 (3ad21b8) |
+| **위반 체인이 이웃 규칙을 오염** | 감긴 Block ID·금지대역 si 가 MISMATCH·INTRUSION 을 헛짚게 함 (정밀 75→6%) | 수신기가 못 쓰는 것은 규칙도 안 쓴다 — 깨진 체인 제외·유효 si 만 예고로 (06f96ab) |
+| **부모 원문 DELETE 가 안 끝남** | FK 검사가 행마다 자식 24개를 풀스캔 — 15분+ | 자식에 `source_id` 인덱스 (있으면 139초) |
 
 **`pandas` merge 의 Arrow 문자열**도 한 번 물었다 — parquet 에서 온 문자열은
 `ArrowStringArray` 라 같은 값이어도 조용히 일부만 붙는다. `_norm_key()` 로 캐스팅한다.
@@ -202,7 +186,9 @@ AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/build_ml_table.py
 | 4 | MMSI 겹침 89% · DB 규모 (§8-5) | ML 이 특정 배를 외울 여지 / 20벌이면 6GB |
 | 5 | ASM `SLOT_INTRUSION_AIS` 의 이름 | ASM1/ASM2 는 AIS 와 다른 주파수라 물리적 "침범" 이 아니다. 규격이 금지한 것은 **선택 규칙 위반** — 문서 서술과 규칙 구현이 이 이름을 따라간다 |
 | 6 | ASM 규칙이 `data_count` 를 볼 것인가 | 이제 선언과 실제가 맞으므로 "선언 ≠ 실제" 검사를 규칙으로 넣을 수 있다. 넣으면 위배 기준이 6종 → 7종이 된다 — **명세에 없는 것을 늘리는 것이라 결정이 필요하다** |
-| 7 | `asm_v4` 이하를 버릴 것인가 | `out/asm_v1~v4` 는 Data count 결함이 있는 데이터다. 남겨 두면 나중에 실수로 쓴다 |
+| 7 | `asm_v5` 이하를 버릴 것인가 | `out/asm_v1~v5` 는 결함 벌이다(v4 이하 Data count·v5 주입 3건). DB 에서는 뺐지만 manifest 가 남아 있어 실수로 쓸 수 있다 |
+| 8 | ASM 위반의 로스터 배정 확대 | QUIET 1척·MISMATCH 3척 → MMSI 분할 뒤 valid/test 에 양성 0. ML 학습이 안 된다 (§11-5 📌) |
+| 9 | 예산 위반의 라벨 동봉 방침 | 50슬롯 초과는 체인 상한 43을 물리적으로 함의해 BUDGET 체인에 OVERSIZE 라벨을 동봉했다(3ad21b8). 이 다중 라벨 방침을 유지할지 |
 
 ### 정리된 것 (이번 세션)
 
@@ -210,6 +196,8 @@ AIS_DB_NAME=ais_datagen_s1 ./venv/bin/python scripts/datagen/build_ml_table.py
 |---|---|
 | 적재기가 ASM 을 버리고 AIS 짝을 밀어냄 | 같은 seq 공간 FIFO 로 고침. verify_load 로 0건 확인 |
 | 생성기 Data count 과다 선언 | `capacity` / `dataBits` 분리 + 회귀 시험 2개 |
+| OVERSIZE·BUDGET·QUIET 이 관측 불가능한 라벨 | 실제 방출 + 행동 기반 라벨 (3ad21b8) → 검출 0%·0%·17% 가 100%·100%·83% 로 |
+| ASM 판정 엔진·채점·ML | `engines/asm/` + run/score_asm + build_asm_ml. RESULTS §11 |
 
 ---
 
