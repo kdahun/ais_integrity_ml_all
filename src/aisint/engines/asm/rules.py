@@ -86,11 +86,17 @@ def resolve_steps(d: pd.DataFrame) -> pd.DataFrame:
     si3 = pd.to_numeric(d.si3, errors="coerce").astype("Float64")
     recurring = (d.tbc == 0) & (d.ns1 == 0)
 
+    # <b>유효 대역(20~255)의 si 만 예고로 인정한다.</b> 1~19 는 인코딩 금지 대역이라
+    # 수신기가 예고로 쓰지 않는다 — 그 자체가 INCREMENT_BAD 의 관측이고, 그걸로
+    # 슬롯을 계산하면 MISMATCH 가 같은 체인을 두 번 헛짚는다(실측: 오탐 688건,
+    # 정밀도 75% → 24%). si=0 은 "예고 없음"이라 전과 같이 제외된다.
     step1 = si1.where(~recurring, si1 * 256 + si2)
-    r1 = ((cur + step1) % SLOTS_PER_FRAME).where(step1 > 0)
-    # 주기 모드에서는 SI2 가 독립 increment 가 아니므로 두 번째·세 번째가 없다
-    r2 = ((r1 + si2) % SLOTS_PER_FRAME).where((si2 > 0) & ~recurring)
-    r3 = ((r2 + si3) % SLOTS_PER_FRAME).where((si3 > 0) & ~recurring)
+    ok1 = step1.where(recurring, si1.where(si1 >= SI_MIN))
+    r1 = ((cur + step1) % SLOTS_PER_FRAME).where((step1 > 0) & ok1.notna())
+    # 주기 모드에서는 SI2 가 독립 increment 가 아니므로 두 번째·세 번째가 없다.
+    # 누적 참조라 r1 이 무효면 r2·r3 도 성립하지 않는다 (NaN 이 저절로 전파된다).
+    r2 = ((r1 + si2) % SLOTS_PER_FRAME).where((si2 >= SI_MIN) & ~recurring)
+    r3 = ((r2 + si3) % SLOTS_PER_FRAME).where((si3 >= SI_MIN) & ~recurring)
     return pd.DataFrame({"r1": r1, "r2": r2, "r3": r3}, index=d.index)
 
 
@@ -150,6 +156,9 @@ def predict_mismatch(df: pd.DataFrame) -> pd.Series:
     if d.empty:
         return out
     d = _with_chain_id(d)
+    d = d[~_broken_chains(d)]                    # 감긴 체인은 대조가 정의되지 않는다
+    if d.empty:
+        return out
     d = pd.concat([d, resolve_steps(d)], axis=1)
 
     g = d.groupby(["mmsi", "chain"], sort=False)
@@ -184,6 +193,23 @@ def _with_chain_id(d: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def _broken_chains(d: pd.DataFrame) -> pd.Series:
+    """재조립이 깨진 체인 — 같은 Block ID 가 두 번 온다 (행별 bool).
+
+    Block ID 는 4비트라 15블록을 넘는 위반 체인에서 감긴다. 그 체인은 어느 행이
+    "진짜 블록 0"인지, k 번째 다음이 어느 행인지 <b>정의되지 않는다</b> — 수신기도
+    재조립하지 못한다. 그래서 예고↔실제 대조(MISMATCH)와 첫 슬롯 판정(INTRUSION)은
+    이 체인들을 건너뛴다. 그 체인들의 위반은 CHAIN_OVERSIZE·BUDGET_EXCEEDED 가
+    자기 관측(중복 ID·슬롯 합)으로 잡는다.
+
+    이걸 빼기 전에는 감긴 블록 0 이 MISMATCH 3,677건(정답 232)·INTRUSION 헛짚기를
+    만들었다 — 정밀도 75%→6%, 53%→18% 로 무너졌었다.
+    """
+    n_rows = d.groupby(["mmsi", "chain"])["block_id"].transform("size")
+    n_uniq = d.groupby(["mmsi", "chain"])["block_id"].transform("nunique")
+    return n_rows > n_uniq
+
+
 # ── ③ 체인 과다 ────────────────────────────────────────────────────
 def chain_oversize(df: pd.DataFrame) -> pd.Series:
     """체인이 규격 상한을 넘는다 — 블록 15개 · 슬롯 43개 (A3-4.5.7.2 / Table 20).
@@ -193,11 +219,9 @@ def chain_oversize(df: pd.DataFrame) -> pd.Series:
       · 한 체인의 슬롯 합이 43을 넘는다
       · 같은 Block ID 가 두 번 온다 (4비트라 15를 넘으면 감긴다)
 
-    ⚠ 현재 생성 데이터에서는 이 규칙이 0건이다. 생성기가 18~23블록을 계획하고
-    `MitdmaChain.of` 가 거부하면 <b>15블록으로 잘라</b> 내보내면서 라벨만 남기기
-    때문이다 — 나가는 데이터는 규격 안에 있다(관측 블록 8~15 · 슬롯합 11~34).
-    tbc=15 로 잡으면 검출은 되지만 그건 위반이 아니라 <b>생성기를 알아보는 것</b>
-    이라 하지 않는다. 자세한 것은 docs/datagen/RESULTS.md §11.
+    asm_v5 까지는 이 규칙이 0건이었다 — 생성기가 15블록으로 잘라 내보내며 라벨만
+    남겨, 나가는 데이터가 규격 안에 있었다. 생성기 3ad21b8 이 실제로 방출하도록
+    고쳐 asm_v6 부터 잡힌다. 경위는 docs/datagen/RESULTS.md §11.
     """
     out = _empty(df)
     d = df[df.msg_type.isin(CHAIN_MSGS) & df.block_id.notna()]
@@ -303,6 +327,9 @@ def slot_intrusion_ais(df: pd.DataFrame, ais_slots: pd.DataFrame | None) -> pd.S
     if d.empty:
         return out
     d = _with_chain_id(d)
+    d = d[~_broken_chains(d)]                    # 감긴 체인은 "첫 블록"이 정의되지 않는다
+    if d.empty:
+        return out
 
     busy = set(zip(ais_slots.frame, ais_slots.vsi_slot))
     first = d.block_id == 0
