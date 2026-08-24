@@ -36,8 +36,16 @@ def _threat() -> Detector:
     return ThreatDetector()
 
 
+def _asm() -> Detector:
+    # ASM 은 AIS 슬롯맵 없이도 다섯 코드가 돈다. 선택 규칙 위반만 쓰려면
+    # AsmDetector(ais_slots=...) 로 직접 만든다 — 레지스트리는 DB 를 안 건드린다.
+    from .asm.adapter import AsmDetector
+    return AsmDetector()
+
+
 _FACTORIES: dict[str, Callable[[], Detector]] = {
     "knn": _knn, "xgb": _xgb, "rulebase": _rulebase, "threat": _threat,
+    "asm": _asm,
 }
 _CACHE: dict[str, Detector] = {}
 
