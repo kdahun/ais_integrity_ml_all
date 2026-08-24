@@ -51,13 +51,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--table", type=Path, default=OUT / "ml_table.parquet")
     ap.add_argument("--split", default="test")
+    ap.add_argument("--prefix", default="", help="train_ml 과 같은 접두 (예: asm_)")
     a = ap.parse_args()
 
     import xgboost as xgb
 
     X = pd.read_parquet(a.table)
-    feats = json.loads((OUT / "ml_features.json").read_text())
-    report = {r["code"]: r for r in json.loads((OUT / "ml_report.json").read_text())}
+    feats = json.loads((OUT / f"{a.prefix}ml_features.json").read_text())
+    report = {r["code"]: r for r in json.loads((OUT / f"{a.prefix}ml_report.json").read_text())}
     X = X[X.split == a.split].reset_index(drop=True)
     print(f"{a.split} {len(X):,}행\n")
 
@@ -102,8 +103,8 @@ def main() -> int:
     if tot_found + tot_fp:
         print(f"    정밀도                              {tot_found/(tot_found+tot_fp)*100:.1f}%")
 
-    (OUT / "ml_eval.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2))
-    print(f"\n저장 {OUT / 'ml_eval.json'}")
+    (OUT / f"{a.prefix}ml_eval.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2))
+    print(f"\n저장 {OUT / (a.prefix + 'ml_eval.json')}")
     return 0
 
 

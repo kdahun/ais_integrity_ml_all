@@ -51,12 +51,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--table", type=Path, default=OUT / "ml_table.parquet")
     ap.add_argument("--rounds", type=int, default=200)
+    # ASM 표는 파일 이름 앞에 asm_ 을 붙여 AIS 산출물과 갈라 둔다 (표가 서로 다른
+    # 모집단이라 코드·feature 목록도 따로 가야 한다)
+    ap.add_argument("--prefix", default="", help="산출물 이름 접두 (예: asm_)")
+    ap.add_argument("--min-pos", type=int, default=MIN_POSITIVE,
+                    help="이보다 양성이 적은 코드는 건너뛴다 (ASM 표는 작아서 50 권장)")
     a = ap.parse_args()
 
     import xgboost as xgb
 
     X = pd.read_parquet(a.table)
-    meta = json.loads((OUT / "ml_codes.json").read_text())
+    meta = json.loads((OUT / f"{a.prefix}ml_codes.json").read_text())
     codes = meta["codes"]
     feats = feature_cols(X, codes)
     print(f"표 {X.shape} · feature {len(feats)}개 · 코드 {len(codes)}개")
@@ -70,8 +75,8 @@ def main() -> int:
     report = []
     for c in codes:
         pos = int(X.loc[tr, c].sum())
-        if pos < MIN_POSITIVE:
-            print(f"  {c:30s} 양성 {pos:>7,} — 건너뜀 (< {MIN_POSITIVE})")
+        if pos < a.min_pos:
+            print(f"  {c:30s} 양성 {pos:>7,} — 건너뜀 (< {a.min_pos})")
             report.append({"code": c, "trained": False, "train_pos": pos})
             continue
 
@@ -105,9 +110,9 @@ def main() -> int:
                        "best_iteration": int(bst.best_iteration)})
         print(f"  {c:30s} 양성 {pos:>7,}  valid F1 {best[0]:.3f}  임계 {best[1]:.2f}")
 
-    (OUT / "ml_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
-    (OUT / "ml_features.json").write_text(json.dumps(feats, ensure_ascii=False, indent=2))
-    print(f"\n모델 {MODEL_DIR} · 보고 {OUT / 'ml_report.json'}")
+    (OUT / f"{a.prefix}ml_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    (OUT / f"{a.prefix}ml_features.json").write_text(json.dumps(feats, ensure_ascii=False, indent=2))
+    print(f"\n모델 {MODEL_DIR} · 보고 {OUT / (a.prefix + 'ml_report.json')}")
     return 0
 
 
