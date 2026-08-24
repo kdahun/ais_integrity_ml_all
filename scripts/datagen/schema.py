@@ -1,14 +1,15 @@
-"""원문 적재에 쓰는 SQL 문장 모음 (ais_messages / ais_fsr).
+"""원문 적재에 쓰는 SQL 문장 모음 (ais_messages / asm_messages / ais_fsr).
 
 load_ais_raw.py 는 '무엇을 언제 실행할지'만 담당하고, '어떤 SQL 인지'는 여기 모아둔다.
 스키마를 확인하거나 바꿀 때 이 파일만 보면 된다.
 
-타입별 테이블(ais_msg_*) 의 DDL 은 여기 없다. 그쪽은 TYPE_SCHEMAS 정의로부터
+타입별 테이블(ais_msg_* · asm_msg_*) 의 DDL 은 여기 없다. 그쪽은 스키마 정의로부터
 문자열을 조립해 만들기 때문에 parse_by_type.py 안에 있다.
 """
 import rx_sites as S
 
 T = S.RAW_TABLE          # "ais_messages" — 아래 SQL 에서 반복되므로 짧게 받는다
+A = S.ASM_TABLE          # "asm_messages" — ASM(!ABADM) 원문 층
 
 
 # ── ais_messages: 원문 한 줄(또는 VDM+VSI 한 쌍) = 한 행 ──────────────
@@ -78,6 +79,73 @@ ADD_SENTENCE_TYPE = f"ALTER TABLE {T} ADD COLUMN IF NOT EXISTS sentence_type TEX
 CREATE_SENTENCE_IDX = (f"CREATE INDEX IF NOT EXISTS idx_{T}_sentence_type "
                        f"ON {T} (sentence_type)")
 
+
+
+# ── asm_messages: !ABADM 한 줄(+짝지은 VSI) = 한 행 ──────────────────
+# ais_messages 와 구조는 같지만 <b>테이블을 나눈다.</b> 이유는 msg_type 이다 —
+# ASM 의 Message ID(1·3·5·7)는 4비트 필드로 AIS 의 6비트 번호와 값이 겹치는데
+# 뜻이 전혀 다르다(ASM 1 = Scheduled Broadcast, AIS 1 = 위치보고). 섞어 두면
+# `WHERE msg_type = 1` 을 쓰는 기존 룰·조회가 두 종류를 조용히 함께 집는다.
+#
+# 채널 A/B 도 같은 함정이다. ASM 의 A·B 는 ASM1·ASM2(161.950/162.000 MHz)로
+# AIS1·AIS2 와 다른 주파수다. 슬롯 번호가 같아도 물리적으로 다른 자리다.
+CREATE_ASM = f"""
+CREATE TABLE IF NOT EXISTS {A} (
+    id        BIGSERIAL PRIMARY KEY,
+
+    -- 원문 줄 맨 앞의 수신 시각(KST naive). ais_messages 와 같은 축이다.
+    recv_time TIMESTAMP(6),
+
+    -- ASM Message ID (1·3·5·7). payload 첫 <b>4비트</b>다 — AIS 는 6비트라
+    -- 같은 방식으로 읽으면 값이 4배로 틀어진다.
+    msg_type  SMALLINT,
+
+    -- !ABADM 원문. 멀티파트는 '|' 로 이어 붙인다(현재 생성기는 항상 1파트).
+    asm_raw   TEXT,
+
+    -- 짝지은 $AIVSI 원문. ASM 에도 VSI 를 붙이기로 했다(설계 결정 6) —
+    -- 관측자가 슬롯·세기·수신시각을 얻어야 슬롯 기반 판정이 성립한다.
+    vsi_raw   TEXT,
+
+    -- 링크 종류. 지금은 항상 'ASM' 이지만, 나중에 VDES 의 다른 링크가 같은
+    -- 문장형식으로 들어와도 이 열로 갈린다.
+    link      TEXT,
+
+    -- 'ADM'. ais_messages 의 'VDM'/'VDO' 와 같은 자리다.
+    sentence_type TEXT,
+
+    site_id   SMALLINT NOT NULL REFERENCES rx_sites(id),
+    src_file  TEXT NOT NULL,
+
+    CONSTRAINT chk_asm_not_both_null CHECK (asm_raw IS NOT NULL OR vsi_raw IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_{A}_recv_time ON {A} (recv_time);
+CREATE INDEX IF NOT EXISTS idx_{A}_msg_type  ON {A} (msg_type);
+CREATE INDEX IF NOT EXISTS idx_{A}_site_time ON {A} (site_id, recv_time);
+CREATE INDEX IF NOT EXISTS idx_{A}_src_file  ON {A} (src_file);
+"""
+
+INSERT_ASM = (f"INSERT INTO {A} "
+              f"(recv_time, msg_type, asm_raw, vsi_raw, site_id, src_file,"
+              f" sentence_type, link) VALUES %s")
+
+# asm_msg_* 가 FK 로 물려 있어 CASCADE 가 필요하다(호출 전에 타입 테이블을 DROP 하므로
+# 실제로 CASCADE 가 지울 대상은 없다). ais_messages 와 달리 별도로 비워야 한다 —
+# 서로를 참조하지 않아 TRUNCATE ais_messages CASCADE 로는 안 비워진다.
+TRUNCATE_ASM = f"TRUNCATE {A} CASCADE"
+
+# 파싱 정합성 검증용.
+COUNT_ASM_DECODABLE = f"SELECT count(*) FROM {A} WHERE asm_raw IS NOT NULL"
+
+# 장소별 ASM 현황.
+SUMMARY_ASM = f"""
+SELECT s.code, count(*), count(DISTINCT m.src_file),
+       min(m.recv_time), max(m.recv_time)
+  FROM {A} m JOIN rx_sites s ON s.id = m.site_id
+ GROUP BY s.code
+ ORDER BY 4
+"""
 
 # ── ais_fsr: $AIFSR 한 줄 = 한 행 ────────────────────────────────────
 # 선박 메시지가 아니라 '수신기 자신의 프레임 통계'라 ais_messages 와 섞지 않는다.
@@ -167,7 +235,11 @@ CREATE INDEX IF NOT EXISTS idx_{T}_src_file  ON {T} (src_file);
 
 # ── 조회 ────────────────────────────────────────────────────────────
 # 이미 적재된 파일 목록. 이 집합에 없는 파일만 새로 넣는다(파일 단위 멱등성).
-SELECT_LOADED_FILES = f"SELECT DISTINCT src_file FROM {T}"
+#
+# 두 원문 층을 합집합으로 본다. ais_messages 만 보면 <b>ASM 만 든 파일</b>이 영원히
+# "아직 안 넣은 파일"로 남아 돌릴 때마다 중복 적재된다 — 행 수만 늘고 오류는 안 난다.
+SELECT_LOADED_FILES = (f"SELECT src_file FROM {T} "
+                       f"UNION SELECT src_file FROM {A}")
 
 # 테이블 존재 여부. 없으면 NULL 을 돌려준다(예외가 아니라 값으로 받는다).
 SELECT_TABLE_EXISTS = "SELECT to_regclass(%s)"

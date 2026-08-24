@@ -20,6 +20,11 @@ SITES_YAML = DATA_DIR / "sites.yaml"
 
 RAW_TABLE = "ais_messages"
 
+# ASM(!ABADM)은 원문 층을 따로 쓴다. 메시지 번호 체계가 AIS 와 겹치면서 뜻이 전혀
+# 달라서다 — ASM Msg 1 은 Scheduled Broadcast 고 AIS Msg 1 은 위치보고다. 한 테이블에
+# 넣으면 msg_type=1 로 거르는 기존 조회가 조용히 두 종류를 섞는다.
+ASM_TABLE = "asm_messages"
+
 # 접속정보는 dbconf 한 곳에서 온다 — 환경변수 우선, 없으면 secrets.toml.
 # 비밀번호를 여기 적어 두지 않는다(원본에는 개발용 기본값이 박혀 있었다).
 DB = dbconf.dsn()

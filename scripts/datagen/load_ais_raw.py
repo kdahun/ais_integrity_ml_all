@@ -1,4 +1,5 @@
-"""원문 txt → ais_messages(원문) + ais_fsr(수신기 통계) + ais_msg_*(타입별 파싱).
+"""원문 txt → ais_messages·asm_messages(원문) + ais_fsr(수신기 통계)
+   + ais_msg_*(타입별 파싱).
 
 적재부터 파싱까지 한 번에, 하나의 트랜잭션으로 끝낸다. 모드는 두 가지뿐이다.
 
@@ -42,6 +43,22 @@ def decode_msg_type(payload):
         if v > 39:
             v -= 8
         return v
+    except Exception:
+        return None
+
+
+def decode_asm_msg_type(payload):
+    """!ABADM payload 첫 글자 → ASM 메시지 번호(<b>4bit</b>).
+
+    AIS 의 Message ID 는 6비트라 armoring 한 글자가 곧 타입이지만, ASM 은 4비트다
+    (ITU-R M.2092-2 Annex 3, Table 25). 같은 방식으로 읽으면 값이 4배로 틀어져
+    "미지원 msg_type=28" 같은 실패로 나타난다.
+    """
+    try:
+        v = ord(payload[0]) - 48
+        if v > 39:
+            v -= 8
+        return (v >> 2) & 0xF          # 6비트 중 상위 4비트
     except Exception:
         return None
 
@@ -101,17 +118,35 @@ def pair_file(path):
     VSI→VDM 역순도 있고, 멀티파트는 part1→VSI→part2 처럼 끼기도 해서 타임스탬프
     매칭은 깨지기 때문이다.
 
-    반환: (records, fsr, stats)
+    <b>!AIVDM 과 !ABADM 은 같은 seq 공간을 쓴다.</b> 시퀀스는 송신자의 것이 아니라
+    <b>수신기가 올려 보내는 순서</b>라, 수신기 하나가 AIS 와 ASM 을 함께 올리면 두
+    링크가 0~9 한 벌을 나눠 쓴다(생성기 NormalDataGenerator.nextRxSeq 도 그렇다).
+    링크별로 큐를 나누면 VSI 줄이 어느 큐 것인지 알 방법이 없어 짝이 밀린다 —
+    실제로 이 파일들에서 AIS 짝의 47.8%(279,818행)가 남의 VSI 를 물었다.
+    멀티파트 조립 버퍼만 링크별로 따로 둔다(조립이 끝나야 큐에 들어가므로 안전하다).
+
+    반환: (records, asm, fsr, stats)
       records: [(recv_time_str, msg_type, ais_raw|None, vsi_raw|None, sentence_type), ...]
+      asm    : [(recv_time_str, msg_type, asm_raw|None, vsi_raw|None, 'ADM'), ...]
       fsr    : parse_fsr() 튜플 리스트
     """
-    frag     = defaultdict(list)    # seq -> 조립 중인 멀티파트 파트들
+    frag     = defaultdict(list)    # seq -> 조립 중인 멀티파트 파트들 (AIVDM)
     vdo_frag = defaultdict(list)    # 같은 것, VDO 용. seq 공간을 VDM 과 섞으면 안 된다
-    pend_vdm = defaultdict(deque)   # seq -> VSI 를 기다리는 조립완료 VDM
-    pend_vsi = defaultdict(deque)   # seq -> VDM 을 기다리는 VSI
+    asm_frag = defaultdict(list)    # 같은 것, ASM 용
+    pend_tx  = defaultdict(deque)   # seq -> VSI 를 기다리는 조립완료 송신 (AIS·ASM 공용)
+    pend_vsi = defaultdict(deque)   # seq -> 송신을 기다리는 VSI
     records  = []
+    asm      = []
     fsr      = []
-    stats = dict(vdm_msgs=0, vsi=0, pairs=0, ignored=0, fsr=0, fsr_bad=0, vdo=0)
+    stats = dict(vdm_msgs=0, vsi=0, pairs=0, ignored=0, fsr=0, fsr_bad=0, vdo=0,
+                 asm_msgs=0, asm_pairs=0)
+
+    def emit(link, ts, mt, combined, vsi_msg):
+        """짝이 맺어진(또는 짝이 없는) 송신 한 건을 링크에 맞는 목록에 넣는다."""
+        if link == "ASM":
+            asm.append((reformat_ts(ts), mt, combined, vsi_msg, "ADM"))
+        else:
+            records.append((reformat_ts(ts), mt, combined, vsi_msg, "VDM"))
 
     with open(path, encoding="utf-8", errors="replace") as f:
         for ln in f:
@@ -121,34 +156,41 @@ def pair_file(path):
             ts, msg = ln.split("\t", 1)
             head = msg.split(",", 1)[0]
 
-            if head == "!AIVDM":
+            if head in ("!AIVDM", "!ABADM"):
+                # ASM 은 Message ID 가 4비트라 타입 디코더가 다르다. 그 한 가지만
+                # 빼면 조립·짝짓기는 완전히 같은 절차다.
+                is_asm = head == "!ABADM"
                 p = msg.split(",")
                 try:
                     total, pnum, seq = int(p[1]), int(p[2]), p[3]
                 except (ValueError, IndexError):
                     continue
-                frag[seq].append((ts, msg))
+                buf_map = asm_frag if is_asm else frag
+                buf_map[seq].append((ts, msg))
                 if pnum == total:                      # 멀티파트 조립 완료
-                    buf = frag.pop(seq)
+                    buf = buf_map.pop(seq)
                     combined = "|".join(m for _, m in buf)
                     first_ts = buf[0][0]
-                    mt = decode_msg_type(buf[0][1].split(",")[5])
-                    stats["vdm_msgs"] += 1
+                    payload = buf[0][1].split(",")[5]
+                    mt = (decode_asm_msg_type(payload) if is_asm
+                          else decode_msg_type(payload))
+                    link = "ASM" if is_asm else "AIS"
+                    stats["asm_msgs" if is_asm else "vdm_msgs"] += 1
                     if pend_vsi[seq]:                   # 먼저 온 VSI 와 매칭
                         _, vmsg = pend_vsi[seq].popleft()
-                        records.append((reformat_ts(first_ts), mt, combined, vmsg, "VDM"))
-                        stats["pairs"] += 1
+                        emit(link, first_ts, mt, combined, vmsg)
+                        stats["asm_pairs" if is_asm else "pairs"] += 1
                     else:
-                        pend_vdm[seq].append((first_ts, mt, combined))
+                        pend_tx[seq].append((link, first_ts, mt, combined))
 
             elif head == "$AIVSI":
                 stats["vsi"] += 1
                 p = msg.split(",")
                 seq = p[2] if len(p) > 2 else ""
-                if pend_vdm[seq]:                       # 먼저 온 VDM 과 매칭
-                    dts, dmt, dcomb = pend_vdm[seq].popleft()
-                    records.append((reformat_ts(dts), dmt, dcomb, msg, "VDM"))
-                    stats["pairs"] += 1
+                if pend_tx[seq]:                        # 먼저 온 송신과 매칭
+                    link, dts, dmt, dcomb = pend_tx[seq].popleft()
+                    emit(link, dts, dmt, dcomb, msg)
+                    stats["asm_pairs" if link == "ASM" else "pairs"] += 1
                 else:
                     pend_vsi[seq].append((ts, msg))
 
@@ -184,15 +226,21 @@ def pair_file(path):
                 stats["ignored"] += 1                  # $PSTT/$AIALR/$AIADS 등 무시
 
     # 짝을 못 찾은 잔여분도 누락 없이 저장
-    vdm_only = [(reformat_ts(t), mt, c, None, "VDM") for d in pend_vdm.values() for (t, mt, c) in d]
+    tx_only = 0
+    for d in pend_tx.values():
+        for (link, t, mt, c) in d:
+            emit(link, t, mt, c, None)
+            tx_only += 1
+    # 짝 없는 VSI 는 어느 링크 것인지 알 수 없다. 원문 층(AIS)에 남겨 둔다 —
+    # 값 자체는 보존되고, 이 수가 0 이 아니면 짝짓기를 의심하라는 신호다.
     vsi_only = [(reformat_ts(t), None, None, m, None) for d in pend_vsi.values() for (t, m) in d]
-    records.extend(vdm_only)
     records.extend(vsi_only)
-    stats["vdm_only"]   = len(vdm_only)
+    stats["vdm_only"]   = tx_only
     stats["vsi_only"]   = len(vsi_only)
     stats["incomplete"] = (sum(len(v) for v in frag.values())
-                           + sum(len(v) for v in vdo_frag.values()))   # 미완성 멀티파트
-    return records, fsr, stats
+                           + sum(len(v) for v in vdo_frag.values())
+                           + sum(len(v) for v in asm_frag.values()))   # 미완성 멀티파트
+    return records, asm, fsr, stats
 
 
 # ── 적재 ────────────────────────────────────────────────────────────
@@ -209,6 +257,7 @@ def _prepare(cur, rebuild: bool) -> None:
     if cur.fetchone()[0] is None:              # to_regclass 는 없으면 NULL 을 준다
         cur.execute(Q.CREATE_TABLE)
         cur.execute(Q.CREATE_SENTENCE_IDX)
+        cur.execute(Q.CREATE_ASM)
         # ais_fsr 은 비워 둔다. 생성기에 $AIFSR 이 없기 때문인데, 테이블 자체는
         # 있어야 한다 — 룰베이스의 캐시 지문 SQL 이 count(*) FROM ais_fsr 을 부른다.
         cur.execute(Q.CREATE_FSR)
@@ -230,7 +279,12 @@ def _prepare(cur, rebuild: bool) -> None:
         # TRUNCATE 가 아니라 DROP 인 이유: TYPE_SCHEMAS 정의가 바뀌어도 그대로 반영된다.
         P.drop_tables(cur)
         cur.execute(Q.TRUNCATE_RAW)
-        print(f"비움: {S.RAW_TABLE}" + (f" + 파싱 테이블 {len(dep)}개" if dep else ""))
+        # ASM 원문 층은 ais_messages 를 참조하지 않아 위 CASCADE 로 안 비워진다.
+        # 없을 수도 있으므로 만든 뒤 비운다(순서가 반대면 없는 테이블을 TRUNCATE 한다).
+        cur.execute(Q.CREATE_ASM)
+        cur.execute(Q.TRUNCATE_ASM)
+        print(f"비움: {S.RAW_TABLE} + {S.ASM_TABLE}"
+              + (f" + 파싱 테이블 {len(dep)}개" if dep else ""))
 
         # NOT NULL 부여는 행이 남아 있으면 실패한다 → 반드시 비운 뒤에 실행한다.
         if legacy:
@@ -282,6 +336,7 @@ def load(sites: list[str] | None = None, rebuild: bool = False,
         with conn.cursor() as cur:
             _prepare(cur, rebuild)               # 비우기/스키마 정리 (모드에 따라 갈림)
             cur.execute(Q.CREATE_FSR)            # 업데이트 모드에서 ais_fsr 이 처음 생기는 경우
+            cur.execute(Q.CREATE_ASM)            # 〃 asm_messages
             P.create_tables(cur)                 # 타입 테이블 20개 (있으면 그대로 둔다)
             P.create_view(cur)                   # 타입 테이블에 의존하는 v_vsi 되살리기
 
@@ -298,13 +353,19 @@ def load(sites: list[str] | None = None, rebuild: bool = False,
                         print(f"{rel:42s} 건너뜀 (이미 적재됨)")
                         continue
 
-                    # 파일 한 개를 파싱 — 원문 페어와 FSR 을 한 번에 얻는다.
-                    records, fsr, stats = pair_file(fp)
+                    # 파일 한 개를 파싱 — 원문 페어와 ASM·FSR 을 한 번에 얻는다.
+                    records, asm, fsr, stats = pair_file(fp)
 
                     # 파싱 결과에 장소·출처를 붙여 INSERT 할 튜플로 만든다.
                     rows = [(t, mt, a, v, site_id[code], rel, sent)
                             for t, mt, a, v, sent in records]
                     execute_values(cur, Q.INSERT, rows, page_size=10000)
+
+                    if asm:
+                        execute_values(cur, Q.INSERT_ASM,
+                                       [(t, mt, a, v, site_id[code], rel, sent, "ASM")
+                                        for t, mt, a, v, sent in asm],
+                                       page_size=10000)
 
                     dup = 0
                     if fsr:
@@ -317,20 +378,25 @@ def load(sites: list[str] | None = None, rebuild: bool = False,
 
                     loaded.append(rel)
                     agg["rows"] += len(rows)
+                    agg["asm_rows"] += len(asm)
                     agg["files"] += 1
                     agg["fsr_dup"] += dup
                     for k in ("vdm_msgs", "vsi", "pairs", "vdm_only", "vsi_only",
-                              "incomplete", "fsr", "fsr_bad", "vdo"):
+                              "incomplete", "fsr", "fsr_bad", "vdo",
+                              "asm_msgs", "asm_pairs"):
                         agg[k] += stats[k]
                     print(f"{rel:42s} 적재 {len(rows):7,d}"
                           f"  pairs={stats['pairs']:,} vdo={stats['vdo']:,}"
-                          f" vdm_only={stats['vdm_only']}"
+                          + (f" asm={stats['asm_msgs']:,}" if stats["asm_msgs"] else "")
+                          + f" tx_only={stats['vdm_only']}"
                           f" vsi_only={stats['vsi_only']} incomplete={stats['incomplete']}"
                           f" fsr={stats['fsr']}"
                           + (f" fsr_이상={stats['fsr_bad']}" if stats["fsr_bad"] else "")
                           + (f" fsr_중복무시={dup}" if dup else ""))
 
-        print(f"\n파일 {agg['files']}개 / {agg['rows']:,}행 적재 ({time.time() - t0:.1f}s)")
+        print(f"\n파일 {agg['files']}개 / {agg['rows']:,}행"
+              + (f" + ASM {agg['asm_rows']:,}행" if agg["asm_rows"] else "")
+              + f" 적재 ({time.time() - t0:.1f}s)")
         if agg["files"]:
             print(dict(agg))
         if agg["fsr_dup"]:
@@ -377,6 +443,13 @@ def summary(conn) -> None:
         for code, n, nmin, t0, t1, noise in cur.fetchall():
             print(f"  {code:15s} {n:6,}행 / {nmin:5,}분   {t0} ~ {t1}   평균잡음 {noise} dBm")
 
+        # ASM 원문 층. 없거나 비어 있으면(=ASM 을 안 켠 벌) 조용히 넘어간다.
+        cur.execute(Q.SUMMARY_ASM)
+        if (asm_sites := cur.fetchall()):
+            print("\nASM 현황 (!ABADM · 원문 층은 ais_messages 와 분리)")
+            for code, n, nf, t0, t1 in asm_sites:
+                print(f"  {code:15s} {n:9,}행 / 파일 {nf:2d}개   {t0} ~ {t1}")
+
         # 타입별 테이블 20개의 행수를 UNION ALL 로 한 번에 센다.
         # 테이블 이름이 코드에서 오므로(사용자 입력 아님) f-string 조립이 안전하다.
         union = " UNION ALL ".join(f"SELECT '{t}' t, count(*) n FROM {t}" for t in P.all_tables())
@@ -390,6 +463,8 @@ def summary(conn) -> None:
         print(f"\n타입별 파싱: {total:,}행 / 원문 디코딩 대상 {n_raw:,}행"
               f"{'  ✓ 일치' if total == n_raw else '  ⚠ 불일치(디코딩 실패분 확인)'}")
         print("  " + ", ".join(f"{t.replace('ais_msg_', 'type ')}={n:,}" for t, n in rows))
+
+
 
 
 # ── 명령줄 진입점 ───────────────────────────────────────────────────
