@@ -27,6 +27,8 @@
     "관측 한계"를 가를 수 없게 된다 — manifest 에는 그대로 남아 있다
   · VDO 는 넣는다. 해안국 자기 송신 기록이라 사칭 판정의 직접 증거다.
     무선이 아니라 유선 사본이므로 짝이 되는 VSI 가 없다(수신 품질이 없다)
+  · ASM(!ABADM)도 그대로 넣는다. 적재기가 !AIVDM 과 <b>같은 seq 공간</b>에서
+    짝을 짓는다 — 시퀀스는 수신기가 올려 보내는 순서라 두 링크가 한 벌을 나눠 쓴다
   · 정답지(anomaly_types·split 등)는 넣지 않는다. 전파에 실리는 정보가 아니고,
     DB 에 있으면 룰베이스가 실수로 feature 로 읽을 수 있다
 
@@ -67,8 +69,19 @@ TRUTH_DIR = REPO / "output" / "datagen" / "truth"
 
 # 채점에 쓰는 열만 남긴다. 나머지(nmea·좌표·속도 등)는 DB 에 이미 있다.
 TRUTH_COLS = ["run_id", "mmsi", "msg_type", "vsi_time", "frame", "vsi_slot",
-              "channel", "sentence_type", "station_role", "vessel_profile",
-              "split", "anomaly_types", "vessel_labels"]
+              "channel", "sentence_type", "link", "station_role", "vessel_profile",
+              "split", "anomaly_types", "vessel_labels",
+              # ── ASM 전용 (link=="ASM" 인 행만 값이 있다) ──────────────
+              # 예고(comm state)와 실제(vsi_slot)를 대조하는 것이 ASM 판정의 뼈대라,
+              # 생성기가 인코딩 <b>전에</b> 들고 있던 이 값들이 채점의 기준이 된다.
+              # asm_announced_slot ≠ vsi_slot 이면 곧 ASM_PREDICT_MISMATCH 다.
+              "asm_num_slots", "asm_announced_slot", "asm_chain_id",
+              "asm_block_index", "asm_comm_state", "peer_mmsi"]
+
+# 위 중 정수형. NULL 이 섞이면 pandas 가 float64 로 바꿔 버리는데, comm state 는
+# 38비트라 나중에 비트 연산을 하려면 정수여야 한다 → nullable Int64 로 못 박는다.
+TRUTH_INT_COLS = ["asm_num_slots", "asm_announced_slot", "asm_chain_id",
+                  "asm_block_index", "asm_comm_state", "peer_mmsi"]
 
 
 def manifest_path(gen_dir: Path, run_id: str) -> Path:
@@ -171,15 +184,19 @@ def convert(run_id: str, gen_dir: Path, out_dir: Path, truth_only: bool = False)
     t["frame"] = pd.to_datetime(t["frame"].str.replace("Z", "", regex=False))
     t["anomaly_types"] = t["anomaly_types"].map(lambda v: "|".join(v or []))
     t["vessel_labels"] = t["vessel_labels"].map(lambda v: "|".join(v or []))
+    for col in TRUTH_INT_COLS:
+        t[col] = pd.to_numeric(t[col], errors="coerce").astype("Int64")
     t.to_parquet(TRUTH_DIR / f"{run_id}.parquet", index=False)
     print(f"정답지 {len(t):,}행 → {TRUTH_DIR / (run_id + '.parquet')}")
 
     print(f"\n파일 {len(handles)}개 → {out_dir}")
-    for k in ("행", "유실(제외)", "nmea 없음(제외)", "VDM", "VDO", "VSI", "시간 역행"):
+    for k in ("행", "유실(제외)", "nmea 없음(제외)", "VDM", "ADM", "VDO", "VSI", "시간 역행"):
         if stat[k]:
             print(f"  {k:16s} {stat[k]:>10,}")
-    if stat["VDM"] != stat["VSI"]:
-        print(f"  ⚠ VDM {stat['VDM']:,} ≠ VSI {stat['VSI']:,} — 짝이 없는 VDM 이 있다")
+    # VSI 가 붙는 것은 무선으로 받은 것 — VDM 과 ADM 이다. VDO 는 유선 사본이라 없다.
+    # ADM 을 빼고 세면 ASM 을 켠 벌마다 이 경고가 헛돈다(실제로 그랬다).
+    if (over_air := stat["VDM"] + stat["ADM"]) != stat["VSI"]:
+        print(f"  ⚠ VDM+ADM {over_air:,} ≠ VSI {stat['VSI']:,} — 짝이 없는 송신이 있다")
     if stat["시간 역행"]:
         print(f"  ⚠ 시각이 역행하는 줄이 있다 — 생성기 쪽을 볼 것")
     print(f"  수신소 {len(used_sites)}곳: "
