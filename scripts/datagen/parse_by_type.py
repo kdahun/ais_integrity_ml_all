@@ -221,6 +221,9 @@ def _create_one(cur, tbl: str, cols: list, ref: str) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_{tbl}_recv_time ON {tbl} (recv_time);
         CREATE INDEX IF NOT EXISTS idx_{tbl}_mmsi      ON {tbl} (mmsi);
+        -- FK 대상 조회용. 없으면 원문 층에서 DELETE 할 때 FK 검사가 행마다
+        -- 이 테이블을 통째로 훑는다 — 실제로 부모 645k행 삭제가 시간 단위로 걸렸다.
+        CREATE INDEX IF NOT EXISTS idx_{tbl}_source_id ON {tbl} (source_id);
     """)
 
 
