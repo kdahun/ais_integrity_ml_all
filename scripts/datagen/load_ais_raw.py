@@ -1,5 +1,5 @@
 """원문 txt → ais_messages·asm_messages(원문) + ais_fsr(수신기 통계)
-   + ais_msg_*(타입별 파싱).
+   + ais_msg_*·asm_msg_*(타입별 파싱).
 
 적재부터 파싱까지 한 번에, 하나의 트랜잭션으로 끝낸다. 모드는 두 가지뿐이다.
 
@@ -273,12 +273,14 @@ def _prepare(cur, rebuild: bool) -> None:
 
     if rebuild:
         dep = _dependents(cur)                 # 로그에 몇 개가 함께 비워지는지 알리려고 먼저 조회
-        print(f"비우는 중... (파싱 테이블 {len(dep)}개 + {S.RAW_TABLE} + ais_fsr)")
+        print(f"비우는 중... (파싱 테이블 {len(dep)}개 + {S.RAW_TABLE}"
+              f" + {S.ASM_TABLE} + asm_msg_* + ais_fsr)")
 
         # 타입 테이블을 DROP 해 FK 를 걷어낸다(v_vsi 뷰도 이 안에서 함께 내려간다).
         # TRUNCATE 가 아니라 DROP 인 이유: TYPE_SCHEMAS 정의가 바뀌어도 그대로 반영된다.
         P.drop_tables(cur)
         cur.execute(Q.TRUNCATE_RAW)
+        P.drop_asm_tables(cur)
         # ASM 원문 층은 ais_messages 를 참조하지 않아 위 CASCADE 로 안 비워진다.
         # 없을 수도 있으므로 만든 뒤 비운다(순서가 반대면 없는 테이블을 TRUNCATE 한다).
         cur.execute(Q.CREATE_ASM)
@@ -338,6 +340,7 @@ def load(sites: list[str] | None = None, rebuild: bool = False,
             cur.execute(Q.CREATE_FSR)            # 업데이트 모드에서 ais_fsr 이 처음 생기는 경우
             cur.execute(Q.CREATE_ASM)            # 〃 asm_messages
             P.create_tables(cur)                 # 타입 테이블 20개 (있으면 그대로 둔다)
+            P.create_asm_tables(cur)             # asm_msg_1·3·5·7
             P.create_view(cur)                   # 타입 테이블에 의존하는 v_vsi 되살리기
 
             # 이미 들어간 파일 목록. --rebuild 면 방금 비웠으니 빈 집합이 되고,
@@ -409,6 +412,7 @@ def load(sites: list[str] | None = None, rebuild: bool = False,
         elif rebuild or loaded:
             print(f"\n타입별 파싱 ({'전량' if rebuild else f'신규 {len(loaded)}개 파일'})")
             P.parse(conn, None if rebuild else loaded)
+            P.parse_asm(conn, None if rebuild else loaded)
         else:
             print("\n새로 적재된 파일이 없어 파싱도 건너뜁니다.")
 
@@ -463,6 +467,18 @@ def summary(conn) -> None:
         print(f"\n타입별 파싱: {total:,}행 / 원문 디코딩 대상 {n_raw:,}행"
               f"{'  ✓ 일치' if total == n_raw else '  ⚠ 불일치(디코딩 실패분 확인)'}")
         print("  " + ", ".join(f"{t.replace('ais_msg_', 'type ')}={n:,}" for t, n in rows))
+
+        # ASM 도 같은 방식으로 대조한다. 합계가 어긋나면 4비트 헤더 해석을 의심할 것.
+        cur.execute(Q.COUNT_ASM_DECODABLE)
+        if (n_asm := cur.fetchone()[0]):
+            union = " UNION ALL ".join(f"SELECT '{t}' t, count(*) n FROM {t}"
+                                       for t in P.asm_all_tables())
+            cur.execute(f"SELECT t, n FROM ({union}) x WHERE n > 0 ORDER BY n DESC")
+            arows = cur.fetchall()
+            atotal = sum(n for _, n in arows)
+            print(f"ASM 파싱: {atotal:,}행 / 원문 {n_asm:,}행"
+                  f"{'  ✓ 일치' if atotal == n_asm else '  ⚠ 불일치(디코딩 실패분 확인)'}")
+            print("  " + ", ".join(f"{t.replace('asm_msg_', 'ASM ')}={n:,}" for t, n in arows))
 
 
 
