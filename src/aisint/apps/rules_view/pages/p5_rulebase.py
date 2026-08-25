@@ -63,26 +63,51 @@ def summarize(mtimes: tuple, drop_defective: bool):
         p = DATAGEN / name
         return pd.read_parquet(p) if p.exists() else None
 
-    def one(msg, ev, ev_keys):
-        if msg is None or ev is None:
+    def one(msg, evs):
+        """evs 는 (이벤트표, 시각컬럼명) 목록 — 엔진이 여럿이면 합쳐서 센다."""
+        if msg is None:
             return None
-        v = ev[ev["kind"] == "violation"] if "kind" in ev.columns else ev
-        if drop_defective:
-            v = v[~v["code"].isin(DEFECTIVE)]
-        n_msg = len(msg)
+        parts = []
+        for ev, tcol in evs:
+            if ev is None or tcol not in ev.columns:
+                continue
+            v = ev[ev["kind"] == "violation"] if "kind" in ev.columns else ev
+            if drop_defective:
+                v = v[~v["code"].isin(DEFECTIVE)]
+            # 엔진마다 시각 컬럼 이름이 다르다(룰베이스 time / 위협·ASM vsi_time).
+            # 공통 이름 _t 로 맞춰야 두 표를 한 축에서 셀 수 있다.
+            parts.append(v[["mmsi", "code", tcol]].rename(columns={tcol: "_t"}))
+        if not parts:
+            return None
+        v = pd.concat(parts, ignore_index=True)
+        n_msg, n_ves = len(msg), int(msg["mmsi"].nunique())
         # 위배 '메시지' 수는 이벤트 수가 아니다 — 한 메시지에 코드가 여러 개
         # 붙을 수 있어 이벤트를 그대로 세면 메시지 수보다 커진다. 키로 중복 제거.
-        bad_msg = len(v.drop_duplicates(subset=[k for k in ev_keys if k in v.columns]))
-        return dict(n_ves=int(msg["mmsi"].nunique()), bad_ves=int(v["mmsi"].nunique()),
-                    n_msg=n_msg, bad_msg=min(bad_msg, n_msg),
+        bad_msg = len(v.drop_duplicates(subset=["mmsi", "_t"]))
+        bad_ves = int(v["mmsi"].nunique())
+        # 엔진마다 판정한 범위가 다르면(한쪽이 낡은 산출물이면) 위배가 모수를
+        # 넘는다. 조용히 100% 를 넘겨 보여주느니 눈에 띄게 표시한다.
+        stale = bad_ves > n_ves or bad_msg > n_msg
+        return dict(n_ves=n_ves, bad_ves=min(bad_ves, n_ves),
+                    n_msg=n_msg, bad_msg=min(bad_msg, n_msg), stale=stale,
                     by_code=v["code"].value_counts().to_dict())
 
     out = {}
-    if (a := one(rd("df.parquet"), rd("events.parquet"), ["mmsi", "time"])):
-        out["AIS"] = a
-    if (s := one(rd("asm_df.parquet"), rd("asm_events.parquet"),
-                 ["mmsi", "vsi_time", "vsi_slot", "channel"])):
-        out["ASM"] = s
+    # AIS 는 엔진이 둘이다 — 룰베이스(보고주기·슬롯 20종)와 위협 엔진(제어·DOS·
+    # 스푸핑 11종). 둘을 합쳐야 "AIS 에서 무엇을 잡았나"가 온전해진다.
+    # AIS 메시지 모수는 둘 중 <b>더 많이 판정한 쪽</b>을 쓴다. run_rules 와
+    # run_threat 을 서로 다른 DB·시점에 돌리면 범위가 어긋나는데, 작은 쪽을
+    # 모수로 삼으면 위배율이 100% 를 넘는다.
+    base = max((f for f in (rd("df.parquet"), rd("threat_df.parquet")) if f is not None),
+               key=len, default=None)
+    ais = one(base,
+              [(rd("events.parquet"), "time"),
+               (rd("threat_events.parquet"), "vsi_time")])
+    if ais:
+        out["AIS"] = ais
+    asm = one(rd("asm_df.parquet"), [(rd("asm_events.parquet"), "vsi_time")])
+    if asm:
+        out["ASM"] = asm
     return out
 
 
@@ -104,6 +129,11 @@ A, S = summary.get("AIS"), summary.get("ASM")
 if drop:
     st.caption("⚠ " + " / ".join(f"**{ko(c)}** 제외 — {why}" for c, why in DEFECTIVE.items()))
 
+if any(d and d.get("stale") for d in (A, S)):
+    st.warning("판정 산출물의 범위가 서로 다릅니다 — 위배가 모수를 넘어 값을 잘랐습니다. "
+               "같은 DB 로 `run_rules.py` · `run_threat.py` · `run_asm.py` 를 "
+               "모두 다시 돌리면 맞습니다.")
+
 # ── 상단 — 큰 숫자 넷 ────────────────────────────────────────────────
 # 백분율을 값으로 올리고 실수는 delta 로 내린다. "63,407 / 535,630 건" 을 값에
 # 넣으면 4칸 배치에서 잘린다 — 발표 화면에서 숫자가 잘리면 안 된다.
@@ -122,72 +152,53 @@ else: st.info("ASM 판정 산출물 없음")
 
 st.divider()
 
-# ── 토폴로지 (Sankey) ────────────────────────────────────────────────
-st.subheader("위배 토폴로지")
-unit = st.radio("단위", ["메시지", "선박"], horizontal=True, label_visibility="collapsed",
-                help="선박 단위는 '한 번이라도 위배한 배'를 셉니다. 소수의 배가 "
-                     "대량 위반하면 두 값이 크게 벌어집니다.")
-top_n = st.slider("코드 표시 개수", 3, 12, 6, help="나머지는 '기타'로 묶습니다.")
-
-labels, colors, src, tgt, val = [], [], [], [], []
-
-
-def node(name, color):
-    labels.append(name); colors.append(color)
-    return len(labels) - 1
-
-
-total = sum((d["n_msg"] if unit == "메시지" else d["n_ves"]) for d in (A, S) if d)
-n_root = node(f"전체 {total:,}{'건' if unit == '메시지' else '척'}", NAVY)
-
-for d, name, color in ((A, "AIS", BLUE), (S, "ASM", TEAL)):
-    if not d:
-        continue
-    tot = d["n_msg"] if unit == "메시지" else d["n_ves"]
-    bad = d["bad_msg"] if unit == "메시지" else d["bad_ves"]
-    n_link = node(f"{name}  {tot:,}", color)
-    src.append(n_root); tgt.append(n_link); val.append(tot)
-
-    n_ok = node(f"{name} 정상  {tot-bad:,}", GREY)
-    src.append(n_link); tgt.append(n_ok); val.append(tot - bad)
-
-    n_bad = node(f"{name} 위배  {bad:,}", ORANGE)
-    src.append(n_link); tgt.append(n_bad); val.append(bad)
-
-    # 코드별 — 이벤트 기준이라 합이 위배 메시지 수와 다를 수 있다(다중 라벨).
-    # 비율을 맞추려고 위배 총량에 스케일한다.
-    cc = sorted(d["by_code"].items(), key=lambda kv: -kv[1])
-    head, tail = cc[:top_n], cc[top_n:]
-    total_ev = sum(n for _, n in cc)
-    scale = bad / total_ev if total_ev else 0
-    for code, n in head:
-        nid = node(f"{ko(code)}  {n:,}", color)
-        src.append(n_bad); tgt.append(nid); val.append(max(n * scale, 0.1))
-    if tail:
-        rest = sum(n for _, n in tail)
-        nid = node(f"기타 {len(tail)}종  {rest:,}", GREY)
-        src.append(n_bad); tgt.append(nid); val.append(max(rest * scale, 0.1))
-
-fig = go.Figure(go.Sankey(
-    arrangement="snap",
-    node=dict(label=labels, color=colors, pad=16, thickness=18,
-              line=dict(color="white", width=0.5)),
-    link=dict(source=src, target=tgt, value=val, color="rgba(150,160,175,0.28)"),
-))
-fig.update_layout(height=560, margin=dict(l=10, r=10, t=10, b=10),
-                  font=dict(size=13))
-st.plotly_chart(fig, width="stretch")
-
-st.caption("코드별 굵기는 이벤트 수를 위배 총량에 맞춰 비례 배분한 것입니다 — "
-           "한 메시지에 코드가 여러 개 붙을 수 있어 단순 합이 위배 메시지 수를 넘습니다.")
-
-# ── 코드별 표 ────────────────────────────────────────────────────────
+# ── 코드별 위배 — 가로 막대 ──────────────────────────────────────────
+# Sankey 로도 그려 봤는데 코드가 15종을 넘으면 띠가 실처럼 얇아져 라벨이 서로
+# 겹친다. "무엇이 얼마나"는 길이 비교가 제일 빠르다.
 st.subheader("코드별 위배 건수")
+c1, c2 = st.columns([1, 2])
+show = c1.radio("링크", ["둘 다", "AIS", "ASM"], horizontal=True)
+top_n = c2.slider("표시 개수", 5, 30, 15, help="건수 상위부터. 나머지는 표에 있습니다.")
+
 rows = []
 for d, name in ((A, "AIS"), (S, "ASM")):
-    if not d:
+    if not d or (show != "둘 다" and show != name):
         continue
-    for code, n in sorted(d["by_code"].items(), key=lambda kv: -kv[1]):
-        rows.append({"링크": name, "코드": ko(code), "원본 코드": code, "위배 건수": n})
-tbl = pd.DataFrame(rows).sort_values(["링크", "위배 건수"], ascending=[True, False])
-st.dataframe(tbl, width="stretch", hide_index=True)
+    for code, n in d["by_code"].items():
+        rows.append({"링크": name, "코드": ko(code), "원본 코드": code, "건수": n})
+
+if not rows:
+    st.info("표시할 위배가 없습니다.")
+else:
+    bars = pd.DataFrame(rows).sort_values("건수", ascending=True).tail(top_n)
+    fig = go.Figure()
+    for name, color in (("AIS", BLUE), ("ASM", ORANGE)):
+        part = bars[bars["링크"] == name]
+        if part.empty:
+            continue
+        fig.add_bar(y=part["코드"], x=part["건수"], name=name, orientation="h",
+                    marker_color=color,
+                    text=[f"{v:,}" for v in part["건수"]], textposition="outside",
+                    hovertemplate="%{y}<br>%{x:,}건<extra></extra>")
+    fig.update_layout(
+        height=max(320, 26 * len(bars) + 120), barmode="stack",
+        margin=dict(l=10, r=60, t=10, b=30),
+        xaxis=dict(title="위배 건수", gridcolor="#EEE", zeroline=False),
+        yaxis=dict(title=None), font=dict(size=13),
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0),
+        plot_bgcolor="white",
+    )
+    st.plotly_chart(fig, width="stretch")
+
+st.caption("한 메시지에 코드가 여러 개 붙을 수 있어, 코드별 건수의 합은 위 '위배 "
+           "메시지' 수보다 큽니다 — 위 카드는 중복을 지운 값입니다.")
+
+# ── 전체 목록 ────────────────────────────────────────────────────────
+with st.expander("코드 전체 목록"):
+    tab = []
+    for d, name in ((A, "AIS"), (S, "ASM")):
+        if not d:
+            continue
+        for code, n in sorted(d["by_code"].items(), key=lambda kv: -kv[1]):
+            tab.append({"링크": name, "코드": ko(code), "원본 코드": code, "위배 건수": n})
+    st.dataframe(pd.DataFrame(tab), width="stretch", hide_index=True)
