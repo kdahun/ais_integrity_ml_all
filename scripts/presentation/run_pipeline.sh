@@ -17,10 +17,14 @@ step() { printf '\n\033[1m▶ %s\033[0m  %s\n' "$1" "$(date +%H:%M:%S)"; }
 step "① 룰베이스 판정";      $PY scripts/datagen/run_rules.py
 step "② 위협 엔진 판정";      $PY scripts/datagen/run_threat.py
 step "③ ASM 판정";           $PY scripts/datagen/run_asm.py
-step "④ 채점 (룰·위협·ASM)"
-  $PY scripts/datagen/score_rules.py  --runs fix_v5 || true
-  $PY scripts/datagen/score_threat.py --runs fix_v5 || true
-  $PY scripts/datagen/score_asm.py    --runs asm_v6
+# 채점은 <b>DB 에 적재된 벌 전부</b>를 대조해야 한다. 한 벌만 주면 나머지 벌의
+# 정상 판정이 통째로 오탐으로 잡힌다 — 실제로 fix_v5 만 줬을 때 유령 선단
+# 정밀도가 100% → 42% 로, 위치 위조가 11.8% → 5.9% 로 떨어졌다.
+: "${RUNS:=fix_v5 asm_v6}"
+step "④ 채점 (룰·위협·ASM) — 벌: $RUNS"
+  $PY scripts/datagen/score_rules.py  --runs $RUNS || true
+  $PY scripts/datagen/score_threat.py --runs $RUNS || true
+  $PY scripts/datagen/score_asm.py    --runs $RUNS
 step "⑤ ML 표 (AIS·ASM)"
   $PY scripts/datagen/build_ml_table.py
   $PY scripts/datagen/build_asm_ml.py
