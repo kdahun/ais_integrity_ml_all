@@ -16,6 +16,8 @@ feature 금지 (CLAUDE.md)
 """
 from __future__ import annotations
 
+import argparse
+
 import os
 import sys
 from pathlib import Path
@@ -70,6 +72,12 @@ def load_db() -> tuple[pd.DataFrame, pd.DataFrame]:
     with psycopg2.connect(**_dsn) as conn:
         df = pd.read_sql(LOAD_SQL, conn)
         sites = pd.read_sql(SITES_SQL, conn)
+        if _WIN.since:
+            df = df[df.vsi_time >= pd.Timestamp(_WIN.since)]
+        if _WIN.until:
+            df = df[df.vsi_time < pd.Timestamp(_WIN.until)]
+        if _WIN.since or _WIN.until:
+            print(f"판정 구간 {_WIN.since or '처음'} ~ {_WIN.until or '끝'}  {len(df):,}행")
     df["vsi_time"] = pd.to_datetime(df["vsi_time"])
     return df, sites
 
@@ -248,6 +256,15 @@ def restratify(X: pd.DataFrame, codes: list[str], seed: int = 42) -> pd.DataFram
     return X
 
 
+# 판정 구간 — run_threat 과 같은 이유다(RESULTS §12). 이 표는 events·threat_events
+# 와 <b>같은 범위</b>여야 한다. 한쪽만 두 벌이면 라벨이 없는 행이 정상으로 섞여
+# 학습이 통째로 흔들린다.
+def _window(ap):
+    ap.add_argument("--since", help="이 시각부터 (예: 2020-02-12)")
+    ap.add_argument("--until", help="이 시각까지 (예: 2020-02-14)")
+    return ap
+
+
 def main() -> int:
     print(f"DB {_dsn['dbname']}")
     df, sites = load_db()
@@ -285,6 +302,9 @@ def main() -> int:
     print(f"\n저장 {OUT / 'ml_table.parquet'}  {X.shape}")
     return 0
 
+
+_WIN = _window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args() \
+    if __name__ == "__main__" else argparse.Namespace(since=None, until=None)
 
 if __name__ == "__main__":
     sys.exit(main())
