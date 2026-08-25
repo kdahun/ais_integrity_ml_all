@@ -292,6 +292,66 @@ def prf_by_code():
 
 
 # ══════════════════════════════════════════════════════════════════
+# ③-3 정확도의 함정 — 왜 accuracy 를 주지표로 쓰면 안 되나
+# ══════════════════════════════════════════════════════════════════
+def accuracy_trap():
+    """정확도와 F1 을 나란히 둔다. 불균형 데이터에서 얼마나 갈리는지 보여준다.
+
+    위반이 전체의 1~5% 라 <b>아무것도 안 잡아도 정확도가 95% 를 넘는다.</b>
+    실측: SLOT_RESELECT_OUT_OF_SI 는 정밀도 3.1% 인데 정확도 91.4% 다.
+    발표에 accuracy 를 넣되 이 그림을 함께 두어야 오해가 없다.
+    """
+    import pandas as pd
+    pops = {}
+    for f, name in (("threat_df.parquet", "score_threat.json"),
+                    ("asm_df.parquet", "score_asm.json")):
+        q = D / f
+        if q.exists():
+            pops[name] = len(pd.read_parquet(q, columns=["mmsi"]))
+    rows = []
+    for f in SCORES:
+        n = pops.get(f)
+        if not n:
+            continue
+        for r in scored(f):
+            tp, fp, fn_ = r.get("tp"), r.get("fp"), r.get("fn")
+            if None in (tp, fp, fn_):
+                continue
+            acc = (tp + (n - tp - fp - fn_)) / n
+            p_, q_ = r.get("precision") or 0, r.get("recall") or 0
+            f1 = 2 * p_ * q_ / (p_ + q_) if (p_ + q_) else 0.0
+            rows.append((r["code"], acc, f1))
+    if not rows:
+        return skip("15_accuracy_trap.png", "채점 산출물 또는 모집단 없음")
+    rows.sort(key=lambda r: r[2])
+
+    ys = np.arange(len(rows)); h = 0.36
+    fig, ax = plt.subplots(figsize=(10.2, max(4.4, 0.55 * len(rows) + 2.0)))
+    ax.barh(ys - h / 2, [r[1] * 100 for r in rows], h, color=GREY, label="정확도 (accuracy)")
+    ax.barh(ys + h / 2, [r[2] * 100 for r in rows], h, color=NAVY, label="F1")
+    for i, r in enumerate(rows):
+        ax.text(r[1] * 100 + 1, i - h / 2, f"{r[1]*100:.1f}", va="center",
+                fontsize=8.6, color="#777")
+        ax.text(r[2] * 100 + 1, i + h / 2, f"{r[2]*100:.0f}", va="center",
+                fontsize=8.6, color=NAVY)
+        gap = (r[1] - r[2]) * 100
+        if gap > 40:                       # 정확도만 높고 F1 은 무너진 코드
+            ax.text(104, i, f"격차 {gap:.0f}%p", va="center", fontsize=9,
+                    weight="bold", color=ORANGE)
+    ax.set_yticks(ys)
+    ax.set_yticklabels([f"{ko(r[0])}  ({link_of(r[0])})" for r in rows], fontsize=9.5)
+    ax.set_xlim(0, 122)
+    ax.set_xlabel("%", fontsize=10.5)
+    ax.set_title("⚠ 정확도는 주지표가 될 수 없다 — 위반이 전체의 1~5% 뿐이라서",
+                 fontsize=14, weight="bold", color="#0F1E3D", pad=38)
+    ax.legend(frameon=False, fontsize=10.5, ncol=2, loc="lower center",
+              bbox_to_anchor=(0.5, 1.01))
+    bare(ax)
+    save(fig, "15_accuracy_trap.png",
+         "정확도 vs F1. 불균형이라 정확도는 아무것도 안 잡아도 95%+ 가 나온다")
+
+
+# ══════════════════════════════════════════════════════════════════
 # ④ 정밀도 × 검출률 산점 — 어느 코드가 쓸 만한가
 # ══════════════════════════════════════════════════════════════════
 def precision_recall():
@@ -446,6 +506,68 @@ def real_sea():
 
 
 # ══════════════════════════════════════════════════════════════════
+# ⑪ 생성기 — 실측 시드에서 합성까지
+# ══════════════════════════════════════════════════════════════════
+def generator_flow():
+    """무엇을 실측에서 가져오고 무엇을 만드는가.
+
+    이 그림의 요점은 <b>경계</b>다 — 항적·전파세기·예약·수역은 실측에서 뽑고,
+    메시지·슬롯·체인·위반은 생성기가 만든다. 실측 시드를 쓰는 이유는
+    RssiFit.java 에 적혀 있다: 임의 상수(σ 2.0)로 내면 실측(σ 10.4)과 5배
+    달라져 "합성이냐 실측이냐" 를 분류기가 바로 알아본다.
+    """
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+    fig, ax = plt.subplots(figsize=(12.4, 5.6))
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
+
+    def box(x, y, w, h, t, sub, fc, fs=11.5, sfs=8.8):
+        ax.add_patch(FancyBboxPatch((x, y), w, h,
+                     boxstyle="round,pad=0.008,rounding_size=0.022",
+                     fc=fc, ec="none", zorder=2))
+        ax.text(x + w / 2, y + h * (0.63 if sub else 0.5), t, ha="center",
+                va="center", fontsize=fs, weight="bold", color="white", zorder=3)
+        if sub:
+            ax.text(x + w / 2, y + h * 0.27, sub, ha="center", va="center",
+                    fontsize=sfs, color="white", alpha=.9, zorder=3)
+
+    def arrow(p1, p2, c=GREY):
+        ax.add_patch(FancyArrowPatch(p1, p2, arrowstyle="-|>", mutation_scale=15,
+                                     color=c, lw=2, zorder=1, shrinkA=3, shrinkB=3))
+
+    ax.text(0.005, 0.94, "실측에서 뽑은 씨앗", fontsize=12, weight="bold", color=TEAL)
+    seeds = [("항적", "770 + 434 + 236척\n1,154,811 waypoint"),
+             ("전파 세기", "site별 회귀상수\n감쇠 2.55 · σ 10.4"),
+             ("기지국 예약", "FATDMA\n실측 프레임에서"),
+             ("항행 수역", "격자 10,120셀\n955,716점")]
+    for i, (t, sub) in enumerate(seeds):
+        box(0.015 + i * 0.245, 0.70, 0.225, 0.18, t, sub, TEAL, 11.5, 8.4)
+
+    box(0.30, 0.42, 0.40, 0.16, "생성기  (MITDMA 엔진)",
+        "가상 시계 · 슬롯 배정 · NMEA 조립 · 위반 주입", BLUE, 13, 9.2)
+    for i in range(4):
+        arrow((0.128 + i * 0.245, 0.70), (0.42 + i * 0.045, 0.582))
+
+    ax.text(0.005, 0.335, "생성기가 하나하나 만드는 것", fontsize=12,
+            weight="bold", color=ORANGE)
+    made = [("AIS 메시지", "타입 13종\nNMEA 원문"),
+            ("슬롯 점유", "TDMA 선택 규칙\n프레임 2,250칸"),
+            ("ASM 체인", "MITDMA comm state\n예고·블록"),
+            ("위반 + 정답", "37종 주입\n라벨 100%")]
+    for i, (t, sub) in enumerate(made):
+        box(0.015 + i * 0.245, 0.09, 0.225, 0.18, t, sub,
+            ORANGE if i == 3 else NAVY, 11.5, 8.4)
+        arrow((0.42 + i * 0.045, 0.42), (0.128 + i * 0.245, 0.272))
+
+    ax.text(0.5, 0.028, "실측에는 정답이 없다 — 스푸핑·제어 공격 관측 0건. "
+            "그래서 정답이 붙은 데이터를 만든다.",
+            ha="center", fontsize=10.5, color="#555", style="italic")
+    ax.set_title("생성기 — 실측 씨앗에서 정답 있는 학습데이터로",
+                 fontsize=15, weight="bold", color="#0F1E3D", pad=10)
+    save(fig, "16_generator_flow.png",
+         "실측 시드 4종 → 생성기 → 합성 4종. 무엇이 실측이고 무엇이 합성인가")
+
+
+# ══════════════════════════════════════════════════════════════════
 # ⑨ 미분류 군집
 # ══════════════════════════════════════════════════════════════════
 ZERO = {"TIMEOUT_NOT_DECREMENTED", "CH_ALTERNATION_FAIL", "RI_UNDER_REPORT",
@@ -514,8 +636,9 @@ def unknown_share():
 def main() -> int:
     print(f"읽는 곳: {D}\n내보낼 곳: {OUT}\n")
     for fn in (heatmap_overview, heatmap_confusion, f1_scores, prf_by_code,
-               precision_recall,
-               training, rule_vs_ml, rule_labels, real_sea, clusters, unknown_share):
+               accuracy_trap, precision_recall,
+               training, rule_vs_ml, rule_labels, real_sea, clusters, unknown_share,
+               generator_flow):
         try:
             fn()
         except Exception as e:            # 한 장이 죽어도 나머지는 뽑는다

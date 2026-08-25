@@ -137,8 +137,7 @@ note(s, '수요자를 3층으로 말하는 이유: 상무님이 "수요자가 �
 // ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
 head(s, 3, '규칙 기반만으로는 왜 부족한가', '실해역 989,129행에 규칙엔진을 그대로 돌린 결과');
-imgOrHole(s, '04_unknown.png', { x: 0.7, y: 1.65, w: 7.4, h: 3.4 },
-  '미분류 차트');
+imgOrHole(s, '04_unknown.png', { x: 0.7, y: 1.65, w: 7.4, h: 3.4 }, '미분류 차트');
 bullet(s, 8.5, 1.75, 4.2, 1, '확률을 못 낸다',
   '위반이거나 아니거나 둘뿐. 위배 기준 §3 이 요구하는 확률가중 증거량을 만들 수 없다.', NAVY);
 bullet(s, 8.5, 3.15, 4.2, 2, '증거가 없으면 침묵한다',
@@ -146,215 +145,213 @@ bullet(s, 8.5, 3.15, 4.2, 2, '증거가 없으면 침묵한다',
 bullet(s, 8.5, 4.55, 4.2, 3, '모르는 모양은 못 본다',
   '정의된 패턴만 탐지한다. 새 공격·미지의 고장에 구조적으로 무력하다.', TEAL);
 s.addText('→ 이 셋을 각각 ML 분류기 · ML 분류기 · 이상탐지가 맡는다',
-  { x: 0.7, y: 5.35, w: 7.4, h: 0.5, fontFace: SANS, fontSize: 15,
+  { x: 0.7, y: 5.35, w: 7.4, h: 0.5, fontFace: SANS, fontSize: 15, bold: true, color: ORANGE });
+note(s, '"ML 이 규칙보다 정확해서 쓴다"고 말하면 안 된다 — 측정값이 반박한다.');
+
+function sectionCover(n, title, sub, noteText) {
+  const t = pptx.addSlide();
+  t.background = { color: DEEP };
+  t.addText(n, { x: 0.9, y: 2.6, w: 1.2, h: 1.2, fontFace: SERIF, fontSize: 64,
     bold: true, color: ORANGE });
-note(s, '"ML 이 규칙보다 정확해서 쓴다"고 말하면 안 된다 — 측정값이 반박한다. ' +
-        '20개 코드 중 ML 이 이긴 건 1개뿐이다. 역할 분담으로 설명한다.');
+  t.addText(title, { x: 2.3, y: 2.75, w: 10, h: 0.9, fontFace: SERIF,
+    fontSize: 40, bold: true, color: 'FFFFFF' });
+  t.addText(sub, { x: 2.35, y: 3.75, w: 10, h: 0.5, fontFace: SANS,
+    fontSize: 17, color: TEAL });
+  t.addNotes(noteText);
+  return t;
+}
 
 // ══════════════════════════════════════════════════════════════════
-// 4. 전체 flow
+// ① 생성기
 // ══════════════════════════════════════════════════════════════════
+sectionCover('①', '데이터를 어떻게 모으나',
+  '실해역 항적을 씨앗으로, 정답이 붙은 전파 데이터를 만든다', '절 표지. 3초.');
+
 s = pptx.addSlide();
-head(s, 4, '전체 구조', '데이터 두 갈래 → 적재 → 판정 3층 → 위험도 → 화면');
-imgOrHole(s, '03_flow.png', { x: 1.15, y: 1.5, w: 11.0, h: 5.4 }, 'flow 다이어그램');
-note(s, '3분 구간의 핵심 장. 여기서 깊이 들어가지 말고 "판정이 3층"이라는 것만 남긴다.');
+head(s, 4, '생성기 — 실측 씨앗에서 합성까지', '무엇이 실측이고 무엇을 만드는가');
+imgOrHole(s, '16_generator_flow.png', { x: 0.7, y: 1.5, w: 11.9, h: 4.3 }, '생성기 흐름도');
+s.addShape(pptx.ShapeType.roundRect, { x: 0.7, y: 5.95, w: 11.9, h: 1.15,
+  rectRadius: 0.08, fill: { color: LIGHT } });
+s.addText([
+  { text: '왜 씨앗을 실측에서 뽑나  ', options: { bold: true, fontSize: 14.5, color: INK } },
+  { text: '— 예전엔 임의 상수(감쇠 2.0 · σ 2.0)로 전파 세기를 냈는데, 실측은 감쇠 2.55 · σ 10.4 로 5배 더 흩어진다. ',
+    options: { fontSize: 13.5, color: MUTE } },
+  { text: 'σ 하나만 틀려도 합성인지 실측인지 분류기가 바로 알아본다.',
+    options: { fontSize: 13.5, color: ORANGE, bold: true } },
+], { x: 1.0, y: 5.95, w: 11.3, h: 1.15, valign: 'middle', fontFace: SANS });
+note(s, '요점은 경계다 — 항적·전파세기·예약·수역은 실측, 메시지·슬롯·체인·위반은 합성. ' +
+        '항적만 실측이라고 하면 부정확하다(전파세기 회귀상수와 FATDMA 도 실측이다).');
 
 // ══════════════════════════════════════════════════════════════════
-// 5. 판정 3층
+// ② rulebase
 // ══════════════════════════════════════════════════════════════════
+sectionCover('②', '규칙 기반 판정',
+  '국제표준 조항을 그대로 옮긴 결정적 판정 — 그리고 ML 의 교사', '절 표지.');
+
 s = pptx.addSlide();
-head(s, 5, '판정 3층 — 역할 분담', '대체 관계가 아니라 서로 못 하는 것을 맡는다');
-const layers = [
-  ['규칙엔진', '아는 것을 확실하게', 'AIS 29종 + ASM 6종\n국제표준 조항을 그대로 옮긴 결정적 판정.\n근거가 명확해 관제사에게 설명된다.', NAVY],
-  ['ML 분류', '애매한 것에 확률을', '코드별 XGBoost\n규칙이 침묵한 구간에 확률·등급을 매겨\n우선순위를 만든다.', BLUE],
-  ['이상탐지', '모르는 것을 발굴', '거리 게이트 + DBSCAN\n라벨을 쓰지 않는다. "정상에서 얼마나\n먼가"만 보므로 이름 없는 이상도 찾는다.', TEAL],
-];
-layers.forEach(([t, sub, body, c], i) => {
+head(s, 5, 'rulebase — 무엇을 어떻게 보나', '표준 조항 = 규칙. 확신이 없으면 보류로 유보한다');
+[['AIS 규칙 20종', '보고주기 · 슬롯 체인 · 채널 교차 · 예약 침범', 'ITU-R M.1371', NAVY],
+ ['위협 규칙 11종', '비인가 제어 · 해안국 사칭 · DOS · 스푸핑', 'IALA G1181 위협 1~3', BLUE],
+ ['ASM 규칙 6종', '체인 과다 · 예산 초과 · 예고 불일치 · 침묵시간', 'ITU-R M.2092 (VDES)', TEAL]
+].forEach(([t, b, src, c], i) => {
   const x = 0.72 + i * 4.12;
-  s.addShape(pptx.ShapeType.roundRect, { x, y: 1.7, w: 3.85, h: 4.6,
-    rectRadius: 0.1, fill: { color: LIGHT } });
-  s.addShape(pptx.ShapeType.roundRect, { x, y: 1.7, w: 3.85, h: 1.15,
-    rectRadius: 0.1, fill: { color: c } });
-  s.addText(t, { x: x + 0.3, y: 1.82, w: 3.3, h: 0.44, fontFace: SERIF,
-    fontSize: 21, bold: true, color: 'FFFFFF', margin: 0 });
-  s.addText(sub, { x: x + 0.3, y: 2.28, w: 3.3, h: 0.34, fontFace: SANS,
-    fontSize: 12.5, color: 'DCE6F0', margin: 0 });
-  s.addText(body, { x: x + 0.3, y: 3.05, w: 3.3, h: 3.0, fontFace: SANS,
-    fontSize: 13, color: INK, lineSpacing: 22, margin: 0, valign: 'top' });
+  s.addShape(pptx.ShapeType.roundRect, { x, y: 1.6, w: 3.85, h: 2.5, rectRadius: 0.1, fill: { color: LIGHT } });
+  s.addShape(pptx.ShapeType.roundRect, { x, y: 1.6, w: 3.85, h: 0.78, rectRadius: 0.1, fill: { color: c } });
+  s.addText(t, { x: x + 0.28, y: 1.72, w: 3.3, h: 0.5, fontFace: SERIF, fontSize: 18, bold: true, color: 'FFFFFF', margin: 0 });
+  s.addText(b, { x: x + 0.28, y: 2.55, w: 3.3, h: 0.9, fontFace: SANS, fontSize: 12.5, color: INK, lineSpacing: 19, margin: 0 });
+  s.addText(src, { x: x + 0.28, y: 3.6, w: 3.3, h: 0.35, fontFace: SANS, fontSize: 11, color: MUTE, margin: 0 });
 });
-s.addText('실증 — 규칙이 0건 잡은 위반을, 라벨 없이 거리 기반 군집화가 되찾았다 (RESULTS §7-4)',
-  { x: 0.72, y: 6.5, w: 12, h: 0.45, fontFace: SANS, fontSize: 14,
-    bold: true, color: ORANGE });
-note(s, '이 장이 "왜 ML 인가"의 답이다. 세 칸이 각각 3장의 세 문제에 대응한다.');
+s.addText('두 가지 역할', { x: 0.72, y: 4.4, w: 5, h: 0.4, fontFace: SANS, fontSize: 15, bold: true, color: INK });
+bullet(s, 0.72, 4.9, 5.9, 1, '관제사에게 근거를 준다',
+  '"어느 조항의 무엇을 어겼는지" 가 판정과 함께 나온다. 확률 모델이 못 하는 것이다.', NAVY);
+bullet(s, 6.9, 4.9, 5.7, 2, 'ML 의 교사가 된다',
+  '학습 라벨 전부가 규칙엔진 산출이다. 그래서 라벨 품질이 ML 의 상한을 정한다.', ORANGE);
+note(s, '규칙엔진을 폐기하지 않는 이유 — 학습 정답을 만들 수단이 사라진다.');
 
-// ══════════════════════════════════════════════════════════════════
-// 6. 데이터 설비 ★
-// ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 6, '데이터 설비 — 정답이 있는 데이터를 만든다', 'AI 개발의 병목은 알고리즘이 아니라 라벨이다');
-s.addShape(pptx.ShapeType.roundRect, { x: 0.7, y: 1.65, w: 5.9, h: 2.15,
-  rectRadius: 0.1, fill: { color: LIGHT } });
-s.addText('전 (실해역만)', { x: 1.0, y: 1.85, w: 5.3, h: 0.4, fontFace: SANS,
-  fontSize: 14, bold: true, color: MUTE, margin: 0 });
-s.addText('989,129행을 모았지만 정답이 없다.\n' +
-          '스푸핑 · 제어 공격은 관측 0건 — 학습 데이터를 구할 방법이 없었다.',
-  { x: 1.0, y: 2.3, w: 5.3, h: 1.3, fontFace: SANS, fontSize: 14,
-    color: INK, lineSpacing: 24, margin: 0 });
-
-s.addShape(pptx.ShapeType.roundRect, { x: 6.85, y: 1.65, w: 5.75, h: 2.15,
-  rectRadius: 0.1, fill: { color: ORANGE } });
-s.addText('후 (생성 설비 구축)', { x: 7.15, y: 1.85, w: 5.15, h: 0.4,
-  fontFace: SANS, fontSize: 14, bold: true, color: 'FFE4D6', margin: 0 });
-s.addText('원하는 위반을 원하는 만큼 생성.\n' +
-          '정답지가 100% 붙어 있어 검출률 · 정밀도를 정량으로 낼 수 있다.',
-  { x: 7.15, y: 2.3, w: 5.15, h: 1.3, fontFace: SANS, fontSize: 14,
-    color: 'FFFFFF', lineSpacing: 24, margin: 0 });
-
-stat(s, 0.7, 4.15, 3.85, '10,170건', 'ASM 생성 · 판정 완료',
-     'VDES 응용메시지. 위배 기준 6종 전부 포함', ORANGE);
-stat(s, 4.75, 4.15, 3.85, '4건', '이번 주 잡은 생성기 결함',
-     '전부 "행 수는 맞고 오류도 안 나는" 조용한 결함', BLUE);
-stat(s, 8.8, 4.15, 3.8, '100%', '정답지 대조 일치',
-     'DB 전 행이 생성기 정답과 일치 (verify_load)', TEAL);
-
-s.addText('→ 아직 일어나지 않은 공격의 탐지기를 지금 만들 수 있다',
-  { x: 0.7, y: 6.25, w: 12, h: 0.5, fontFace: SERIF, fontSize: 18,
-    bold: true, color: INK });
-note(s, '임원에게 가장 잘 먹히는 장. "경쟁사는 사고가 나야 대응하지만 ' +
-        '우리는 사고 전에 탐지기를 만들어 둘 수 있다"로 마무리한다. 12장에서 회수.');
-
-// ══════════════════════════════════════════════════════════════════
-// 7. 규칙엔진 라벨링 결과
-// ══════════════════════════════════════════════════════════════════
-s = pptx.addSlide();
-head(s, 7, 'rulebase 라벨링 결과', '규칙엔진이 만든 라벨 — 코드마다 품질이 크게 다르다');
-imgOrHole(s, '05_rule_labels.png', { x: 0.75, y: 1.5, w: 8.5, h: 5.3 },
-  '라벨 정밀도 차트');
-s.addShape(pptx.ShapeType.roundRect, { x: 9.55, y: 1.6, w: 3.1, h: 2.1,
-  rectRadius: 0.08, fill: { color: LIGHT } });
-s.addText('AIS', { x: 9.8, y: 1.75, w: 2.6, h: 0.36, fontFace: SANS,
-  fontSize: 14, bold: true, color: BLUE, margin: 0 });
+head(s, 6, 'rulebase 가 만든 라벨의 품질', '코드마다 크게 다르다 — 이것이 ML 의 상한');
+imgOrHole(s, '05_rule_labels.png', { x: 0.7, y: 1.5, w: 8.4, h: 5.3 }, '라벨 정밀도');
+s.addShape(pptx.ShapeType.roundRect, { x: 9.4, y: 1.6, w: 3.2, h: 2.2, rectRadius: 0.08, fill: { color: LIGHT } });
+s.addText('AIS', { x: 9.66, y: 1.75, w: 2.7, h: 0.36, fontFace: SANS, fontSize: 14, bold: true, color: BLUE, margin: 0 });
 s.addText('11종 · 정밀도 3 ~ 100%\n\n낮은 넷은 그만큼이\n잘못된 양성 라벨이다',
-  { x: 9.8, y: 2.15, w: 2.6, h: 1.45, fontFace: SANS, fontSize: 12.5,
-    color: INK, lineSpacing: 20, margin: 0 });
-s.addShape(pptx.ShapeType.roundRect, { x: 9.55, y: 3.95, w: 3.1, h: 2.1,
-  rectRadius: 0.08, fill: { color: ORANGE } });
-s.addText('ASM  (신규)', { x: 9.8, y: 4.1, w: 2.6, h: 0.36, fontFace: SANS,
-  fontSize: 14, bold: true, color: 'FFFFFF', margin: 0 });
+  { x: 9.66, y: 2.15, w: 2.7, h: 1.5, fontFace: SANS, fontSize: 12.5, color: INK, lineSpacing: 20, margin: 0 });
+s.addShape(pptx.ShapeType.roundRect, { x: 9.4, y: 4.05, w: 3.2, h: 2.2, rectRadius: 0.08, fill: { color: ORANGE } });
+s.addText('ASM  (신규)', { x: 9.66, y: 4.2, w: 2.7, h: 0.36, fontFace: SANS, fontSize: 14, bold: true, color: 'FFFFFF', margin: 0 });
 s.addText('6종 중 5종이 100%\n\n예고와 실제를 빼는 구조라\n추정이 아니라 계산이다',
-  { x: 9.8, y: 4.5, w: 2.6, h: 1.45, fontFace: SANS, fontSize: 12.5,
-    color: 'FFFFFF', lineSpacing: 20, margin: 0 });
-s.addText('라벨이 ML 의 교사다 — 라벨이 틀린 만큼 학습도 틀린다',
-  { x: 9.55, y: 6.25, w: 3.1, h: 0.6, fontFace: SANS, fontSize: 12,
-    bold: true, color: MUTE, lineSpacing: 17 });
-note(s, '⚠ "라벨 정밀도가 ML F1 을 정한다"는 상관 주장은 하지 말 것. ' +
-        '실측 r=+0.071 로 상관 없다. valid F1 은 정확도가 아니라 룰 재현도라서다.');
+  { x: 9.66, y: 4.6, w: 2.7, h: 1.5, fontFace: SANS, fontSize: 12.5, color: 'FFFFFF', lineSpacing: 20, margin: 0 });
+note(s, '⚠ "라벨 정밀도가 ML F1 을 정한다" 는 상관 주장은 금지. 실측 r=+0.071.');
 
 // ══════════════════════════════════════════════════════════════════
-// 8. ML 정확도
+// ③ ML 모델 생성
 // ══════════════════════════════════════════════════════════════════
+sectionCover('③', 'ML 모델을 어떻게 만드나',
+  '멀티라벨 — 코드마다 독립 분류기, 추후 마스킹으로 단일 모델', '절 표지.');
+
 s = pptx.addSlide();
-head(s, 8, 'ML 모델 정확도', '정답이 있는 생성 데이터에서만 정량이 나온다');
-imgOrHole(s, '06_ml_accuracy.png', { x: 0.75, y: 1.5, w: 11.8, h: 4.4 },
-  'ML 정확도 차트');
-stat(s, 0.75, 5.55, 3.85, '63개 / 25개', 'feature 수 (AIS / ASM)',
-     'ASM 은 모집단이 달라 표를 따로 만든다', BLUE);
-stat(s, 4.8, 5.55, 3.85, '코드별 1개', '모델 구성',
-     '멀티라벨 → 코드마다 독립 이진 분류기', TEAL);
-stat(s, 8.85, 5.55, 3.75, '+39%p', 'ML 이 규칙을 넘은 최대폭',
-     '슬롯 재선택 이탈 50.9% → 89.7%', ORANGE);
-note(s, '이 장은 사실만. 자랑은 다음 장에서.');
+head(s, 7, 'ML 모델 구성', '위반은 동시에 여러 개가 성립한다 — 그래서 멀티라벨');
+s.addShape(pptx.ShapeType.roundRect, { x: 0.7, y: 1.55, w: 12, h: 0.95, rectRadius: 0.08, fill: { color: DEEP } });
+s.addText('한 메시지가 "슬롯 침범" 이면서 동시에 "보고주기 위반" 일 수 있다  →  코드마다 독립 이진 분류기 (Binary Relevance)',
+  { x: 1.0, y: 1.55, w: 11.4, h: 0.95, valign: 'middle', fontFace: SANS, fontSize: 16, color: 'FFFFFF' });
+stat(s, 0.7, 2.75, 3.85, '11 / 23', 'AIS 모델', '양성 200건 미만 코드는 학습에서 제외', BLUE);
+stat(s, 4.75, 2.75, 3.85, '6 / 6', 'ASM 모델', '전 코드 학습 — 양성이 고르게 있다', ORANGE);
+stat(s, 8.8, 2.75, 3.85, '63 / 25', 'feature (AIS / ASM)', '모집단이 달라 학습 표를 분리', TEAL);
+bullet(s, 0.7, 4.85, 5.9, 1, '왜 코드마다 모델을 따로 두나',
+  '코드별 불균형이 극단적으로 다르다(양성 200 ~ 18만건). 임계·제외 feature 를 따로 가져갈 수 있고, 한 코드의 실패가 번지지 않는다.', NAVY);
+bullet(s, 6.9, 4.85, 5.7, 2, '추후 — 마스킹으로 단일 모델',
+  '1차 검증이 끝나면 hold/feature 마스크를 써서 하나로 합친다 (Algorithm Adaptation 또는 Multi-Task Learning).', ORANGE);
+note(s, '"모델이 왜 이렇게 많냐" 는 질문이 반드시 나온다. 답: 성능 극대화가 1차 목표라서.');
+
+s = pptx.addSlide();
+head(s, 8, '학습 결과 — 코드별', 'valid F1 은 정확도가 아니라 "규칙을 얼마나 재현했나" 다');
+imgOrHole(s, '09_ml_training.png', { x: 1.4, y: 1.5, w: 10.5, h: 5.4 }, '학습 F1');
+note(s, 'valid F1 은 규칙 라벨로 학습·평가한 값이라 룰 재현도다. 정답지 대비 성능은 다음 절.');
 
 // ══════════════════════════════════════════════════════════════════
-// 8-2. 종합 히트맵 — 한 판에 전부
+// ④ ML 성능
 // ══════════════════════════════════════════════════════════════════
-s = pptx.addSlide();
-head(s, 9, '판정 성능 종합', '코드 × 지표 — 어느 코드가 어디서 약한지 한 판에');
-imgOrHole(s, '10_heatmap_overview.png', { x: 0.7, y: 1.45, w: 6.4, h: 5.6 },
-  '종합 히트맵');
-s.addText('읽는 법', { x: 7.45, y: 1.55, w: 5.2, h: 0.4, fontFace: SANS,
-  fontSize: 15, bold: true, color: INK });
-[
-  ['라벨 정밀도가 낮은데 룰 검출률이 100%',
-   '과검출이다. 다 잡지만 그중 상당수가 위반이 아니다 — 정지선박 송신 32%, 유령 선단 42%.'],
-  ['룰이 낮은데 ML 이 높다',
-   '관측 한계다. 규칙 논리는 옳은데 증거가 안 온다 — 슬롯 재선택 51→90%.'],
-  ['ML F1 은 정확도가 아니다',
-   '규칙 라벨로 학습·평가하므로 "규칙을 얼마나 흉내 냈나"다. 라벨 정밀도와 상관 없다(r=+0.07).'],
-  ['ASM 블록이 눈에 띄게 진하다',
-   '예고와 실제를 빼는 구조라 라벨이 정확하다. 구조가 정밀도를 만든다.'],
-].forEach(([t, b], i) => {
-  const y = 2.05 + i * 1.28;
-  s.addShape(pptx.ShapeType.ellipse, { x: 7.45, y: y + 0.02, w: 0.34, h: 0.34,
-    fill: { color: i === 3 ? ORANGE : BLUE } });
-  s.addText(String(i + 1), { x: 7.45, y: y + 0.02, w: 0.34, h: 0.34,
-    align: 'center', valign: 'middle', fontFace: SANS, fontSize: 11,
-    bold: true, color: 'FFFFFF' });
-  s.addText(t, { x: 7.93, y: y - 0.04, w: 4.7, h: 0.36, fontFace: SANS,
-    fontSize: 13, bold: true, color: INK, margin: 0 });
-  s.addText(b, { x: 7.93, y: y + 0.34, w: 4.7, h: 0.82, fontFace: SANS,
-    fontSize: 11.5, color: MUTE, lineSpacing: 17, margin: 0 });
-});
-note(s, '개발자 청중용 핵심 장. 네 지표를 나란히 두면 서로 다른 이야기가 보인다. ' +
-        '질문이 나오면 이 표 하나로 대부분 답할 수 있다.');
+sectionCover('④', '성능은 얼마나 나오나',
+  '정답이 있는 test 선박에서 — 정밀도 · 재현율 · F1', '절 표지.');
 
-// ══════════════════════════════════════════════════════════════════
-// 8-3. F1 · 정밀도×검출률
-// ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 10, '코드별 성능 상세', 'F1 과 정밀도·검출률 평면');
-imgOrHole(s, '14_precision_recall_f1.png', { x: 0.65, y: 1.45, w: 7.1, h: 5.5 },
-  '정밀도·재현율·F1');
-imgOrHole(s, '13_precision_recall.png', { x: 8.0, y: 1.45, w: 4.65, h: 3.6 },
-  '정밀도×재현율 산점');
-s.addShape(pptx.ShapeType.roundRect, { x: 8.0, y: 5.25, w: 4.65, h: 1.7,
-  rectRadius: 0.08, fill: { color: LIGHT } });
+head(s, 9, '정밀도 · 재현율 · F1', 'MMSI 단위로 나눈 test 선박 — 정답지 대비');
+imgOrHole(s, '14_precision_recall_f1.png', { x: 0.65, y: 1.45, w: 7.2, h: 5.5 }, '정밀도·재현율·F1');
+imgOrHole(s, '13_precision_recall.png', { x: 8.1, y: 1.45, w: 4.55, h: 3.5 }, '산점도');
+s.addShape(pptx.ShapeType.roundRect, { x: 8.1, y: 5.2, w: 4.55, h: 1.75, rectRadius: 0.08, fill: { color: LIGHT } });
 s.addText([
   { text: '무엇이 F1 을 깎았나\n', options: { bold: true, fontSize: 13.5, color: INK } },
-  { text: '유령 선단 · 육상 위치 — 검출 100% 인데 정밀 42/56%. 다 잡지만 헛집는다.\n',
-    options: { fontSize: 11.5, color: MUTE } },
-  { text: '슬롯 재선택 이탈 — 정밀 3%. 거의 다 오탐이라 라벨로 쓸 수 없다.',
-    options: { fontSize: 11.5, color: MUTE } },
-], { x: 8.28, y: 5.4, w: 4.1, h: 1.4, fontFace: SANS, lineSpacing: 16, margin: 0 });
-note(s, '왼쪽이 핵심 — 세 지표를 같은 축에 두면 어느 쪽이 F1 을 깎았는지 바로 보인다. ' +
-        'F1 은 정답지 대비이고 valid F1(룰 재현도)과 다른 값이다.');
+  { text: '유령 선단 · 육상 위치 — 검출 100% 인데 정밀 42/56%. 다 잡지만 헛집는다.\n', options: { fontSize: 11.5, color: MUTE } },
+  { text: '슬롯 재선택 이탈 — 정밀 3%. 거의 다 오탐이라 라벨로 쓸 수 없다.', options: { fontSize: 11.5, color: MUTE } },
+], { x: 8.38, y: 5.35, w: 4, h: 1.45, fontFace: SANS, lineSpacing: 16, margin: 0 });
+note(s, '세 지표를 같은 축에 두면 어느 쪽이 F1 을 깎았는지 바로 보인다.');
 
-// ══════════════════════════════════════════════════════════════════
-// 9. 룰 vs ML
-// ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 11, '규칙과 ML 은 어디서 갈리나', 'ML 이 이기는 곳은 규칙이 "관측 한계"에 막힌 코드뿐');
-imgOrHole(s, '02_rule_vs_ml.png', { x: 0.75, y: 1.5, w: 11.8, h: 4.5 },
-  '룰 vs ML 비교 차트');
-s.addShape(pptx.ShapeType.roundRect, { x: 0.75, y: 6.15, w: 11.8, h: 0.95,
-  rectRadius: 0.08, fill: { color: LIGHT } });
+head(s, 10, '⚠ 정확도는 주지표가 될 수 없다', '위반이 전체의 1~5% 뿐이라서');
+imgOrHole(s, '15_accuracy_trap.png', { x: 0.7, y: 1.5, w: 8.0, h: 5.3 }, '정확도 vs F1');
+s.addShape(pptx.ShapeType.roundRect, { x: 9.0, y: 1.6, w: 3.6, h: 2.6, rectRadius: 0.08, fill: { color: ORANGE } });
+s.addText('예: 슬롯 재선택 이탈', { x: 9.28, y: 1.78, w: 3.05, h: 0.4, fontFace: SANS, fontSize: 14, bold: true, color: 'FFFFFF', margin: 0 });
+s.addText('정확도   91.4%\n정밀도     3.1%\n재현율    51.3%\nF1         0.058',
+  { x: 9.28, y: 2.28, w: 3.05, h: 1.7, fontFace: 'Courier New', fontSize: 14, color: 'FFFFFF', lineSpacing: 24, margin: 0 });
+s.addText('정확도만 보면 "91% 나 맞췄다" 로 읽힌다. 실제로는 100건 집으면 3건만 진짜다.',
+  { x: 9.0, y: 4.45, w: 3.6, h: 1.2, fontFace: SANS, fontSize: 12.5, color: INK, lineSpacing: 19 });
+s.addText('→ 발표·보고에는 정밀도 · 재현율 · F1 을 쓴다. 정확도는 참고용으로만.',
+  { x: 0.7, y: 6.95, w: 12, h: 0.4, fontFace: SANS, fontSize: 13.5, bold: true, color: MUTE });
+note(s, '먼저 한계를 말하면 오히려 신뢰를 얻는다.');
+
+s = pptx.addSlide();
+head(s, 11, '판정 성능 종합 — 히트맵', '코드 × 지표. 어느 코드가 어디서 약한지 한 판에');
+imgOrHole(s, '10_heatmap_overview.png', { x: 0.7, y: 1.45, w: 6.4, h: 5.6 }, '종합 히트맵');
+s.addText('읽는 법', { x: 7.45, y: 1.55, w: 5.2, h: 0.4, fontFace: SANS, fontSize: 15, bold: true, color: INK });
+[['라벨 정밀도가 낮은데 룰 검출률이 100%', '과검출이다. 다 잡지만 상당수가 위반이 아니다 — 정지선박 송신 32%, 유령 선단 42%.'],
+ ['룰이 낮은데 ML 이 높다', '관측 한계다. 규칙 논리는 옳은데 증거가 안 온다 — 슬롯 재선택 51→90%.'],
+ ['ML F1 은 정확도가 아니다', '규칙 라벨로 학습·평가하므로 "규칙을 얼마나 흉내 냈나" 다. 라벨 정밀도와 상관 없다(r=+0.07).'],
+ ['ASM 블록이 눈에 띄게 진하다', '예고와 실제를 빼는 구조라 라벨이 정확하다. 구조가 정밀도를 만든다.'],
+].forEach(([t, b], i) => {
+  const y = 2.05 + i * 1.28;
+  s.addShape(pptx.ShapeType.ellipse, { x: 7.45, y: y + 0.02, w: 0.34, h: 0.34, fill: { color: i === 3 ? ORANGE : BLUE } });
+  s.addText(String(i + 1), { x: 7.45, y: y + 0.02, w: 0.34, h: 0.34, align: 'center', valign: 'middle', fontFace: SANS, fontSize: 11, bold: true, color: 'FFFFFF' });
+  s.addText(t, { x: 7.93, y: y - 0.04, w: 4.7, h: 0.36, fontFace: SANS, fontSize: 13, bold: true, color: INK, margin: 0 });
+  s.addText(b, { x: 7.93, y: y + 0.34, w: 4.7, h: 0.82, fontFace: SANS, fontSize: 11.5, color: MUTE, lineSpacing: 17, margin: 0 });
+});
+note(s, '질문이 나오면 이 표 하나로 대부분 답할 수 있다.');
+
+s = pptx.addSlide();
+head(s, 12, '규칙과 ML 은 어디서 갈리나', 'ML 이 이기는 곳은 규칙이 "관측 한계" 에 막힌 코드뿐');
+imgOrHole(s, '02_rule_vs_ml.png', { x: 0.75, y: 1.5, w: 11.8, h: 4.5 }, '룰 vs ML');
+s.addShape(pptx.ShapeType.roundRect, { x: 0.75, y: 6.15, w: 11.8, h: 0.95, rectRadius: 0.08, fill: { color: LIGHT } });
 s.addText([
   { text: '왜 이 둘만 넘었나  ', options: { bold: true, fontSize: 14.5, color: INK } },
-  { text: '— 규칙의 논리가 틀린 게 아니라 판정에 필요한 증거가 도착하지 않는 코드다. ' +
-          'ML 은 직접 증거 대신 체인 모양 · 수신 패턴 같은 간접 상관으로 알아본다.',
+  { text: '— 규칙의 논리가 틀린 게 아니라 판정에 필요한 증거가 도착하지 않는 코드다. ML 은 직접 증거 대신 체인 모양 · 수신 패턴 같은 간접 상관으로 알아본다.',
     options: { fontSize: 13.5, color: MUTE } },
 ], { x: 1.05, y: 6.15, w: 11.2, h: 0.95, valign: 'middle', fontFace: SANS });
-note(s, '핵심 문장: "규칙이 약한 곳이 아니라 관측이 막힌 곳에서만 ML 이 이긴다." ' +
-        '이렇게 말해야 방어가 된다.');
+note(s, '핵심: "규칙이 약한 곳이 아니라 관측이 막힌 곳에서만 ML 이 이긴다."');
+
+s = pptx.addSlide();
+head(s, 13, '실해역 데이터에 적용', '⚠ 정답이 없어 발견인지 오탐인지 가릴 수 없다');
+imgOrHole(s, '07_real_sea.png', { x: 0.7, y: 1.5, w: 8.2, h: 5.3 }, '실해역 적용');
+s.addShape(pptx.ShapeType.roundRect, { x: 9.2, y: 1.6, w: 3.4, h: 2.9, rectRadius: 0.08, fill: { color: '3D2317' } });
+s.addText('한계를 먼저 말한다', { x: 9.48, y: 1.8, w: 2.85, h: 0.4, fontFace: SANS, fontSize: 14, bold: true, color: ORANGE, margin: 0 });
+s.addText('실해역에는 정답이 없다.\n\n미분류의 64% 를 위반으로 집는데, 이건 발견이 아니라 과검출이다.\n\n정량 성능은 생성 데이터에서만 나온다.',
+  { x: 9.48, y: 2.3, w: 2.85, h: 2.05, fontFace: SANS, fontSize: 12, color: 'E8DDD6', lineSpacing: 18, margin: 0 });
+s.addText('→ 그래서 정답이 붙은 데이터를 만드는 설비(①)가 필요했다',
+  { x: 9.2, y: 4.75, w: 3.4, h: 0.8, fontFace: SANS, fontSize: 12.5, bold: true, color: INK, lineSpacing: 18 });
+note(s, '약점을 먼저 말하면 그게 다음 투자의 근거가 된다.');
 
 // ══════════════════════════════════════════════════════════════════
-// 10. ASM 신규 결과
+// ⑤ 군집화
 // ══════════════════════════════════════════════════════════════════
+sectionCover('⑤', '모르는 것을 찾는다',
+  '거리 게이트 + 군집화 — 라벨 없이 새 카테고리를 만든다', '절 표지.');
+
 s = pptx.addSlide();
-head(s, 12, 'ASM — VDES 응용메시지 판정 (신규)', '이번 주 생성기 → 적재기 → 판정 엔진 → ML 을 전부 연결');
-imgOrHole(s, '01_asm_rule_score.png', { x: 0.75, y: 1.5, w: 8.3, h: 4.3 },
-  'ASM 채점 차트');
-bullet(s, 9.35, 1.65, 3.4, 1, '6종 중 5종 기준 통과',
-  '검출 70% · 정밀 50% 기준. 정밀도는 4종이 100%.', ORANGE);
-bullet(s, 9.35, 3.0, 3.4, 2, '왜 정밀도가 높은가',
-  '메시지가 "다음엔 어디서 보낼지"를 미리 적는다. 예고와 실제를 빼면 끝이라 추정이 아니다.', BLUE);
-bullet(s, 9.35, 4.55, 3.4, 3, '남은 하나',
-  '선택규칙 위반 35% — 첫 블록 수신과 AIS 슬롯맵이 둘 다 있어야 해 천장이 있다.', TEAL);
-s.addText('AIS 위협 규칙의 정밀도가 3~33% 인 것과 대비된다 — 구조가 정밀도를 만든다',
-  { x: 0.75, y: 6.05, w: 8.3, h: 0.5, fontFace: SANS, fontSize: 13.5,
-    bold: true, color: MUTE });
-note(s, 'ASM = VDES 의 Application Specific Message. AIS 후속 표준이라 ' +
-        '"경쟁사보다 먼저"라는 시장 논리로 연결된다.');
+head(s, 14, '군집화 — 새 카테고리 발굴', '분류기는 규칙 라벨을 배운다. 규칙이 모르는 것은 못 찾는다');
+s.addShape(pptx.ShapeType.roundRect, { x: 0.7, y: 1.5, w: 12, h: 1.15, rectRadius: 0.08, fill: { color: DEEP } });
+s.addText('거리 게이트는 라벨을 쓰지 않는다 — "정상에서 얼마나 먼가" 만 본다. 그래서 이름이 없는 이상도 찾아낸다.',
+  { x: 1.0, y: 1.5, w: 11.4, h: 1.15, valign: 'middle', fontFace: SANS, fontSize: 16, color: 'FFFFFF' });
+[['판정 풀', '133,809행', '라벨 없는 비-train'],
+ ['Unknown', '2,093행', '이웃 7개 평균거리 > p99'],
+ ['군집', '15개', 'DBSCAN · eps 7.37'],
+ ['잡음', '857행', '군집에 안 든 행']].forEach(([t, v, sub], i) =>
+  stat(s, 0.7 + i * 3.1, 2.9, 2.9, v, t, sub, i === 2 ? ORANGE : BLUE));
+imgOrHole(s, '08_unknown_clusters.png', { x: 2.2, y: 4.9, w: 9.0, h: 2.15 }, '군집 서류철');
+note(s, 'DBSCAN 을 쓰는 이유 — 군집 수를 미리 정하지 않아도 되고, 잡음을 남겨 둔다.');
+
+s = pptx.addSlide();
+head(s, 15, '★ 규칙이 0건 잡은 위반을 되찾았다', '이 실험의 실증');
+s.addShape(pptx.ShapeType.roundRect, { x: 0.7, y: 1.5, w: 12, h: 1.9, rectRadius: 0.1, fill: { color: ORANGE } });
+s.addText('군집 10 — 76행 · 선박 4척', { x: 1.1, y: 1.72, w: 11.2, h: 0.5, fontFace: SERIF, fontSize: 22, bold: true, color: 'FFFFFF', margin: 0 });
+s.addText('정답지 라벨:  TIMEOUT_NOT_DECREMENTED  ·  CH_ALTERNATION_FAIL\n규칙엔진 검출:  0건',
+  { x: 1.1, y: 2.32, w: 11.2, h: 0.95, fontFace: SANS, fontSize: 16, color: 'FFFFFF', lineSpacing: 26, margin: 0 });
+bullet(s, 0.7, 3.75, 5.9, 1, '분류기는 못 하는 일이다',
+  'ML 분류기는 규칙이 붙인 라벨을 배운다. 규칙이 0건이면 학습할 양성이 없어 구조적으로 찾을 수 없다.', NAVY);
+bullet(s, 6.9, 3.75, 5.7, 2, '게이트는 라벨을 안 본다',
+  '"정상에서 먼가" 만 보므로 이름이 없어도 걸린다. 사람이 그 서류철을 열면 새 기준의 이름을 붙일 수 있다.', TEAL);
+s.addShape(pptx.ShapeType.roundRect, { x: 0.7, y: 5.5, w: 12, h: 1.4, rectRadius: 0.08, fill: { color: LIGHT } });
+s.addText([
+  { text: '신규 카테고리 승격 경로  ', options: { bold: true, fontSize: 14.5, color: INK } },
+  { text: '— 군집이 반복해서 나타나면 사람이 이름을 붙이고, 그 라벨로 참조 집합을 만들어 규칙 또는 모델로 승격한다. 미지의 위협에 대응하는 유일한 경로다.',
+    options: { fontSize: 13.5, color: MUTE } },
+], { x: 1.0, y: 5.5, w: 11.4, h: 1.4, valign: 'middle', fontFace: SANS });
+note(s, '이 장이 발표의 절정이다. 경쟁 기술과의 차별점이기도 하다.');
 
 // ══════════════════════════════════════════════════════════════════
 // 11. 사용자 화면
