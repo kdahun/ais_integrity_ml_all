@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -37,9 +38,38 @@ META = ["mmsi", "msg_type", "vsi_time", "frame", "vsi_slot", "channel",
         "speed", "heading", "course", "vsi_rssi", "vsi_snr", "lon", "lat"]
 
 
+
+# ── 판정 구간 ────────────────────────────────────────────────────────
+# 벌을 여러 개 쌓은 DB 에서 <b>한 벌만</b> 판정할 때 쓴다.
+#
+# 왜 필요한가: 규칙 여럿이 선박 단위로 이력을 묶는다(재적 길이·연속 두 점의 함축
+# 속도 등). 벌이 섞이면 같은 MMSI 의 서로 다른 벌 행동이 한 지문으로 합쳐지고,
+# 벌 사이 시간 간격(수십 일)이 "연속 두 보고" 로 계산돼 판정이 무너진다.
+# 실측: 두 벌을 함께 판정하니 SPOOF_STATIC_TX 16.9%→1.7%, ON_LAND 50.6%→0.3%.
+# RESULTS.md §8-4 에 적힌 미결이 이것이다.
+def add_window_args(ap):
+    ap.add_argument("--since", help="이 시각부터 (예: 2020-02-12)")
+    ap.add_argument("--until", help="이 시각까지 (예: 2020-02-14)")
+    return ap
+
+
+def apply_window(df, since, until, col="vsi_time"):
+    n0 = len(df)
+    if since:
+        df = df[df[col] >= pd.Timestamp(since)]
+    if until:
+        df = df[df[col] < pd.Timestamp(until)]
+    if len(df) != n0:
+        print(f"판정 구간 {since or '처음'} ~ {until or '끝'}  "
+              f"{n0:,} → {len(df):,}행")
+    return df
+
 def main() -> int:
     print(f"DB   {_dsn['user']}@{_dsn['host']}/{_dsn['dbname']}")
+    a = add_window_args(argparse.ArgumentParser(
+        description=__doc__.splitlines()[0])).parse_args()
     df = data.load()
+    df = apply_window(df, a.since, a.until)
     print(f"조회 {len(df):,}행 · 타입 {sorted(df.msg_type.unique())}")
 
     flags = rules.detect_all(df)
