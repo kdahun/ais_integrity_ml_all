@@ -60,8 +60,27 @@ function stat(s, x, y, w, big, label, note, color) {
     fontFace: SANS, fontSize: 11, color: MUTE, margin: 0, lineSpacing: 15 });
 }
 
+// 그림을 박스에 <b>맞춰 넣되 비율은 지킨다.</b> pptxgenjs 는 w/h 를 주면
+// 그대로 늘려 버려서, 세로로 긴 히트맵이 가로로 뭉개진다(실측 최대 162% 왜곡).
+// 박스 안에서 축소 후 가운데 정렬한다.
+function fit(file, opt) {
+  const d = sizeOf(IMG + file);
+  if (!d) return opt;
+  const k = Math.min(opt.w / d.width, opt.h / d.height);
+  const w = d.width * k, h = d.height * k;
+  return { x: opt.x + (opt.w - w) / 2, y: opt.y + (opt.h - h) / 2, w, h };
+}
+
+function sizeOf(p) {
+  try {                                   // PNG 헤더에서 폭·높이만 읽는다
+    const b = fs.readFileSync(p, { length: 33 });
+    if (b.readUInt32BE(12) !== 0x49484452) return null;   // 'IHDR'
+    return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  } catch { return null; }
+}
+
 function imgOrHole(s, file, opt, note) {
-  if (has(file)) { s.addImage({ path: IMG + file, ...opt }); return; }
+  if (has(file)) { s.addImage({ path: IMG + file, ...fit(file, opt) }); return; }
   s.addShape(pptx.ShapeType.roundRect, { ...opt, rectRadius: 0.06,
     fill: { color: 'FFFFFF' }, line: { color: 'C7D3E0', width: 1.5, dashType: 'dash' } });
   s.addText('📷  ' + note, { ...opt, align: 'center', valign: 'middle',
