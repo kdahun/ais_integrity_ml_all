@@ -303,11 +303,21 @@ note(s, '개발자 청중용 핵심 장. 네 지표를 나란히 두면 서로 �
 // ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
 head(s, 10, '코드별 성능 상세', 'F1 과 정밀도·검출률 평면');
-imgOrHole(s, '12_f1_score.png', { x: 0.65, y: 1.5, w: 6.3, h: 5.4 }, 'F1 차트');
-imgOrHole(s, '13_precision_recall.png', { x: 7.2, y: 1.5, w: 5.45, h: 5.4 },
-  '정밀도×검출률 산점');
-note(s, '왼쪽: 정답지 대비 F1 (valid F1 이 아니다). 오른쪽: 오른쪽 위 초록 구역이 ' +
-        '기준 통과. ASM 이 상위를 차지한다.');
+imgOrHole(s, '14_precision_recall_f1.png', { x: 0.65, y: 1.45, w: 7.1, h: 5.5 },
+  '정밀도·재현율·F1');
+imgOrHole(s, '13_precision_recall.png', { x: 8.0, y: 1.45, w: 4.65, h: 3.6 },
+  '정밀도×재현율 산점');
+s.addShape(pptx.ShapeType.roundRect, { x: 8.0, y: 5.25, w: 4.65, h: 1.7,
+  rectRadius: 0.08, fill: { color: LIGHT } });
+s.addText([
+  { text: '무엇이 F1 을 깎았나\n', options: { bold: true, fontSize: 13.5, color: INK } },
+  { text: '유령 선단 · 육상 위치 — 검출 100% 인데 정밀 42/56%. 다 잡지만 헛집는다.\n',
+    options: { fontSize: 11.5, color: MUTE } },
+  { text: '슬롯 재선택 이탈 — 정밀 3%. 거의 다 오탐이라 라벨로 쓸 수 없다.',
+    options: { fontSize: 11.5, color: MUTE } },
+], { x: 8.28, y: 5.4, w: 4.1, h: 1.4, fontFace: SANS, lineSpacing: 16, margin: 0 });
+note(s, '왼쪽이 핵심 — 세 지표를 같은 축에 두면 어느 쪽이 F1 을 깎았는지 바로 보인다. ' +
+        'F1 은 정답지 대비이고 valid F1(룰 재현도)과 다른 값이다.');
 
 // ══════════════════════════════════════════════════════════════════
 // 9. 룰 vs ML

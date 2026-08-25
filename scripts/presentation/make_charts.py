@@ -242,6 +242,56 @@ def f1_scores():
 
 
 # ══════════════════════════════════════════════════════════════════
+# ③-2 정밀도 · 재현율 · F1 — 셋을 같은 축에 나란히
+# ══════════════════════════════════════════════════════════════════
+def prf_by_code():
+    """세 지표를 같은 길이 축에 둔다.
+
+    F1 만 막대로 두고 정밀·재현을 글씨로 적으면 "어느 쪽이 발목을 잡았나"가 안
+    보인다. 나란히 두면 한눈에 갈린다 — 유령 선단은 검출 100%인데 정밀 42%(과검출),
+    슬롯 재선택은 정밀 3%(거의 다 헛짚음)라 F1 이 무너진 것이 각각 드러난다.
+    """
+    rows = []
+    for f in SCORES:
+        for r in scored(f):
+            p_, q = r.get("precision"), r.get("recall")
+            if p_ is None or q is None:
+                continue
+            f1 = 2 * p_ * q / (p_ + q) if (p_ + q) else 0.0
+            rows.append((r["code"], p_, q, f1, r.get("actual", 0)))
+    if not rows:
+        return skip("14_precision_recall_f1.png", "채점 산출물 없음")
+    rows.sort(key=lambda r: r[3])                       # F1 오름차순
+
+    ys = np.arange(len(rows)); h = 0.26
+    fig, ax = plt.subplots(figsize=(10.4, max(4.5, 0.78 * len(rows) + 1.9)))
+    series = [("정밀도", 1, ORANGE), ("재현율 (검출률)", 2, TEAL), ("F1", 3, NAVY)]
+    for k, (name, idx, color) in enumerate(series):
+        off = (k - 1) * h
+        vals = [r[idx] * 100 for r in rows]
+        ax.barh(ys + off, vals, h, color=color, label=name)
+        for y, v in zip(ys, vals):
+            ax.text(v + 1.2, y + off, f"{v:.0f}", va="center", fontsize=8.2,
+                    color="#555")
+    ax.axvline(50, ls=":", lw=1, color=GREY)
+    ax.axvline(70, ls="--", lw=1.1, color=GREY)
+    ax.text(70.6, ys[-1] + 0.55, "검출 70%", fontsize=9, color=GREY)
+    ax.text(50.6, ys[-1] + 0.55, "정밀 50%", fontsize=9, color=GREY)
+    ax.set_yticks(ys)
+    ax.set_yticklabels([f"{ko(r[0])}  ({link_of(r[0])} · {r[4]:,}건)" for r in rows],
+                       fontsize=9.5)
+    ax.set_xlim(0, 118)
+    ax.set_xlabel("% — 정답지 대비", fontsize=10.5)
+    ax.set_title("코드별 정밀도 · 재현율 · F1", fontsize=14.5, weight="bold",
+                 color="#0F1E3D", pad=38)
+    ax.legend(frameon=False, fontsize=10.5, ncol=3, loc="lower center",
+              bbox_to_anchor=(0.5, 1.01))
+    bare(ax)
+    save(fig, "14_precision_recall_f1.png",
+         "코드별 정밀도·재현율·F1 을 같은 축에 — 어느 쪽이 F1 을 깎았는지 보인다")
+
+
+# ══════════════════════════════════════════════════════════════════
 # ④ 정밀도 × 검출률 산점 — 어느 코드가 쓸 만한가
 # ══════════════════════════════════════════════════════════════════
 def precision_recall():
@@ -463,7 +513,8 @@ def unknown_share():
 
 def main() -> int:
     print(f"읽는 곳: {D}\n내보낼 곳: {OUT}\n")
-    for fn in (heatmap_overview, heatmap_confusion, f1_scores, precision_recall,
+    for fn in (heatmap_overview, heatmap_confusion, f1_scores, prf_by_code,
+               precision_recall,
                training, rule_vs_ml, rule_labels, real_sea, clusters, unknown_share):
         try:
             fn()
