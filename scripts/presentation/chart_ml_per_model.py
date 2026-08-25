@@ -1,4 +1,7 @@
-"""ML 모델별 정확도·F1 — test 에서 임계 적용 후."""
+"""ML 모델별 정확도·F1 — test 에서 운영 임계(0.85) 적용 후.
+
+입력: output/datagen/ml_test_metrics.json (tune_ml 뒤 test 채점 산출물)
+"""
 import json, pathlib
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -14,7 +17,7 @@ KO = {"RI_TOO_FAST":"보고주기 과속","SLOT_NUM_MISMATCH":"슬롯번호 불�
       "TIMEOUT_DIST_BAD":"타임아웃 분포 이상","ASM_INCREMENT_BAD":"증분값 위반",
       "ASM_PREDICT_MISMATCH":"예고 불일치","ASM_CHAIN_OVERSIZE":"체인 과다",
       "ASM_BUDGET_EXCEEDED":"슬롯예산 초과","ASM_SLOT_INTRUSION_AIS":"선택규칙 위반"}
-rows = json.load(open("/private/tmp/claude-501/-Users-user-dev-ais-integrity/aac75d2b-0422-4055-b3f7-da21bb20477f/scratchpad/mlmodels.json"))
+rows = json.load(open("output/datagen/ml_test_metrics.json"))
 
 ys = np.arange(len(rows)); h = 0.36
 fig, ax = plt.subplots(figsize=(10.8, 0.52*len(rows)+2.2))
@@ -29,7 +32,7 @@ ax.set_yticks(ys)
 ax.set_yticklabels([f"{KO.get(r['code'],r['code'])} ({r['link']} · 양성 {r['truth']:,})"
                     for r in rows], fontsize=9.5)
 ax.set_xlim(0, 118); ax.set_xlabel("%  (F1 은 ×100)", fontsize=10)
-ax.set_title("ML 모델별 정확도 · F1 — test 선박, 코드별 임계 적용 후\n"
+ax.set_title("ML 모델별 정확도 · F1 — test 선박, 운영 임계 0.85 적용 후\n"
              "정확도는 거의 다 90%+ 인데 F1 은 0.000~1.000 — 불균형 때문에 갈린다",
              fontsize=13.5, weight="bold", color="#0F1E3D", pad=30)
 ax.legend(frameon=False, fontsize=10, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.0))
