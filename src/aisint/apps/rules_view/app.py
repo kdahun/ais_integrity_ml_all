@@ -19,8 +19,14 @@ pages = [
             url_path="rulebase", default=True),
     st.Page("pages/p1_reporting.py", title="보고주기 분석", icon="📋",
             url_path="reporting"),
+    # 무결성 판정 ML 파이프라인의 결과 — 학습·평가·실해역 적용·미분류 군집.
+    st.Page("pages/p6_ml_results.py", title="ML 분석 결과", icon="🤖",
+            url_path="ml_results"),
     st.Page("pages/p2_rssi_snr.py", title="RSSI/SNR 분석", icon="📶"),
-    st.Page("pages/p3_ml.py", title="ML 분석 결과", icon="🤖"),
+    # p3 는 이름이 "ML 분석 결과" 였지만 실제 내용은 HEBSCAN 신호 군집화다
+    # (정상 / 과강 / 과약 / 신호 열화). 위 위반 판정 ML 과 다른 것이라 이름을 갈랐다.
+    st.Page("pages/p3_ml.py", title="신호 군집 분석 (HEBSCAN)", icon="📡",
+            url_path="signal_cluster"),
     st.Page("pages/p4_summary.py", title="결과 종합", icon="🗂️"),
 ]
 st.navigation(pages).run()
