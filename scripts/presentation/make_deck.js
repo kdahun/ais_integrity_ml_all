@@ -2,7 +2,9 @@
 // 수치는 전부 output/datagen 의 실제 판정 산출물에서 온 것.
 const pptx = new (require('pptxgenjs'))();
 const fs = require('fs');
-const IMG = 'output/발표/img/';
+const path = require('path');
+const ROOT = path.resolve(__dirname, '..', '..');
+const IMG = path.join(ROOT, 'output', '발표', 'img') + path.sep;
 
 pptx.layout = 'LAYOUT_WIDE';                 // 13.3 x 7.5
 const W = 13.3, H = 7.5;
@@ -245,10 +247,54 @@ stat(s, 8.85, 5.55, 3.75, '+39%p', 'ML 이 규칙을 넘은 최대폭',
 note(s, '이 장은 사실만. 자랑은 다음 장에서.');
 
 // ══════════════════════════════════════════════════════════════════
+// 8-2. 종합 히트맵 — 한 판에 전부
+// ══════════════════════════════════════════════════════════════════
+s = pptx.addSlide();
+head(s, 9, '판정 성능 종합', '코드 × 지표 — 어느 코드가 어디서 약한지 한 판에');
+imgOrHole(s, '10_heatmap_overview.png', { x: 0.7, y: 1.45, w: 6.4, h: 5.6 },
+  '종합 히트맵');
+s.addText('읽는 법', { x: 7.45, y: 1.55, w: 5.2, h: 0.4, fontFace: SANS,
+  fontSize: 15, bold: true, color: INK });
+[
+  ['라벨 정밀도가 낮은데 룰 검출률이 100%',
+   '과검출이다. 다 잡지만 그중 상당수가 위반이 아니다 — 정지선박 송신 32%, 유령 선단 42%.'],
+  ['룰이 낮은데 ML 이 높다',
+   '관측 한계다. 규칙 논리는 옳은데 증거가 안 온다 — 슬롯 재선택 51→90%.'],
+  ['ML F1 은 정확도가 아니다',
+   '규칙 라벨로 학습·평가하므로 "규칙을 얼마나 흉내 냈나"다. 라벨 정밀도와 상관 없다(r=+0.07).'],
+  ['ASM 블록이 눈에 띄게 진하다',
+   '예고와 실제를 빼는 구조라 라벨이 정확하다. 구조가 정밀도를 만든다.'],
+].forEach(([t, b], i) => {
+  const y = 2.05 + i * 1.28;
+  s.addShape(pptx.ShapeType.ellipse, { x: 7.45, y: y + 0.02, w: 0.34, h: 0.34,
+    fill: { color: i === 3 ? ORANGE : BLUE } });
+  s.addText(String(i + 1), { x: 7.45, y: y + 0.02, w: 0.34, h: 0.34,
+    align: 'center', valign: 'middle', fontFace: SANS, fontSize: 11,
+    bold: true, color: 'FFFFFF' });
+  s.addText(t, { x: 7.93, y: y - 0.04, w: 4.7, h: 0.36, fontFace: SANS,
+    fontSize: 13, bold: true, color: INK, margin: 0 });
+  s.addText(b, { x: 7.93, y: y + 0.34, w: 4.7, h: 0.82, fontFace: SANS,
+    fontSize: 11.5, color: MUTE, lineSpacing: 17, margin: 0 });
+});
+note(s, '개발자 청중용 핵심 장. 네 지표를 나란히 두면 서로 다른 이야기가 보인다. ' +
+        '질문이 나오면 이 표 하나로 대부분 답할 수 있다.');
+
+// ══════════════════════════════════════════════════════════════════
+// 8-3. F1 · 정밀도×검출률
+// ══════════════════════════════════════════════════════════════════
+s = pptx.addSlide();
+head(s, 10, '코드별 성능 상세', 'F1 과 정밀도·검출률 평면');
+imgOrHole(s, '12_f1_score.png', { x: 0.65, y: 1.5, w: 6.3, h: 5.4 }, 'F1 차트');
+imgOrHole(s, '13_precision_recall.png', { x: 7.2, y: 1.5, w: 5.45, h: 5.4 },
+  '정밀도×검출률 산점');
+note(s, '왼쪽: 정답지 대비 F1 (valid F1 이 아니다). 오른쪽: 오른쪽 위 초록 구역이 ' +
+        '기준 통과. ASM 이 상위를 차지한다.');
+
+// ══════════════════════════════════════════════════════════════════
 // 9. 룰 vs ML
 // ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 9, '규칙과 ML 은 어디서 갈리나', 'ML 이 이기는 곳은 규칙이 "관측 한계"에 막힌 코드뿐');
+head(s, 11, '규칙과 ML 은 어디서 갈리나', 'ML 이 이기는 곳은 규칙이 "관측 한계"에 막힌 코드뿐');
 imgOrHole(s, '02_rule_vs_ml.png', { x: 0.75, y: 1.5, w: 11.8, h: 4.5 },
   '룰 vs ML 비교 차트');
 s.addShape(pptx.ShapeType.roundRect, { x: 0.75, y: 6.15, w: 11.8, h: 0.95,
@@ -266,7 +312,7 @@ note(s, '핵심 문장: "규칙이 약한 곳이 아니라 관측이 막힌 곳�
 // 10. ASM 신규 결과
 // ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 10, 'ASM — VDES 응용메시지 판정 (신규)', '이번 주 생성기 → 적재기 → 판정 엔진 → ML 을 전부 연결');
+head(s, 12, 'ASM — VDES 응용메시지 판정 (신규)', '이번 주 생성기 → 적재기 → 판정 엔진 → ML 을 전부 연결');
 imgOrHole(s, '01_asm_rule_score.png', { x: 0.75, y: 1.5, w: 8.3, h: 4.3 },
   'ASM 채점 차트');
 bullet(s, 9.35, 1.65, 3.4, 1, '6종 중 5종 기준 통과',
@@ -285,27 +331,29 @@ note(s, 'ASM = VDES 의 Application Specific Message. AIS 후속 표준이라 ' 
 // 11. 사용자 화면
 // ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 11, '사용자 화면', '판정 결과를 관제사가 보는 형태로');
-imgOrHole(s, '11_rulebase_page.png', { x: 0.7, y: 1.55, w: 7.6, h: 4.9 },
-  'rulebase 결과 페이지 (8501)');
-imgOrHole(s, '12_console.png', { x: 8.55, y: 1.55, w: 4.05, h: 2.3 },
+head(s, 13, '사용자 화면', '판정 결과를 관제사가 보는 형태로');
+imgOrHole(s, 'S1_rulebase_page.png', { x: 0.7, y: 1.5, w: 5.95, h: 3.4 },
+  'rulebase 결과 (8501)');
+imgOrHole(s, 'S2_ml_page.png', { x: 6.9, y: 1.5, w: 5.7, h: 3.4 },
+  'ML 분석 결과 (8501)');
+imgOrHole(s, 'S3_console.png', { x: 0.7, y: 5.15, w: 5.95, h: 1.75 },
   '판정 콘솔 (8765)');
-imgOrHole(s, '13_signal.png', { x: 8.55, y: 4.15, w: 4.05, h: 2.3 },
+imgOrHole(s, 'S4_signal.png', { x: 6.9, y: 5.15, w: 5.7, h: 1.75 },
   '신호 분석 · 슬롯맵 (8502)');
-s.addText('rulebase 결과 — AIS · ASM 을 한 화면에서 (신규)',
-  { x: 0.7, y: 6.6, w: 7.6, h: 0.35, fontFace: SANS, fontSize: 12,
-    color: MUTE, align: 'center' });
-s.addText('판정 콘솔 · 신호 분석',
-  { x: 8.55, y: 6.6, w: 4.05, h: 0.35, fontFace: SANS, fontSize: 12,
-    color: MUTE, align: 'center' });
-note(s, '캡처 넣을 것: ①8501 rulebase 결과 ②8765 판정 콘솔 ③8502 슬롯맵. ' +
-        '파일명은 11_rulebase_page.png / 12_console.png / 13_signal.png');
+[['rulebase 결과 — AIS·ASM 위배 토폴로지 (신규)', 0.7, 4.95, 5.95],
+ ['ML 분석 결과 — 학습·평가·실해역·군집 (신규)', 6.9, 4.95, 5.7],
+ ['판정 콘솔 — 사람 판정·재학습', 0.7, 6.95, 5.95],
+ ['신호 분석 — 슬롯맵·RSSI/SNR', 6.9, 6.95, 5.7]].forEach(([t, x, y, w]) =>
+  s.addText(t, { x, y, w, h: 0.3, fontFace: SANS, fontSize: 11,
+    color: MUTE, align: 'center', margin: 0 }));
+note(s, '캡처 4장: S1 8501 rulebase 결과 · S2 8501 ML 분석 결과 · ' +
+        'S3 8765 판정 콘솔 · S4 8502 슬롯맵');
 
 // ══════════════════════════════════════════════════════════════════
 // 12. 진척 + 사업가치
 // ══════════════════════════════════════════════════════════════════
 s = pptx.addSlide();
-head(s, 12, '진척과 사업가치', 'IALA G1181 위협 5종 기준');
+head(s, 14, '진척과 사업가치', 'IALA G1181 위협 5종 기준');
 const rows = [
   ['1', '비인가 시그널링 · 제어', 'H', '2코드 · 검출 100% / 96%', ORANGE],
   ['2', 'DOS 공격', 'H', '3코드 · 2개 기준 통과', ORANGE],
@@ -396,5 +444,5 @@ s.addText([
 note(s, '동료 개발자 앞이라 약점을 먼저 말하면 오히려 신뢰를 얻는다. ' +
         '한계 셋이 그대로 다음 단계 셋으로 이어지게 배치했다.');
 
-pptx.writeFile({ fileName: 'output/발표/무결성_판정_소프트웨어_발표초안.pptx' })
+pptx.writeFile({ fileName: path.join(ROOT, 'output', '발표', '무결성_판정_소프트웨어_발표.pptx') })
   .then(f => console.log('저장:', f));

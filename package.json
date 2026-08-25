@@ -1,0 +1,7 @@
+{
+  "name": "ais-integrity-presentation",
+  "private": true,
+  "description": "발표 자료 생성 전용. scripts/presentation/make_deck.js 가 쓴다.",
+  "scripts": { "deck": "node scripts/presentation/make_deck.js" },
+  "dependencies": { "pptxgenjs": "^4.0.1" }
+}

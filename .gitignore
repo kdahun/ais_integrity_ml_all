@@ -15,3 +15,7 @@ output/*
 !output/knn/
 output/knn/*
 !output/knn/test_eval_log.jsonl
+
+# 발표 자료 생성용(pptxgenjs) — package.json 으로 복원한다
+node_modules/
+package-lock.json
