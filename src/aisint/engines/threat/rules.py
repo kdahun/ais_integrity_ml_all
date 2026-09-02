@@ -1,31 +1,37 @@
-"""위협 1~3 판정 규칙 11종.
+"""위협 1~3 판정 규칙 12종.
 
 입력은 `data.load()` 가 만든 한 장의 표다 — 실해역 조회 SQL 의 16개 컬럼에
 `sentence_type` · `station_role` 을 더한 것. 각 규칙은 그 표에서 자기 코드의
 양성 행 인덱스를 골라낸다.
 
+## 오염 제거 (2026-08-26 라벨 수리)
+
+fix_v5 정답지 대조에서 오탐의 몸통이 **위반 코드끼리의 오염**으로 확인됐다 —
+ASM 트랙에서 확립한 것과 같은 구조다(06f96ab "수신기가 못 쓰는 것은 규칙도 안 쓴다").
+
+    홍수(SLOT_FLOOD) 선박   초 단위 연사가 붙어 ① 연속 두 점의 함축 속도 폭발
+                            ② RSSI 이동창이 몇 초로 좁아져 평평 ③ time-out 분포 붕괴
+    유령(GHOST_FLEET) 선박  가짜 궤적이라 SOG·좌표가 아무 물리와도 안 맞아
+                            스푸핑·육지 규칙이 전부 헛짚는다
+
+그래서 detect_all 이 유령·홍수를 먼저 판정하고, 이력 기반 규칙들은
+**홍수 프레임**(그 국이 그 프레임에서 상한 넘게 점유)과 **유령 선박**을 빼고 본다.
+fix_v5 측정으로 이 제외가 리콜을 깎지 않음을 확인했다(홍수∩타임아웃 = 홍수∩스푸핑 = 0).
+
 ## 결정적 규칙과 문턱 규칙
 
-여섯은 **결정적**이다 — 예/아니오가 명확해 문턱이 필요 없다.
+    CONTROL_UNAUTHORIZED_MMSI   기지국 전용 메시지를 선박 대역 MMSI 가 쐈다 (결정적)
+    CONTROL_SPOOF_STATION       해안국 VDM 은 있는데 VDO(유선 사본)가 없다 (결정적)
 
-    CONTROL_UNAUTHORIZED_MMSI   기지국 전용 메시지를 선박 대역 MMSI 가 쐈다
-    CONTROL_SPOOF_STATION       해안국 VDM 은 있는데 VDO(유선 사본)가 없다
-    ON_LAND                     항행수역 격자 밖 좌표
-    SLOT_RESELECT_OUT_OF_SI     선택구간(SI) 밖에서 슬롯을 다시 잡았다
-    SLOT_SYNC_OFFSET_DIST       선언 슬롯과 실린 슬롯의 차이가 늘 일정하다
-    TIMEOUT_DIST_BAD            time-out ≥3 을 거의 안 쓰는 장비 (분포 기반)
+나머지는 문턱이 필요하다. 문턱은 `THRESHOLDS` 에 모아 두고 정답지로 잰다
+(측정 스크립트: scripts/datagen/score_threat.py).
 
-다섯은 **문턱**이 필요하다. 문턱은 `THRESHOLDS` 에 모아 두고 calibrate.py 로 잰다.
+## 왜 TIMEOUT_DIST_BAD · RI_DIST_BAD 를 새로 만드나
 
-    SLOT_FLOOD · GHOST_FLEET · INTERROGATION_FLOOD · SPOOF_STATIC_TX · SPOOF_POSITION
-
-## 왜 TIMEOUT_DIST_BAD 를 새로 만드나
-
-기존 `TIMEOUT_REINIT_OUT_OF_RANGE` 는 **같은 슬롯의 연속 두 프레임**을 봐야 성립하는데,
-SOTDMA 는 time-out 이 0 이 되면 선택구간 안의 새 슬롯으로 옮긴다. 실측 989,129행에서
-time-out 0 관측 154,017건 중 다음 프레임에 같은 슬롯을 다시 쓴 것은 545건(0.4%)뿐이라,
-그 규칙은 기회의 99.6% 를 놓친다. 고치면 골든 테스트가 깨지므로 **그대로 두고** 분포
-기반 코드를 여기에 따로 만든다.
+룰베이스(동결 v8)의 같은 계열 규칙은 실측 전제(같은 슬롯 연속 두 프레임 등)가
+생성 데이터의 주입 방식과 어긋나 검출률이 0.4~2.7% 에 그친다. 동결본을 고치면
+골든 테스트가 깨지므로 **그대로 두고** 분포 기반 코드를 여기에 따로 만든다 —
+TIMEOUT_DIST_BAD 를 만들 때 정한 방식 그대로다(2026-08-22).
 """
 from __future__ import annotations
 
@@ -38,27 +44,32 @@ from .geo import on_land
 # 규격에서 오는 값과 데이터에서 재야 하는 값을 구분해 둔다.
 THRESHOLDS = {
     # 규격 — ITU-R M.1371-6. 재지 않는다
-    "slot_flood_per_frame": 30,      # Rr 30 = 프레임당 최대 30슬롯
     "sync_unit": 37.5,               # 시계 오차 1초 = 37.5슬롯
     "sync_unit_tol": 4.0,            # 그 배수에서 이만큼 벗어나면 배수로 안 본다
-    # 데이터에서 잰 값 — calibrate 근거는 docs/datagen/DESIGN.md §5-4
+    # 데이터에서 잰 값 — calibrate 근거는 docs/datagen/DESIGN.md §5-4,
+    # 2026-08-26 라벨 수리 근거는 docs/datagen/RESULTS.md §13
+    "slot_flood_per_frame": 50,      # (규격 Rr 30 이지만 실측 오탐을 줄여 50 으로 — §5-4)
     "timeout_window": 40,            # time-out 비율을 보는 이동창(건)
     "timeout_high_ratio": 0.02,      # 창 안 time-out ≥3 비율이 이보다 낮으면 고장
-    "slot_flood_per_frame": 50,      # (규격 30 이지만 실측 오탐을 줄여 50 으로 — §5-4)
     "interrogation_per_frame": 2,    # 한 국이 프레임당 이보다 많이 질의하면
     "ghost_new_mmsi_per_frame": 8,   # 한 프레임에 새 MMSI 가 이보다 많이 나오고
     "ghost_max_residency_min": 20,   # 재적이 이보다 짧으면 가짜 선박 무리
-    "static_window": 20,             # 고정 송신기 — 이동창 크기(건)
+    "static_window": 20,             # 고정 송신기 — 프레임 단위 이동창 크기
     "static_rssi_std": 1.0,          # 창 안 RSSI 표준편차가 이보다 작으면 붙박이
-    "teleport_knots": 60.0,          # 연속 두 점의 함축 속도가 이보다 크면 순간이동
+    "teleport_knots": 60.0,          # 연속 두 프레임의 함축 속도가 이보다 크면 순간이동
     "kinematic_ratio": 2.5,          # 함축 속도와 보고 SOG 의 비가 이 밖이면 불일치
     "spoof_jump_min": 3,             # 점프가 이 횟수 이상이거나
     "spoof_kin_ratio": 0.2,          # 속도 불일치가 이 비율 이상이면 그 배 전체를 조작으로
     "sync_min_msgs": 20,             # 동기 오차 판정에 필요한 최소 관측
     "sync_same_ratio": 0.3,          # 차이가 37.5 배수인 비율
-    "reselect_si": 0.3,              # 선택구간 = 공칭 슬롯간격 × 이 값 (규격은 0.1)
-    "reselect_min_msgs": 20,
-    "land_ratio": 0.05,              # 그 배 좌표의 이 비율 넘게 격자 밖이면 육지
+    "reselect_dev_rel": 0.22,        # 재선택 편차가 NI 의 이 비율을 넘으면 고편차
+    "reselect_dev_min": 30,          # …단 절대값 하한(슬롯)
+    "reselect_window": 16,           # 고편차 비율을 보는 t0 이동창(건)
+    "reselect_rate": 0.25,           # 창 안 고편차 비율이 이 이상이면 위반
+    "land_ratio": 0.6,               # 그 배 좌표의 이 비율 넘게 격자 밖이면 육지
+    "ri_fast_factor": 0.5,           # 보고 간격이 공칭의 이 비율보다 짧으면 과속
+    "ri_window": 60,                 # 과속 비율을 보는 이동창(건)
+    "ri_rate": 0.5,                  # 창 안 과속 비율이 이 이상이면 위반
 }
 
 CODES = [
@@ -73,6 +84,7 @@ CODES = [
     "SLOT_RESELECT_OUT_OF_SI",
     "SLOT_SYNC_OFFSET_DIST",
     "TIMEOUT_DIST_BAD",
+    "RI_DIST_BAD",
 ]
 
 # 기지국 전용 메시지. 선박이 쏘면 권한 없는 송신이다
@@ -97,6 +109,12 @@ def _by_vessel(df: pd.DataFrame, mmsis, types=(1, 3)) -> pd.Series:
     검출률이 실제보다 훨씬 낮게 나온다.
     """
     return df.mmsi.isin(set(mmsis)) & df.msg_type.isin(types)
+
+
+def _flood_frame(df: pd.DataFrame, thr: dict) -> pd.Series:
+    """그 국이 그 프레임에서 상한 넘게 점유한 행 — 이력 기반 규칙의 제외 대상."""
+    n = df.groupby(["mmsi", "frame"])["vsi_slot"].transform("size")
+    return n > thr["slot_flood_per_frame"]
 
 
 # ── 위협 1 · 비인가 제어 ────────────────────────────────────────────
@@ -144,8 +162,7 @@ def slot_flood(df: pd.DataFrame, thr: dict) -> pd.Series:
     채널을 나눠 세지 않는다 — 규격의 Rr 은 한 국이 프레임 전체에서 쓸 수 있는 슬롯
     수이고, A·B 를 나눠 밟아도 자원 고갈의 크기는 같기 때문이다.
     """
-    n = df.groupby(["mmsi", "frame"])["vsi_slot"].transform("size")
-    return n > thr["slot_flood_per_frame"]
+    return _flood_frame(df, thr)
 
 
 def interrogation_flood(df: pd.DataFrame, thr: dict) -> pd.Series:
@@ -179,15 +196,20 @@ def ghost_fleet(df: pd.DataFrame, thr: dict) -> pd.Series:
     정상적인 입항 흐름에서는 프레임당 새 MMSI 가 한둘이다(실측 중앙 1, 상위 25% 도 1).
     무리로 띄운 배들은 그 프레임에 수십 개가 동시에 등장한다. 그렇게 걸린 MMSI 는
     <b>그 배의 모든 메시지</b>가 가짜다.
+
+    <b>관측 시작 프레임은 세지 않는다.</b> 관측이 시작되는 순간에는 이미 있던 배
+    전부가 '신규'로 보인다 — 그 프레임을 무리 출현으로 치면 우연히 재적이 짧았던
+    정상 배가 유령이 된다(fix_v5 오탐 3척 전부가 이 경우였다).
     """
     ship = df[(df.mmsi >= SHIP_MMSI_MIN) & df.msg_type.isin((1, 3))]
     if ship.empty:
         return _empty(df)
     span = ship.groupby("mmsi")["frame"].agg(["min", "max"])
-    per_frame = span["min"].value_counts()
+    newborn = span[span["min"] > df.frame.min()]
+    per_frame = newborn["min"].value_counts()
     hot = set(per_frame.index[per_frame > thr["ghost_new_mmsi_per_frame"]])
-    # 무리로 등장한 것만으로는 부족하다 — 관측 시작 시점에는 정상 배도 한꺼번에
-    # 나타난다. 가짜 선박은 몇 분 떠 있다 사라지므로 <b>재적 길이</b>가 갈라 준다.
+    # 무리로 등장한 것만으로는 부족하다 — 가짜 선박은 몇 분 떠 있다 사라지므로
+    # <b>재적 길이</b>가 갈라 준다.
     minutes = (span["max"] - span["min"]).dt.total_seconds() / 60.0
     bad = span.index[span["min"].isin(hot)
                      & (minutes <= thr["ghost_max_residency_min"])]
@@ -195,16 +217,8 @@ def ghost_fleet(df: pd.DataFrame, thr: dict) -> pd.Series:
 
 
 # ── 위협 3 · 스푸핑 ─────────────────────────────────────────────────
-def _implied(df: pd.DataFrame):
-    """연속 두 보고에서 유도한 (경과초, 함축 속도[knots])."""
-    g = df.groupby("mmsi")
-    dt = g["vsi_time"].diff().dt.total_seconds()
-    dlat, dlon = g["lat"].diff(), g["lon"].diff()
-    nm = np.sqrt((dlat * 60) ** 2 + (dlon * 60 * np.cos(np.radians(df.lat))) ** 2)
-    return dt, nm / (dt / 3600.0)
-
-
-def spoof_position(df: pd.DataFrame, thr: dict) -> pd.Series:
+def spoof_position(df: pd.DataFrame, thr: dict,
+                   exclude_mmsi: set | None = None) -> pd.Series:
     """좌표가 조작됐다 — 주입기가 만드는 네 갈래를 두 신호로 잡는다.
 
     · 순간이동(TELEPORT) · 동시출현(CLONE)  → 연속 두 점의 함축 속도가 불가능하다.
@@ -214,15 +228,24 @@ def spoof_position(df: pd.DataFrame, thr: dict) -> pd.Series:
     · 없는 배(FABRICATED)                   → 직선 항해라 위 둘로는 안 잡힌다.
       ML 이 배울 몫으로 남긴다.
 
-    한 건의 큰 간격은 유실 뒤 정상 복귀일 수 있으므로, <b>점프가 여러 번</b>이거나
-    <b>속도 불일치가 재적의 일정 비율</b>일 때 그 배 전체를 조작으로 본다 —
-    정답지도 그 배의 모든 메시지에 라벨을 붙인다.
+    <b>프레임당 한 점만 본다.</b> 홍수 선박은 초 단위로 연사해 dt 가 몇 초로 좁아지고,
+    정상 좌표 잡음만으로도 함축 속도가 폭발한다 — fix_v5 오탐의 72% 가 이것이었다.
+    한 프레임(60초) 안의 위치는 운동학적으로 같은 점이므로 첫 관측만 쓴다.
+
+    유령 판정 선박은 뺀다 — 가짜 궤적의 운동학 불일치는 좌표 조작이 아니라
+    가짜 선박의 성질이고, 정답지도 GHOST_FLEET 로만 라벨한다.
     """
-    d = df[df.msg_type.isin((1, 3)) & df.lat.notna() & df.lon.notna()].sort_values(
-        ["mmsi", "vsi_time"])
+    d = df[df.msg_type.isin((1, 3)) & df.lat.notna() & df.lon.notna()]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+    d = d.sort_values(["mmsi", "vsi_time"]).drop_duplicates(subset=["mmsi", "frame"])
     if d.empty:
         return _empty(df)
-    dt, knots = _implied(d)
+    g = d.groupby("mmsi")
+    dt = g["vsi_time"].diff().dt.total_seconds()
+    dlat, dlon = g["lat"].diff(), g["lon"].diff()
+    nm = np.sqrt((dlat * 60) ** 2 + (dlon * 60 * np.cos(np.radians(d.lat))) ** 2)
+    knots = nm / (dt / 3600.0)
     jump = (dt > 0) & (dt < 600) & (knots > thr["teleport_knots"])
 
     sog = d.speed.where(d.speed < 102.0)          # 102.3 = 정보 없음
@@ -243,27 +266,41 @@ def spoof_static_tx(df: pd.DataFrame, thr: dict) -> pd.Series:
     실제 수신 세기는 거리 변화와 전파 잡음으로 늘 흔들린다 — 정상 선박의 재적 전체
     표준편차가 10 dB 남짓이다. 육상 고정 송신기가 항적을 흉내 내면 그 값이 고정된다.
 
-    <b>이동창으로 본다.</b> 주입이 간헐적이라(구간마다 켜졌다 꺼진다) 재적 전체로
-    평균 내면 정상과 겹친다 — 실제로 이 데이터에서도 전체 표준편차는 고장 7.9 dB /
-    정상 10.2 dB 로 구분이 안 됐다. 창을 좁히면 주입 구간만 평평해진다.
+    <b>프레임 단위 이동창으로 본다.</b> 주입이 간헐적이라 재적 전체로 평균 내면
+    정상과 겹치고, 행 단위 창은 홍수 선박에서 몇 초로 좁아져 정상 잡음까지 평평하게
+    보인다(fix_v5 오탐의 99.8% 가 홍수 행이었다). 프레임당 한 점을 뽑아 20프레임
+    (20분) 창의 표준편차를 보고, 평평한 창에 든 프레임의 행 전부를 양성으로 친다.
     """
-    d = df[df.vsi_rssi.notna() & df.msg_type.isin((1, 3))].sort_values(
-        ["mmsi", "vsi_time"])
+    d = df[df.vsi_rssi.notna() & df.msg_type.isin((1, 3))]
     if d.empty:
         return _empty(df)
     w = thr["static_window"]
-    std = d.vsi_rssi.astype(float).groupby(d.mmsi).transform(
-        lambda s: s.rolling(w, min_periods=max(5, w // 2)).std())
-    out = _empty(df)
-    out.loc[d.index[std.notna() & (std < thr["static_rssi_std"])]] = True
-    return out
+    fr = (d.groupby(["mmsi", "frame"])["vsi_rssi"].first().rename("rssi")
+          .reset_index().sort_values(["mmsi", "frame"]))
+    std = fr.groupby("mmsi")["rssi"].transform(
+        lambda s: s.astype(float).rolling(w, min_periods=max(5, w // 2)).std())
+    flat_end = std.notna() & (std < thr["static_rssi_std"])
+    # 창이 평평하면 그 창에 든 프레임 전부가 평평한 구간이다 — 뒤로 w-1 프레임 확장
+    flat = flat_end.copy()
+    same = fr.mmsi
+    for k in range(1, w):
+        flat |= flat_end.shift(-k, fill_value=False) & (same == same.shift(-k))
+    bad_pairs = set(map(tuple, fr.loc[flat, ["mmsi", "frame"]].values))
+    pair = pd.Series(list(zip(df.mmsi, df.frame)), index=df.index)
+    return pair.isin(bad_pairs) & df.vsi_rssi.notna() & df.msg_type.isin((1, 3))
 
 
-def on_land_rule(df: pd.DataFrame, thr: dict) -> pd.Series:
-    """항행수역 격자 밖 좌표. 결정적.
+def on_land_rule(df: pd.DataFrame, thr: dict,
+                 exclude_mmsi: set | None = None) -> pd.Series:
+    """항행수역 격자 밖 좌표.
 
     격자는 실측 항적이 지나간 자리라 정식 해안선보다 보수적이다. 한 건이 경계에
-    걸치는 것은 흔하므로, 그 배의 좌표가 <b>거듭</b> 격자 밖일 때만 본다.
+    걸치는 것은 흔하므로, 그 배의 좌표가 <b>거듭</b>(비율 land_ratio 이상) 격자
+    밖일 때만 본다. 진짜 육지 선박은 재적의 절반 이상이 격자 밖이었고(fix_v5 최소
+    52%), 좌표 조작 선박의 점프 이탈은 그보다 낮다 — 0.6 이 그 사이를 가른다.
+
+    유령·스푸핑 판정 선박은 뺀다 — 가짜·조작 좌표가 격자 밖에 찍히는 것은 육지
+    송신이 아니고, 정답지도 ON_LAND 로 라벨하지 않는다.
     """
     m = df.lat.notna() & df.lon.notna() & (df.mmsi >= SHIP_MMSI_MIN) \
         & df.msg_type.isin((1, 3))
@@ -271,51 +308,51 @@ def on_land_rule(df: pd.DataFrame, thr: dict) -> pd.Series:
     if not m.any():
         return out
     d = df[m]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+        if d.empty:
+            return out
     land = pd.Series(on_land(d.lat.values, d.lon.values), index=d.index)
     ratio = land.groupby(d.mmsi).transform("mean")
     out.loc[d.index[land & (ratio > thr["land_ratio"])]] = True
     return out
 
 
-# ── 위협 5 · 룰베이스가 못 잡는 둘 ──────────────────────────────────
+# ── 위협 5 · 룰베이스가 못 잡는 셋 ──────────────────────────────────
 def slot_reselect_out_of_si(df: pd.DataFrame, thr: dict) -> pd.Series:
     """선택구간(SI) 밖에서 슬롯을 다시 잡았다.
 
-    §A2-3.3.1.2 — 재선택은 공칭 슬롯의 <b>±0.1×NI</b> 안에서만 해야 한다(NI 는 공칭
-    슬롯 간격). 주입기는 그 3~5배 밖으로 던진다.
+    §A2-3.3.1.2 — 재선택은 공칭 슬롯(NS)의 <b>±0.1×NI</b> 안에서만 해야 한다.
+    주입기는 그 3~5배 밖으로 던진다.
 
-    <b>관측 슬롯 간격으로는 못 잡는다.</b> 송신 시각이 곧 슬롯 시각이라, 슬롯이 밀리면
-    시각도 같이 밀려 둘이 서로를 상쇄한다. 그래서 comm state 가 <b>예고한</b> 자리와
-    실제로 나타난 자리를 비교한다 — time-out 0 일 때 `sub_message` 는 다음 송신까지의
-    슬롯 offset 이다(§A2-3.3.7.2.2).
+    <b>한 건의 편차로는 못 가른다.</b> comm state 의 offset 은 <b>현재 슬롯</b> 기준
+    이동량이라, NS 에서 이미 밀려나 있는 상태에서 반대쪽 NS±SI 밖으로 던지면 offset
+    은 정상 크기로 보인다 — 위반 행의 절반이 그랬다. 대신 위반 선박의 t0 행들은
+    편차가 큰 값·작은 값을 <b>오가는 진동</b>을 보이므로(NS 를 사이에 두고 왕복),
+    t0 스트림의 고편차 비율을 이동창으로 본다.
+
+    NI 는 그 배의 프레임당 점유 슬롯 수로 추정한다(NI = 2250/Rr).
     """
-    d = df[(df.msg_type == 1) & df.vsi_slot.notna()
-           & df.sub_message.notna()].sort_values(["mmsi", "vsi_time"])
+    d = df[(df.msg_type == 1) & df.vsi_slot.notna() & df.sub_message.notna()
+           & (df.slot_timeout == 0)].sort_values(["mmsi", "vsi_time"])
     if d.empty:
         return _empty(df)
-    g = d.groupby("mmsi")
-    nxt_slot = g["vsi_slot"].shift(-1)
-    nxt_dt = -g["vsi_time"].diff(-1).dt.total_seconds()
-
-    # time-out 0 인 행만 — 그때의 sub_message 가 '다음 자리까지의 offset' 이다
-    zero = d.slot_timeout == 0
-    predicted = (d.vsi_slot + d.sub_message) % 2250
-    dev = (nxt_slot - predicted).abs()
-    dev = np.minimum(dev, 2250 - dev)
-
-    dt = g["vsi_time"].diff().dt.total_seconds()
-    ni = dt.groupby(d.mmsi).transform("median") * 2250 / 60.0
-    n = g["vsi_slot"].transform("size")
-
+    spf = df[df.msg_type.isin((1, 3))].groupby(["mmsi", "frame"])["vsi_slot"] \
+        .nunique().groupby("mmsi").median()
+    ni = 2250.0 / d.mmsi.map(spf).clip(lower=1)
+    dev = (d.sub_message.astype(int) - 2250).abs()
+    hidev = (dev > np.maximum(ni * thr["reselect_dev_rel"],
+                              thr["reselect_dev_min"])).astype(float)
+    w = thr["reselect_window"]
+    rate = hidev.groupby(d.mmsi).transform(
+        lambda s: s.rolling(w, min_periods=max(4, w // 3), center=True).mean())
     out = _empty(df)
-    # 다음 송신이 바로 다음 주기여야 비교가 성립한다(유실이 끼면 예고 대상이 아니다)
-    close = nxt_dt.notna() & (nxt_dt < dt.groupby(d.mmsi).transform("median") * 1.6)
-    out.loc[d.index[zero & close & (n >= thr["reselect_min_msgs"])
-                    & (dev > np.maximum(ni * thr["reselect_si"], 2))]] = True
+    out.loc[d.index[rate.notna() & (rate >= thr["reselect_rate"])]] = True
     return out
 
 
-def slot_sync_offset_dist(df: pd.DataFrame, thr: dict) -> pd.Series:
+def slot_sync_offset_dist(df: pd.DataFrame, thr: dict,
+                          drop: pd.Series | None = None) -> pd.Series:
     """선언한 슬롯과 실린 슬롯의 차이가 <b>늘 37.5 의 배수</b>다 = 시계가 어긋났다.
 
     `sub_message` 가 슬롯 번호를 뜻하는 것은 <b>time-out ∈ {2,4,6}</b> 일 때뿐이다
@@ -324,6 +361,9 @@ def slot_sync_offset_dist(df: pd.DataFrame, thr: dict) -> pd.Series:
 
     시계 오차 1초 = 37.5슬롯. 한 번짜리 오기입은 차이가 매번 다르고, 시계 오차는
     늘 같은 배수로 보인다 — 이 일정함이 둘을 가르는 지문이다.
+
+    양성은 그 배의 전 메시지지만 <b>홍수 프레임 행은 뺀다</b> — 정답지가 그 행을
+    SLOT_FLOOD 로만 라벨하기 때문이다(fix_v5 오탐의 95%).
     """
     d = df[(df.msg_type == 1) & df.slot_timeout.isin((2, 4, 6))
            & df.sub_message.notna() & df.vsi_slot.notna()]
@@ -338,49 +378,104 @@ def slot_sync_offset_dist(df: pd.DataFrame, thr: dict) -> pd.Series:
     n = mult.groupby(d.mmsi).transform("size")
     rate = mult.groupby(d.mmsi).transform("mean")
     bad = d.mmsi[(n >= thr["sync_min_msgs"]) & (rate >= thr["sync_same_ratio"])]
-    return _by_vessel(df, bad)
+    out = _by_vessel(df, bad)
+    if drop is not None:
+        out &= ~drop
+    return out
 
 
-def timeout_dist_bad(df: pd.DataFrame, thr: dict) -> pd.Series:
+def timeout_dist_bad(df: pd.DataFrame, thr: dict,
+                     drop: pd.Series | None = None) -> pd.Series:
     """이 국의 최근 송신 중 time-out ≥ 3 인 비율이 지나치게 낮다.
 
     정상 국은 슬롯을 잡을 때마다 3~7 을 방송하므로, 관측을 모아 보면 3 이상이 절반쯤
-    된다(실측 0/1/…/7 이 각각 16%·16%·16%·16%·13%·11%·8%·5%). 재부여 값을 1~2 로만
-    쓰는 고장 장비는 그 비율이 몇 % 로 떨어진다.
+    된다. 재부여 값을 1~2 로만 쓰는 고장 장비는 그 비율이 몇 % 로 떨어진다.
 
-    <b>이동창으로 본다.</b> 고장이 간헐적이면 재적 전체로 평균 내는 순간 희석돼
-    사라진다 — 실제로 이 데이터의 고장 선박도 전체 평균은 0.36 이라 정상(0.57)과
-    겹친다. 창을 좁히면 고장 구간만 도드라진다.
+    <b>이동창으로 보고, 창 안에서도 time-out ≤ 2 인 행만 집는다.</b> 고장이
+    간헐적이면 재적 전체 평균은 희석되고, 창만 보면 창에 낀 정상 행(건강한 슬롯의
+    2→1→0 감쇠)까지 딸려 온다. 홍수 프레임 행은 창에서 뺀다 — 홍수 연사의 time-out
+    은 이 배 장비의 분포가 아니다.
 
-    <b>유실에 강하다</b> — 유실은 표본을 지울 뿐 값의 최댓값을 낮추지 못한다.
+    행 정밀도의 천장은 정답지 입도다 — 생성기는 라벨을 '주입 커밋 다음 송신'에
+    실으므로(피기백) 위반 구간 행의 일부에만 정답 라벨이 있다. 선박·구간 단위로는
+    fix_v5 에서 정밀 100%/검출 85% 를 확인했다.
     """
-    d = df[(df.msg_type == 1) & df.slot_timeout.notna()].sort_values(
-        ["mmsi", "vsi_time"])
+    d = df[(df.msg_type == 1) & df.slot_timeout.notna()]
+    if drop is not None:
+        d = d[~drop.reindex(d.index, fill_value=False)]
+    d = d.sort_values(["mmsi", "vsi_time"])
     if d.empty:
         return _empty(df)
     hi = (d.slot_timeout >= 3).astype(float)
     w = thr["timeout_window"]
     roll = hi.groupby(d.mmsi).transform(
-        lambda s: s.rolling(w, min_periods=max(20, w // 5)).mean())
+        lambda s: s.rolling(w, min_periods=max(20, w // 5), center=True).mean())
     out = _empty(df)
-    out.loc[d.index[roll.notna() & (roll < thr["timeout_high_ratio"])]] = True
+    out.loc[d.index[roll.notna() & (roll < thr["timeout_high_ratio"])
+                    & (d.slot_timeout <= 2)]] = True
+    return out
+
+
+def ri_dist_bad(df: pd.DataFrame, thr: dict,
+                exclude_mmsi: set | None = None,
+                drop: pd.Series | None = None) -> pd.Series:
+    """보고 간격이 SOG 공칭 주기의 절반보다 꾸준히 짧다 — 보고주기 과속 설정.
+
+    Table 1 의 공칭 주기(0-14kn 10초 · 14-23kn 6초 · >23kn 2초)를 기준으로,
+    간격이 그 절반 미만인 보고의 비율을 이동창으로 본다. 주입기는 공칭의 0.2~0.4
+    배를 재적 내내 쓰므로 위반 구간에서는 이 비율이 1 에 붙는다.
+
+    동결 룰베이스의 RI_TOO_FAST 는 §A2-3.3.5.5 확인 창 전제가 생성 데이터의 주입
+    방식과 어긋나 검출률 2.7% 에 그친다 — 그래서 분포 기반 코드를 새로 만든다
+    (TIMEOUT_DIST_BAD 와 같은 정례). 홍수 프레임·유령 선박은 뺀다.
+    """
+    d = df[df.msg_type.isin((1, 3))]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+    if drop is not None:
+        d = d[~drop.reindex(d.index, fill_value=False)]
+    d = d.sort_values(["mmsi", "vsi_time"])
+    if d.empty:
+        return _empty(df)
+    dt = d.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
+    sog = d.speed.where(d.speed < 102.0)
+    nominal = np.where(sog < 14, 10.0, np.where(sog < 23, 6.0, 2.0))
+    fast = (dt > 0) & (dt < nominal * thr["ri_fast_factor"])
+    w = thr["ri_window"]
+    rate = fast.astype(float).groupby(d.mmsi).transform(
+        lambda s: s.rolling(w, min_periods=w // 2, center=True).mean())
+    out = _empty(df)
+    out.loc[d.index[rate.notna() & (rate > thr["ri_rate"])]] = True
     return out
 
 
 # ── 전체 실행 ───────────────────────────────────────────────────────
 def detect_all(df: pd.DataFrame, thr: dict | None = None) -> pd.DataFrame:
-    """모든 규칙을 돌려 코드별 bool 컬럼 한 장으로 돌려준다."""
+    """모든 규칙을 돌려 코드별 bool 컬럼 한 장으로 돌려준다.
+
+    순서가 곧 오염 제거다 — 유령·홍수를 먼저 확정하고, 이력 기반 규칙은 그
+    선박·프레임을 빼고 본다. 육지 규칙은 스푸핑 판정까지 빼야 한다(조작 좌표의
+    격자 밖 이탈은 육지 송신이 아니다).
+    """
     t = {**THRESHOLDS, **(thr or {})}
+    ghost = ghost_fleet(df, t)
+    flood = slot_flood(df, t)
+    flood_rows = _flood_frame(df, t)
+    ghost_mmsi = set(df.mmsi[ghost])
+    spoof = spoof_position(df, t, exclude_mmsi=ghost_mmsi)
+    spoof_mmsi = set(df.mmsi[spoof])
     return pd.DataFrame({
         "CONTROL_UNAUTHORIZED_MMSI": control_unauthorized_mmsi(df),
         "CONTROL_SPOOF_STATION":     control_spoof_station(df),
-        "SLOT_FLOOD":                slot_flood(df, t),
-        "GHOST_FLEET":               ghost_fleet(df, t),
+        "SLOT_FLOOD":                flood,
+        "GHOST_FLEET":               ghost,
         "INTERROGATION_FLOOD":       interrogation_flood(df, t),
-        "SPOOF_POSITION":            spoof_position(df, t),
+        "SPOOF_POSITION":            spoof,
         "SPOOF_STATIC_TX":           spoof_static_tx(df, t),
-        "ON_LAND":                   on_land_rule(df, t),
+        "ON_LAND":                   on_land_rule(df, t, exclude_mmsi=ghost_mmsi | spoof_mmsi),
         "SLOT_RESELECT_OUT_OF_SI":   slot_reselect_out_of_si(df, t),
-        "SLOT_SYNC_OFFSET_DIST":     slot_sync_offset_dist(df, t),
-        "TIMEOUT_DIST_BAD":          timeout_dist_bad(df, t),
+        "SLOT_SYNC_OFFSET_DIST":     slot_sync_offset_dist(df, t, drop=flood_rows),
+        "TIMEOUT_DIST_BAD":          timeout_dist_bad(df, t, drop=flood_rows),
+        "RI_DIST_BAD":               ri_dist_bad(df, t, exclude_mmsi=ghost_mmsi,
+                                                 drop=flood_rows),
     }, index=df.index)

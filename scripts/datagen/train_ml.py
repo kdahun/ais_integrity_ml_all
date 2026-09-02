@@ -63,7 +63,10 @@ def main() -> int:
     X = pd.read_parquet(a.table)
     meta = json.loads((OUT / f"{a.prefix}ml_codes.json").read_text())
     codes = meta["codes"]
-    feats = feature_cols(X, codes)
+    # 라벨 컬럼은 학습 코드 목록에 없어도 전부 feature 에서 뺀다 — LABEL_EXCLUDE 로
+    # 빠진 코드(RI_TOO_FAST 등)의 컬럼이 feature 로 새면 규칙 판정값 금지 위반이다.
+    label_cols = set(codes) | set(meta.get("rule_codes", [])) | set(meta.get("threat_codes", []))
+    feats = feature_cols(X, sorted(label_cols))
     print(f"표 {X.shape} · feature {len(feats)}개 · 코드 {len(codes)}개")
 
     tr = X.split == "train"

@@ -91,11 +91,16 @@ def main() -> int:
     from sklearn.metrics import average_precision_score
 
     X = pd.read_parquet(a.table)
-    codes = json.loads((OUT / f"{a.prefix}ml_codes.json").read_text())["codes"]
+    meta = json.loads((OUT / f"{a.prefix}ml_codes.json").read_text())
+    codes = meta["codes"]
+    # 라벨 컬럼은 학습 코드 목록에 없어도 전부 feature 에서 뺀다 — LABEL_EXCLUDE 로
+    # 빠진 코드(RI_TOO_FAST 등)의 컬럼이 feature 로 새면 규칙 판정값 금지 위반이다.
+    label_cols = set(codes) | set(meta.get("rule_codes", [])) | set(meta.get("threat_codes", []))
     # feature 는 train_ml 이 저장한 목록을 그대로 쓴다 — 여기서 다시 계산하면
     # 제외 규칙이 조금만 달라도 모델·화면·채점이 서로 다른 축을 보게 된다.
+    # (표의 feature 구성을 바꿨다면 ml_features.json 을 지우고 돌릴 것.)
     fj = OUT / f"{a.prefix}ml_features.json"
-    feats = json.loads(fj.read_text()) if fj.exists() else feature_cols(X, codes)
+    feats = json.loads(fj.read_text()) if fj.exists() else feature_cols(X, sorted(label_cols))
     tr, va = X.split == "train", X.split == "valid"
     print(f"표 {X.shape} · feature {len(feats)}개 · 코드 {len(codes)}개 · "
           f"운영 임계 {a.threshold}")

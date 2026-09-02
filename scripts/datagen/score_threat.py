@@ -39,6 +39,7 @@ CODE_TO_CRITERION = {
     "SLOT_RESELECT_OUT_OF_SI":   "SLOT_RESELECT_OUT_OF_SI",
     "SLOT_SYNC_OFFSET_DIST":     "SLOT_SYNC_OFFSET",
     "TIMEOUT_DIST_BAD":          "TIMEOUT_OUT_OF_RANGE",
+    "RI_DIST_BAD":               "RI_TOO_FAST",
 }
 
 # 조인 키. VDO 는 VSI 가 없어 slot 이 비므로 슬롯을 뺀 키를 쓴다.

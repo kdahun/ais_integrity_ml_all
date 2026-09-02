@@ -61,7 +61,14 @@ RULE_CODES = ["RI_TOO_FAST", "RI_UNDER_REPORT", "RI_INTERVAL_BAD",
 # 프레임 대부분이 예약으로 펼쳐진다). 선박이 그 자리를 정상적으로 쓰면 룰베이스는
 # 규격대로 침범이라고 본다 — 룰이 틀린 게 아니라 <b>생성기가 틀렸다</b>.
 # 이 라벨로 학습하면 ML 은 "거의 모든 행이 침범"을 배운다. 생성기를 고칠 때까지 뺀다.
-LABEL_EXCLUDE = {"FATDMA_INTRUSION"}
+#
+# RI_TOO_FAST · SLOT_NUM_OFFSET_SYNC — 동결 룰베이스의 두 코드는 생성 데이터에서
+# 라벨 노릇을 못 한다(2026-08-26 진단, RESULTS §13). RI_TOO_FAST 는 §A2-3.3.5.5
+# 확인 창 전제가 주입 방식과 어긋나 정답의 2.7% 만 잡고, SLOT_NUM_OFFSET_SYNC 는
+# valid/test 에서 사실상 0건이다. 오답지로 공부시키는 셈이라 빼고, 같은 기준은
+# threat 쪽 분포 기반 코드(RI_DIST_BAD · SLOT_SYNC_OFFSET_DIST, 정밀 94%·99%)가
+# 라벨을 맡는다. 동결본은 고치지 않는다 — TIMEOUT_DIST_BAD 때 정한 정례다.
+LABEL_EXCLUDE = {"FATDMA_INTRUSION", "RI_TOO_FAST", "SLOT_NUM_OFFSET_SYNC"}
 THREAT_CODES = list(threat_rules.CODES)
 
 KEY_TIME = ["site_id", "mmsi", "vsi_time"]
@@ -198,18 +205,67 @@ def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
     feat["slots_in_frame"] = d.groupby(["mmsi", "frame"])["vsi_slot"].transform("size")
     feat["frame_load"] = d.groupby("frame")["vsi_slot"].transform("size")
 
-    # ── time-out 분포 — 규칙은 단일 문턱만 본다
-    hi = (d.slot_timeout >= 3).astype(float)
+    # ── time-out 분포 — 규칙과 같은 스트림에서 굴린다
+    #
+    # 규칙(timeout_dist_bad)은 msg 1 · 홍수 프레임 제외 스트림에서 중심창 40 을
+    # 쓴다. feature 가 전체 행에서 굴리면 창 통계가 어긋나 valid 에서 배운 경계가
+    # test 선박으로 이전되지 않는다 (v2 재학습에서 실측 — valid F1 0.98 인데
+    # test 검출 13.8%).
+    flood_row = feat["slots_in_frame"] > 50
+    to_stream = (d.msg_type == 1) & d.slot_timeout.notna() & ~flood_row
+    hi = pd.Series(np.where(to_stream, (d.slot_timeout >= 3).astype(float), np.nan),
+                   index=d.index)
     feat["timeout_hi_40"] = hi.groupby(d.mmsi).transform(
-        lambda s: s.rolling(40, min_periods=10).mean())
+        lambda s: s.dropna().rolling(40, min_periods=20, center=True).mean()
+                   .reindex(s.index))
     feat["timeout_hi_all"] = hi.groupby(d.mmsi).transform("mean")
 
     # ── 슬롯 오프셋이 37.5 의 배수인가 (시계 오차의 지문)
+    #
+    # sub_message 가 슬롯 번호인 것은 time-out ∈ {2,4,6} 일 때뿐이다 — 규칙과 같은
+    # 전제다. 예전에는 전 행에서 계산해 다른 의미의 sub_message(offset·UTC)가
+    # 잡음으로 섞였고, 그래서 이 축이 무정보였다(PR-AUC 0.03 — 발표 ③의 진단).
+    valid_sync = d.slot_timeout.isin((2, 4, 6)) & d.sub_message.notna() & d.vsi_slot.notna()
     diff = (d.vsi_slot - d.sub_message) % 2250
     signed = np.where(diff > 1125, diff - 2250, diff)
     k = np.round(signed / 37.5)
-    feat["sync_mult_dev"] = np.abs(signed - k * 37.5)
-    feat["sync_mult_k"] = k
+    mdev = np.abs(signed - k * 37.5)
+    feat["sync_mult_dev"] = np.where(valid_sync, mdev, np.nan)
+    feat["sync_mult_k"] = np.where(valid_sync, k, np.nan)
+    is_mult = pd.Series(np.where(valid_sync, (mdev <= 4.0) & (k != 0), np.nan),
+                        index=d.index, dtype=float)
+    feat["sync_mult_rate"] = is_mult.groupby(d.mmsi).transform("mean")
+
+    # ── 보고 간격이 SOG 공칭 주기의 절반 미만인 비율 (보고주기 과속의 지문)
+    dt_s = g["vsi_time"].diff().dt.total_seconds()
+    sog = d.speed.where(d.speed < 102.0)
+    nominal = np.where(sog < 14, 10.0, np.where(sog < 23, 6.0, 2.0))
+    fast = ((dt_s > 0) & (dt_s < nominal * 0.5)).astype(float)
+    feat["ri_fast_rate_60"] = fast.groupby(d.mmsi).transform(
+        lambda s: s.rolling(60, min_periods=30, center=True).mean())
+
+    # ── 재선택 편차의 고편차 비율 (SI 밖 재선택의 지문 — 진동이라 창으로 본다)
+    #
+    # 규칙(slot_reselect_out_of_si)과 같은 <b>t0 행만의 스트림</b>에서 창을 굴린다.
+    # 전체 행 스트림에서 굴리면 창 16 에 t0 행이 두어 개뿐이라 통계가 무너진다
+    # (v2 재학습에서 실측 — valid F1 0.29).
+    zero = (d.slot_timeout == 0) & d.sub_message.notna() & (d.msg_type == 1)
+    spf = d.groupby(["mmsi", "frame"])["vsi_slot"].transform("nunique") \
+        .groupby(d.mmsi).transform("median")
+    ni = 2250.0 / spf.clip(lower=1)
+    rdev = (d.sub_message - 2250).abs()
+    hidev = pd.Series(np.where(zero, (rdev > np.maximum(ni * 0.22, 30)).astype(float),
+                               np.nan), index=d.index)
+    feat["resel_hidev_rate"] = hidev.groupby(d.mmsi).transform(
+        lambda s: s.dropna().rolling(16, min_periods=5, center=True).mean()
+                   .reindex(s.index))
+
+    # ── 프레임 단위 RSSI 창 — 행 단위 창은 홍수 연사에서 몇 초로 좁아진다
+    fr_first = d.groupby(["mmsi", "frame"])["vsi_rssi"].transform("first").astype(float)
+    is_first = ~d.duplicated(subset=["mmsi", "frame"])
+    fseq = pd.Series(np.where(is_first, fr_first, np.nan), index=d.index)
+    feat["rssi_std_f20"] = fseq.groupby(d.mmsi).transform(
+        lambda s: s.dropna().rolling(20, min_periods=10).std().reindex(s.index).ffill())
 
     # ── 신규 MMSI 출현률 — 가짜 선박 무리
     first = d.groupby("mmsi")["frame"].transform("min")
@@ -219,11 +275,16 @@ def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
             - d.groupby("mmsi")["frame"].transform("min")).dt.total_seconds() / 60.0
     feat["residency_min"] = span
 
-    feat = feat.reindex(raw.index)
-    out = X.copy()
-    for c in feat.columns:
-        out[c] = feat[c].to_numpy()
-    return out
+    # 키 조인으로 붙인다 — 위치(순서) 정합은 금지.
+    #
+    # build_features 는 (mmsi, site_id, segment_id, 시각) 순으로 정렬하고 여기의
+    # raw 는 (site_id, mmsi, 시각) 순이라 <b>행 순서가 다르다</b>. 예전엔 순서가
+    # 같다고 믿고 위치로 붙여서, 위협용 feature 전부가 엉뚱한 행에 붙어 있었다
+    # (일치율 91% = 희귀 라벨에서 무작위 순열 둘이 우연히 겹치는 수준 — RESULTS
+    # §13-5). (site_id, mmsi, vsi_time) 은 이 표에서 동점이 없음을 확인했다.
+    key = ["site_id", "mmsi", "vsi_time"]
+    feat[key] = d[key]
+    return X.merge(feat, on=key, how="left", validate="one_to_one")
 
 
 def restratify(X: pd.DataFrame, codes: list[str], seed: int = 42) -> pd.DataFrame:
@@ -233,26 +294,39 @@ def restratify(X: pd.DataFrame, codes: list[str], seed: int = 42) -> pd.DataFram
     valid 로 쏠려 test 선박이 40척, 양성이 코드당 0~4건까지 떨어졌다 — 그 수치로는
     아무것도 못 잰다. (kNN 트랙도 같은 문제를 로드맵 0번으로 잡아 두었다.)
 
-    그래서 <b>선박이 가진 라벨 조합</b>을 층으로 삼아 6:2:2 로 다시 나눈다. 분할이
-    MMSI 단위인 것은 그대로다 — 같은 배가 train 과 test 에 동시에 있으면 안 된다
-    (CLAUDE.md 불변 규칙).
+    <b>코드별로 희귀한 순서대로 그 코드의 양성 선박을 3:1:1 로 직접 나눈다.</b>
+    예전에는 선박의 라벨 조합 문자열을 층으로 썼는데, 라벨이 정밀해지자 조합이
+    거의 선박마다 달라 1척짜리 층이 전부 train 으로 쏠렸다 — SPOOF_POSITION 12척
+    중 10척이 train, valid 1척이 되는 식이다(§11-5 와 같은 병). 코드 단위로 나누면
+    양성 선박이 몇 척이어도 train→valid→test 순서로 고르게 퍼진다.
+
+    분할이 MMSI 단위인 것은 그대로다 — 같은 배가 train 과 test 에 동시에 있으면
+    안 된다 (CLAUDE.md 불변 규칙). 양성이 1척뿐인 코드는 train 에만 남는다(폴백).
     """
     rng = np.random.default_rng(seed)
     per = X.groupby("mmsi")[codes].max()
-    stratum = per.astype(int).astype(str).agg("".join, axis=1)
+    # train→valid→test→train→train = 3:1:1. 앞쪽이 먼저 채워지므로 2척이면
+    # train·valid, 3척이면 세 split 이 하나씩 갖는다.
+    pattern = ["train", "valid", "test", "train", "train"]
 
-    assign = {}
-    for key, grp in stratum.groupby(stratum):
-        m = np.array(grp.index.to_numpy(), copy=True)
-        rng.shuffle(m)
-        n = len(m)
-        n_tr = max(1, int(round(n * 0.6)))
-        n_va = max(0, int(round(n * 0.2)))
-        # 층에 배가 한둘뿐이면 train 을 우선 채운다 — 참조 지도가 비면 안 된다
-        for i, mm in enumerate(m):
-            assign[mm] = "train" if i < n_tr else ("valid" if i < n_tr + n_va else "test")
+    assign: dict = {}
+    for c in sorted(codes, key=lambda c: int(per[c].sum())):   # 희귀한 코드부터
+        vs = [m for m in per.index[per[c] > 0] if m not in assign]
+        vs = list(rng.permutation(np.array(vs)))
+        for i, mm in enumerate(vs):
+            assign[mm] = pattern[i % len(pattern)]
+    rest = np.array([m for m in per.index if m not in assign])
+    rng.shuffle(rest)
+    for i, mm in enumerate(rest):
+        assign[mm] = pattern[i % len(pattern)]
+
     X["split_gen"] = X["split"]
     X["split"] = X["mmsi"].map(assign).fillna("train")
+    for c in codes:
+        v = X[X[c] > 0].groupby("split")["mmsi"].nunique()
+        if per[c].sum() and (v.get("valid", 0) == 0 or v.get("test", 0) == 0):
+            print(f"  ⚠ {c}: 양성 선박 {int(per[c].sum())}척 — "
+                  f"valid {v.get('valid', 0)}·test {v.get('test', 0)}척 (폴백)")
     return X
 
 
