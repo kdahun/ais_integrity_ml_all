@@ -26,7 +26,6 @@ st.set_page_config(page_title="생성 데이터 슬롯 뷰어", page_icon="🧭"
 
 from aisint.apps.datagen_view import charts, data  # noqa: E402
 
-_SLOT_KEY = "dv_sel_slot"
 _FRAME_IDX = "dv_frame_idx"
 
 
@@ -392,8 +391,97 @@ def _truth_metrics(t: dict, note: str | None) -> None:
 
 
 # ── ④ 슬롯 격자 + 칸 상세 ────────────────────────────────────
-_CH_KEY = "dv_sel_ch"
 _MODE_KEY = "dv_color_mode"
+
+
+# ── 선택 상태 — 클릭과 입력칸이 같은 것을 본다 ───────────────
+#
+# 문제였던 것: 격자 클릭과 '슬롯 번호로 바로 가기' 입력칸이 각자 상태를 들고 있어
+# 클릭해도 입력칸 숫자가 안 따라왔다. 지금 보고 있는 슬롯이 몇 번인지 입력칸에서
+# 확인할 수 없고, 클릭한 뒤 그 번호를 손으로 다시 쳐야 했다.
+#
+# 고친 방식 — **정본(canonical) 하나 + 위젯 키는 따로.**
+#
+#   dv_slot / dv_ch          정본. 격자·상세·클릭 판정이 전부 이것만 본다.
+#   dv_slot_w{n} / dv_ch_w{n}  위젯 키. n(nonce)은 **클릭으로 값이 바뀔 때만** 오른다.
+#
+# 위젯 키에 nonce 를 붙이는 이유: streamlit 은 같은 key 의 위젯이 이미 있으면
+# `value=` 를 무시하고 **자기가 들고 있던 값**을 다시 그린다. 그래서 프로그램이
+# 바꾼 값이 화면에 반영되지 않는다. key 를 바꾸면 새 위젯이라 `value=` 가 먹는다.
+# 사용자가 직접 타이핑할 때는 nonce 를 올리지 않으므로 위젯이 새로 만들어지지 않고,
+# 커서·포커스도 그대로 남는다.
+#
+# **무한 rerun 방지** — 차트의 선택 상태는 클릭 뒤에도 계속 남아 있다. 그대로 두면
+# 사용자가 입력칸에 다른 번호를 쳐도 다음 rerun 에서 옛 클릭이 다시 적용돼 값을
+# 되돌린다(그리고 그 되돌림이 또 rerun 을 부른다). 그래서 **한 번 반영한 선택은
+# 지문(dv_click_sig)으로 기억해 두 번 적용하지 않는다.** 타이핑하면 그 지문을 지워
+# 같은 칸을 다시 클릭하는 것은 또 먹게 한다.
+_SLOT_KEY = "dv_slot"          # 정본 (위젯 키가 아니다)
+_CH_KEY = "dv_ch"
+_NONCE_KEY = "dv_sel_nonce"
+_SIG_KEY = "dv_click_sig"
+
+
+def _sel_init() -> None:
+    st.session_state.setdefault(_SLOT_KEY, 0)
+    st.session_state.setdefault(_CH_KEY, "A")
+    st.session_state.setdefault(_NONCE_KEY, 0)
+
+
+def sel_slot() -> int:
+    return int(st.session_state.get(_SLOT_KEY, 0))
+
+
+def sel_channel() -> str:
+    return str(st.session_state.get(_CH_KEY, "A"))
+
+
+def _select_cell(slot: int, channel: str) -> bool:
+    """클릭 등으로 선택을 옮긴다. 값이 실제로 바뀌었으면 True.
+
+    위젯을 만들기 **전에만** 부른다 — streamlit 은 위젯이 만들어진 뒤 그 key 를
+    건드리면 예외를 던진다. 여기서는 정본만 쓰고 위젯 키는 nonce 로 새로 만든다.
+    """
+    slot = max(0, min(data.SLOTS_PER_FRAME - 1, int(slot)))
+    channel = "B" if str(channel).upper() == "B" else "A"
+    if (slot, channel) == (sel_slot(), sel_channel()):
+        return False
+    st.session_state[_SLOT_KEY] = slot
+    st.session_state[_CH_KEY] = channel
+    st.session_state[_NONCE_KEY] = int(st.session_state.get(_NONCE_KEY, 0)) + 1
+    return True
+
+
+def _on_slot_typed() -> None:
+    """입력칸 콜백 — 위젯 값을 정본으로 옮긴다. nonce 는 올리지 않는다.
+
+    지문(dv_click_sig)은 **지우지 않는다.** 차트의 선택 상태는 클릭 뒤에도 계속
+    남아 있어서, 지문을 지우면 다음 rerun 에서 그 옛 클릭이 다시 적용돼 방금 친
+    숫자를 덮어쓴다. 지문을 남겨 두면 "이미 반영한 선택"으로 걸러진다.
+    """
+    k = f"dv_slot_w{st.session_state.get(_NONCE_KEY, 0)}"
+    if k in st.session_state:
+        st.session_state[_SLOT_KEY] = int(st.session_state[k])
+
+
+def _on_ch_typed() -> None:
+    k = f"dv_ch_w{st.session_state.get(_NONCE_KEY, 0)}"
+    if k in st.session_state:
+        st.session_state[_CH_KEY] = str(st.session_state[k])
+
+
+def _selector_widgets() -> None:
+    """슬롯 번호 입력칸 + 채널 라디오. 값은 언제나 정본에서 온다."""
+    n = int(st.session_state.get(_NONCE_KEY, 0))
+    c1, c2 = st.columns([2, 1])
+    c1.number_input(
+        f"슬롯 번호로 바로 가기 (0 ~ {data.SLOTS_PER_FRAME - 1:,})",
+        min_value=0, max_value=data.SLOTS_PER_FRAME - 1, step=1,
+        value=sel_slot(), key=f"dv_slot_w{n}", on_change=_on_slot_typed,
+        help="격자에서 칸을 클릭해도 이 값이 따라온다 — 두 경로가 같은 상태를 쓴다.")
+    c2.radio("채널", ["A", "B"], index=(1 if sel_channel() == "B" else 0),
+             key=f"dv_ch_w{n}", on_change=_on_ch_typed, horizontal=True)
+
 
 
 def _msg_filter(rows: pd.DataFrame) -> set:
@@ -426,12 +514,7 @@ def _msg_filter(rows: pd.DataFrame) -> set:
 
 
 def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
-    if "dv_pending" in st.session_state:
-        slot, ch = st.session_state.pop("dv_pending")
-        st.session_state[_SLOT_KEY] = int(slot)
-        st.session_state[_CH_KEY] = ch
-    st.session_state.setdefault(_SLOT_KEY, 0)
-    st.session_state.setdefault(_CH_KEY, "A")
+    _sel_init()
 
     picked = _msg_filter(rows)
     shown = rows[[(lk, int(mt)) in picked
@@ -468,8 +551,8 @@ def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
 
         fig = charts.slot_grid(
             shown, color_mode=mode,
-            selected_slot=st.session_state[_SLOT_KEY],
-            selected_channel=st.session_state[_CH_KEY],
+            selected_slot=sel_slot(),
+            selected_channel=sel_channel(),
             dup_cells=dup_shown,
             # 프레임이 같으면 확대·이동이 유지된다. 색 기준을 바꿔도 같은 자리를 본다.
             uirevision=f"frame-{pd.Timestamp(frame):%Y%m%d%H%M}",
@@ -484,22 +567,23 @@ def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
             f"지금 켠 종류 {len(picked)}종 · 격자에 그린 행 {len(shown):,}개.")
 
     with right:
-        c1, c2 = st.columns([2, 1])
-        c1.number_input("슬롯 번호로 바로 가기 (0 ~ 2,249)", min_value=0,
-                        max_value=data.SLOTS_PER_FRAME - 1, step=1, key=_SLOT_KEY)
-        c2.radio("채널", ["A", "B"], key=_CH_KEY, horizontal=True)
-        _cell_detail(rows, int(st.session_state[_SLOT_KEY]),
-                     str(st.session_state[_CH_KEY]))
+        _selector_widgets()
+        _cell_detail(rows, sel_slot(), sel_channel())
 
 
-def _apply_click(ev) -> None:
-    """격자 클릭 → (슬롯, 채널). Heatmap 은 축 좌표로 오므로 역산한다."""
+def _click_target(ev):
+    """차트 선택 이벤트 → (슬롯, 채널, 지문). 선택이 없으면 None.
+
+    지문은 "같은 클릭을 두 번 반영하지 않기" 위한 것이다. 차트의 선택 상태는
+    클릭 뒤에도 계속 남아 있어서, 지문 없이 매 rerun 마다 적용하면 사용자가
+    입력칸에 친 값을 옛 클릭이 계속 되돌린다(그리고 그 되돌림이 또 rerun 을 부른다).
+    """
     try:
         pts = (ev.get("selection") or {}).get("points", []) if ev else []
     except AttributeError:
         pts = []
     if not pts:
-        return
+        return None
     p = pts[0]
     cd = p.get("customdata")
     if isinstance(cd, (list, tuple)) and len(cd) >= 2:
@@ -507,11 +591,28 @@ def _apply_click(ev) -> None:
     else:
         x, y = p.get("x"), p.get("y")
         if x is None or y is None:
-            return
+            return None
         slot, ch = charts.xy_to_cell(float(x), float(y))
-    if (slot, ch) != (int(st.session_state.get(_SLOT_KEY, -1)),
-                      st.session_state.get(_CH_KEY)):
-        st.session_state["dv_pending"] = (slot, ch)
+    return int(slot), str(ch), (int(slot), str(ch),
+                                p.get("curve_number"), p.get("point_index"))
+
+
+def _apply_click(ev) -> None:
+    """격자 클릭을 선택 상태에 반영한다. Heatmap 은 축 좌표로 오므로 역산한다.
+
+    한 번 반영한 선택은 다시 적용하지 않는다 — 그래야 입력칸 타이핑이 살아남고
+    클릭↔입력이 서로를 갱신하는 고리가 생기지 않는다.
+    """
+    hit = _click_target(ev)
+    if hit is None:
+        return
+    slot, ch, sig = hit
+    if st.session_state.get(_SIG_KEY) == sig:
+        return                              # 이미 반영한 클릭이다
+    st.session_state[_SIG_KEY] = sig
+    if _select_cell(slot, ch):
+        # 위젯은 아직 만들어지지 않았지만(오른쪽 컬럼은 아래다) nonce 가 바뀌었으므로
+        # 새 key 로 다시 만들어져야 값이 반영된다. 그래서 이 run 은 버린다.
         st.rerun()
 
 
