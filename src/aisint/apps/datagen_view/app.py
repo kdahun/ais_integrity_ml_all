@@ -30,25 +30,30 @@ _SLOT_KEY = "dv_sel_slot"
 _FRAME_IDX = "dv_frame_idx"
 
 
-# ── 캐시 (조회 결과만. 판정 캐시도 parquet 캐시도 없다) ───────
+# ── 캐시 ──────────────────────────────────────────────────────
+#
+# **구간을 통째로 한 번만 읽는다.** 전에는 프레임마다 `frame_rows()` +
+# `frame_link_counts()` 로 DB 를 두 번씩 왕복해 슬라이더를 끌 때마다 화면이 끊겼다.
+# 지금은 고른 시간 범위를 한 번 읽어 캐시하고, 프레임 전환은 pandas 필터로만 한다.
+# 그래서 색 기준 셋을 미리 다 그려 둬도 메모리 안에서만 돌아 전환이 즉시다.
 @st.cache_data(ttl=600, show_spinner=False)
 def _sites():
     return data.list_sites()
 
 
-@st.cache_data(ttl=600, show_spinner="프레임 목록을 세는 중...")
-def _frames(site_id: int, start, end, links):
-    return data.list_frames(site_id, start, end, links)
+@st.cache_data(ttl=600, show_spinner="구간을 한 번에 읽는 중... (프레임 전환은 이후 즉시)")
+def _window(site_id: int, start, end, links):
+    return data.window_rows(site_id, start, end, links)
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def _rows(site_id: int, frame, links):
-    return data.frame_rows(site_id, frame, links)
+def _window_counts(site_id: int, start, end):
+    return data.window_link_counts(site_id, start, end)
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def _link_counts(site_id: int, frame):
-    return data.frame_link_counts(site_id, frame)
+@st.cache_data(ttl=300, show_spinner=False)
+def _msg_detail(source_id: int, link: str, msg_type: int):
+    return data.message_detail(source_id, link, msg_type)
 
 
 @st.cache_data(ttl=600, show_spinner="정답지 읽는 중...")
@@ -72,14 +77,40 @@ def main() -> None:
         return
     truth, truth_note = _truth_for_run(inv, run)
 
-    frames = _frames(site_id, start, end, links)
-    if frames.empty:
+    span = data.window_span_hours(start, end)
+    if span > data.WINDOW_MAX_HOURS:
+        st.error(f"시간 범위가 **{span:.1f}시간**입니다 — "
+                 f"{data.WINDOW_MAX_HOURS:.0f}시간까지만 읽습니다. 범위를 좁혀 주세요.")
+        return
+    if span > data.WINDOW_WARN_HOURS:
+        st.warning(f"시간 범위가 **{span:.1f}시간**입니다. "
+                   f"{data.WINDOW_CHUNK_HOURS:.0f}시간씩 나눠 읽으므로 첫 조회가 "
+                   "오래 걸립니다(그 뒤 프레임 전환은 즉시). 1~2시간을 권합니다.",
+                   icon="⏳")
+
+    try:
+        win = _window(site_id, start, end, links)
+        counts = _window_counts(site_id, start, end)
+    except ValueError as e:
+        st.error(str(e))
+        return
+
+    if win.empty:
         st.info("이 장소·이 구간·이 링크에는 슬롯이 찍힌 메시지가 없습니다. "
                 "범위나 링크 토글을 확인하세요.")
         return
 
+    frames = data.frames_of_window(win)
+    st.caption(f"구간 적재 완료 — 프레임 {len(frames):,}개 · 행 {len(win):,}개를 "
+               "메모리에 올렸습니다. 프레임을 넘겨도 DB 를 다시 읽지 않습니다.")
+
+    # 요약은 화면 위에, **프레임 이동은 지도 바로 위에** 둔다. 자리를 먼저 잡아 두고
+    # 프레임을 정한 뒤에 채운다 — 이동 버튼이 지표 6개 위에 있으면 다음 프레임을
+    # 보려고 매번 스크롤을 올려야 한다.
+    summary_box = st.container()
+
     sel_frame = _frame_navigator(frames)
-    rows = _rows(site_id, sel_frame, links)
+    rows = data.slice_frame(win, sel_frame)
     if rows.empty:
         st.warning(f"{sel_frame:%Y-%m-%d %H:%M} 프레임에 행이 없습니다.")
         return
@@ -89,8 +120,10 @@ def main() -> None:
         rows, tstats = data.attach_truth(rows, truth, frame=sel_frame)
 
     dup = data.duplicate_slots(rows)
-    _summary(rows, dup, sel_frame, site_id, tstats, truth_note)
-    _map_and_detail(rows, dup, sel_frame, color_mode="truth" if tstats else "link")
+    with summary_box:
+        _summary(rows, dup, data.slice_link_counts(counts, sel_frame),
+                 tstats, truth_note)
+    _map_and_detail(rows, dup, sel_frame, has_truth=tstats is not None)
     _contradictions(rows)
 
 
@@ -297,7 +330,7 @@ def _frame_navigator(frames: pd.DataFrame) -> pd.Timestamp:
 
 
 # ── ③ 프레임 요약 ────────────────────────────────────────────
-def _summary(rows, dup, frame, site_id, tstats, truth_note) -> None:
+def _summary(rows, dup, lc, tstats, truth_note) -> None:
     s = data.frame_summary(rows)
     c = st.columns(6)
     c[0].metric("수신 메시지", f"{s['n_msgs']:,}",
@@ -313,9 +346,9 @@ def _summary(rows, dup, frame, site_id, tstats, truth_note) -> None:
                 delta_color="inverse",
                 help="같은 (링크, 채널, 슬롯)에 둘 이상. 정합성 확인의 핵심")
 
-    # 링크별 개수 — VDO 는 슬롯이 없으므로 별도 줄로 보여준다
-    lc = _link_counts(site_id, frame)
-    if len(lc):
+    # 링크별 개수 — VDO 는 슬롯이 없으므로 별도 줄로 보여준다.
+    # 구간을 통째로 읽어 둔 것에서 잘라 쓴다 — 프레임마다 DB 를 다시 부르지 않는다.
+    if lc is not None and len(lc):
         st.markdown("**링크·문장별 개수** (VDO 는 유선 사본이라 슬롯이 없다 — "
                     "`n_with_slot = 0` 이 정상이고, 슬롯 점유로 세지 않는다)")
         st.dataframe(lc.rename(columns={
@@ -358,88 +391,175 @@ def _truth_metrics(t: dict, note: str | None) -> None:
                  f"{t['truth_rows_in_frame']:,}개다 — 0이면 시각 축이 어긋난 것이다.")
 
 
-# ── ④ 슬롯맵 + 슬롯 원문 ─────────────────────────────────────
-def _map_and_detail(rows, dup, frame, color_mode: str) -> None:
-    if "dv_pending_slot" in st.session_state:
-        st.session_state[_SLOT_KEY] = st.session_state.pop("dv_pending_slot")
+# ── ④ 슬롯 격자 + 칸 상세 ────────────────────────────────────
+_CH_KEY = "dv_sel_ch"
+_MODE_KEY = "dv_color_mode"
+
+
+def _msg_filter(rows: pd.DataFrame) -> set:
+    """메시지 번호 체크박스. 켜 둔 종류만 격자에 남는다(상세 표는 전부 보여준다)."""
+    kinds = (rows[["link", "msg_type"]].drop_duplicates()
+             .sort_values(["link", "msg_type"]))
+    keys = [(r.link, int(r.msg_type)) for r in kinds.itertuples(index=False)]
+    if not keys:
+        return set()
+
+    with st.expander(f"메시지 종류 필터 ({len(keys)}종) — 켠 것만 격자에 그린다",
+                     expanded=False):
+        b1, b2, _ = st.columns([1, 1, 6])
+        if b1.button("전부 켜기", key="dv_mf_all"):
+            for lk, mt in keys:
+                st.session_state[f"dv_mf_{lk}_{mt}"] = True
+        if b2.button("전부 끄기", key="dv_mf_none"):
+            for lk, mt in keys:
+                st.session_state[f"dv_mf_{lk}_{mt}"] = False
+
+        cols = st.columns(min(len(keys), 6))
+        picked = set()
+        for i, (lk, mt) in enumerate(keys):
+            n = int(((rows["link"] == lk) & (rows["msg_type"] == mt)).sum())
+            on = cols[i % len(cols)].checkbox(
+                f"{lk} Msg {mt} ({n:,})", value=True, key=f"dv_mf_{lk}_{mt}")
+            if on:
+                picked.add((lk, mt))
+    return picked
+
+
+def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
+    if "dv_pending" in st.session_state:
+        slot, ch = st.session_state.pop("dv_pending")
+        st.session_state[_SLOT_KEY] = int(slot)
+        st.session_state[_CH_KEY] = ch
     st.session_state.setdefault(_SLOT_KEY, 0)
+    st.session_state.setdefault(_CH_KEY, "A")
+
+    picked = _msg_filter(rows)
+    shown = rows[[(lk, int(mt)) in picked
+                  for lk, mt in zip(rows["link"], rows["msg_type"])]] \
+        if picked else rows.iloc[0:0]
+    dup_shown = data.duplicate_slots(shown) if len(shown) else dup.iloc[0:0]
+
+    modes = (["truth", "link", "msgtype"] if has_truth else ["link", "msgtype"])
+    st.session_state.setdefault(_MODE_KEY, modes[0])
+    if st.session_state[_MODE_KEY] not in modes:
+        st.session_state[_MODE_KEY] = modes[0]
 
     left, right = st.columns([3, 2])
 
     with left:
-        if color_mode == "truth":
-            color_mode = st.radio("색 기준", ["truth", "link"], horizontal=True,
-                                  key="dv_color",
-                                  format_func=lambda v: {"truth": "정답지 상태",
-                                                         "link": "링크·채널"}[v])
-        fig = charts.slot_map(rows, dup_cells=dup,
-                              selected_slot=st.session_state[_SLOT_KEY],
-                              color_mode=color_mode,
-                              title=f"{pd.Timestamp(frame):%Y-%m-%d %H:%M} · "
-                                    f"{data.SLOTS_PER_FRAME:,} 슬롯")
-        key = f"dv_map_{pd.Timestamp(frame):%Y%m%d%H%M}_{color_mode}"
-        ev = st.plotly_chart(fig, key=key, on_select="rerun", selection_mode="points")
+        # 탭처럼 보이되 **차트는 하나만** 둔다. st.tabs 로 나누면 탭마다 별개의
+        # 차트가 되어 확대·이동 상태가 서로 공유되지 않는다. 요구사항 중
+        # "확대 상태를 공유" 가 더 본질이라 이쪽을 택했다.
+        seg = getattr(st, "segmented_control", None)
+        if seg is not None:
+            seg("색 기준", modes, key=_MODE_KEY, label_visibility="collapsed",
+                format_func=lambda m: charts.MODE_LABEL[m])
+        else:                                   # 구버전 streamlit 폴백
+            st.radio("색 기준", modes, key=_MODE_KEY, horizontal=True,
+                     label_visibility="collapsed",
+                     format_func=lambda m: charts.MODE_LABEL[m])
+        mode = st.session_state[_MODE_KEY] or modes[0]
+
+        fig = charts.slot_grid(
+            shown, color_mode=mode,
+            selected_slot=st.session_state[_SLOT_KEY],
+            selected_channel=st.session_state[_CH_KEY],
+            dup_cells=dup_shown,
+            # 프레임이 같으면 확대·이동이 유지된다. 색 기준을 바꿔도 같은 자리를 본다.
+            uirevision=f"frame-{pd.Timestamp(frame):%Y%m%d%H%M}")
+        ev = st.plotly_chart(fig, key="dv_grid", on_select="rerun",
+                             selection_mode="points")
         _apply_click(ev)
-        if color_mode == "truth":
-            st.caption("빨강=주입 위반 · 초록=정상 · 회색=정답지에 없음 · "
-                       "네모=AIS, 마름모=ASM · 빨간 테두리=중복 점유")
-        else:
-            st.caption("파랑/청록=AIS 채널 A/B · 보라/주황=ASM1/ASM2 · "
-                       "네모=AIS, 마름모=ASM · 옅은 회색=빈 슬롯 · "
-                       "빨간 테두리=중복 점유. 슬롯을 클릭하면 오른쪽에 원문이 뜬다.")
+        st.caption(
+            "한 칸 = **슬롯 × 채널**. 셀 왼쪽이 채널 A, 오른쪽이 B다 "
+            "(ASM 은 ASM1/ASM2). 칸을 클릭하면 오른쪽에 그 칸의 메시지가 뜬다. "
+            "빨간 테두리 = 중복 점유 · 흰 테두리 = 선택한 칸. "
+            f"지금 켠 종류 {len(picked)}종 · 격자에 그린 행 {len(shown):,}개.")
 
     with right:
-        st.number_input("슬롯 번호 (0 ~ 2,249)", min_value=0,
+        c1, c2 = st.columns([2, 1])
+        c1.number_input("슬롯 번호로 바로 가기 (0 ~ 2,249)", min_value=0,
                         max_value=data.SLOTS_PER_FRAME - 1, step=1, key=_SLOT_KEY)
-        _slot_detail(rows, int(st.session_state[_SLOT_KEY]))
+        c2.radio("채널", ["A", "B"], key=_CH_KEY, horizontal=True)
+        _cell_detail(rows, int(st.session_state[_SLOT_KEY]),
+                     str(st.session_state[_CH_KEY]))
 
 
 def _apply_click(ev) -> None:
+    """격자 클릭 → (슬롯, 채널). Heatmap 은 축 좌표로 오므로 역산한다."""
     try:
         pts = (ev.get("selection") or {}).get("points", []) if ev else []
     except AttributeError:
         pts = []
     if not pts:
         return
-    cd = pts[0].get("customdata")
-    clicked = cd[0] if isinstance(cd, (list, tuple)) else cd
-    if clicked is None:
-        return
-    if int(clicked) != int(st.session_state.get(_SLOT_KEY, -1)):
-        st.session_state["dv_pending_slot"] = int(clicked)
+    p = pts[0]
+    cd = p.get("customdata")
+    if isinstance(cd, (list, tuple)) and len(cd) >= 2:
+        slot, ch = int(cd[0]), str(cd[1])
+    else:
+        x, y = p.get("x"), p.get("y")
+        if x is None or y is None:
+            return
+        slot, ch = charts.xy_to_cell(float(x), float(y))
+    if (slot, ch) != (int(st.session_state.get(_SLOT_KEY, -1)),
+                      st.session_state.get(_CH_KEY)):
+        st.session_state["dv_pending"] = (slot, ch)
         st.rerun()
 
 
-_DETAIL_COLS = ["link", "mmsi", "msg_type", "recv_time", "vsi_time", "vsi_slot",
-                "channel", "num_slots", "vsi_rssi", "vsi_snr", "lon", "lat",
-                "site_id", "sentence_type", "src_file"]
-_DETAIL_KO = {"link": "링크", "mmsi": "MMSI", "msg_type": "Msg",
-              "recv_time": "recv_time(KST)", "vsi_time": "VSI 시각",
-              "vsi_slot": "슬롯", "channel": "채널", "num_slots": "점유슬롯수",
-              "vsi_rssi": "RSSI", "vsi_snr": "SNR", "lon": "경도", "lat": "위도",
-              "site_id": "장소", "sentence_type": "문장", "src_file": "원본파일",
-              "truth_state": "정답지", "anomaly_types": "anomaly_types",
-              "vessel_labels": "vessel_labels"}
+_CELL_COLS = ["link", "sentence_type", "msg_type", "mmsi", "vsi_time",
+              "num_slots", "vsi_rssi", "vsi_snr", "src_file"]
+_CELL_KO = {"link": "링크", "sentence_type": "문장", "msg_type": "Msg",
+            "mmsi": "MMSI", "vsi_time": "VSI 시각", "num_slots": "점유슬롯수",
+            "vsi_rssi": "RSSI", "vsi_snr": "SNR", "src_file": "원본파일",
+            "truth_state": "정답지", "anomaly_types": "anomaly_types",
+            "vessel_labels": "vessel_labels"}
 
 
-def _slot_detail(rows: pd.DataFrame, slot: int) -> None:
-    hit = rows[rows["vsi_slot"] == slot]
-    st.markdown(f"#### 슬롯 {slot} 원문")
-    if hit.empty:
-        st.info(f"슬롯 {slot} 은 이 프레임에서 **비어 있다** (모든 링크·채널).")
+def _cell_detail(rows: pd.DataFrame, slot: int, channel: str) -> None:
+    """클릭한 칸의 메시지 전부 + 정상/중복 판정 + 고른 행의 전체 필드."""
+    cell = rows[(rows["vsi_slot"] == slot) & (rows["channel"] == channel)]
+    other = rows[(rows["vsi_slot"] == slot) & (rows["channel"] != channel)]
+
+    st.markdown(f"#### 슬롯 {slot} · 채널 {channel}")
+    if len(other):
+        st.caption(f"같은 슬롯의 다른 채널에 {len(other)}건이 더 있다 — "
+                   "채널이 다르면 다른 주파수라 충돌이 아니다.")
+
+    if cell.empty:
+        st.info(f"슬롯 {slot} 채널 {channel} 은 이 프레임에서 **비어 있다**.")
         return
-    if len(hit) > 1:
-        st.warning(f"이 슬롯에 **{len(hit)}건**이 있다. 링크나 채널이 다르면 정상, "
-                   "같은 링크·채널에 둘 이상이면 중복 점유다.")
 
-    cols = list(_DETAIL_COLS)
-    if "truth_state" in hit.columns:
-        cols += ["truth_state", "anomaly_types", "vessel_labels"]
-    st.dataframe(hit[cols].rename(columns=_DETAIL_KO), hide_index=True)
+    ok, reason, why = data.cell_verdict(cell)
+    head = f"**{len(cell)}건** — {reason}"
+    if ok:
+        st.success(f"{head}\n\n{why}", icon="✅")
+    else:
+        st.error(f"{head}\n\n{why}", icon="🚨")
 
-    for r in hit.itertuples(index=False):
-        st.markdown(f"**[{r.link}] {r.channel} · MMSI {r.mmsi} · Msg {r.msg_type}**")
-        st.code(f"{r.ais_raw}\n{r.vsi_raw or '(VSI 원문 없음)'}", language="text")
+    cols = [c for c in _CELL_COLS if c in cell.columns]
+    if "truth_state" in cell.columns:
+        cols += ["truth_state", "anomaly_types"]
+    show = cell[cols].rename(columns=_CELL_KO).reset_index(drop=True)
+
+    ev = st.dataframe(show, hide_index=True, on_select="rerun",
+                      selection_mode="single-row", key=f"dv_cell_{slot}_{channel}")
+    picked = (ev.get("selection") or {}).get("rows", []) if ev else []
+    i = picked[0] if picked else 0
+
+    r = cell.iloc[i]
+    st.markdown(f"##### 전체 필드 — [{r['link']}] Msg {int(r['msg_type'])} · "
+                f"MMSI {r['mmsi']}")
+    det = _msg_detail(int(r["source_id"]), str(r["link"]), int(r["msg_type"]))
+    if det.empty:
+        st.info("타입별 테이블에 이 행이 없다 — 생성기가 만들지 않는 종류이거나 "
+                "파싱에서 빠진 것이다.")
+    else:
+        st.dataframe(det[["필드", "값"]], hide_index=True)
+
+    st.markdown("##### 원문")
+    st.code(f"{r['ais_raw']}\n{r['vsi_raw'] or '(VSI 원문 없음)'}", language="text")
 
 
 # ── ⑤ 정답지 없이도 잡히는 물리적 모순 ───────────────────────

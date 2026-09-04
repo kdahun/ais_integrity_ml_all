@@ -552,20 +552,40 @@ def default_truth_dir() -> Path:
     return Path(__file__).resolve().parents[4] / "output" / "datagen" / "truth"
 
 
+# 생성기 `out/` 에는 정답지가 아닌 jsonl 도 산다 — `<RUN>.roster.jsonl` 이 그것이다.
+# 로스터는 선박 명부라 조인 키(vsi_slot·channel)가 아예 없다. `*.jsonl` 을 통으로
+# 훑으면 그것까지 정답지로 잡혀 "정답지 있는 벌"이 가짜로 늘어난다(실제로 이 PC 에서
+# `ds_003.roster` 라는 유령 벌이 만들어졌다). 그래서 jsonl 은 **manifest 만** 받는다.
+TRUTH_GLOBS = ("*.parquet", "*.manifest.jsonl", "*.manifest.jsonl.gz")
+TRUTH_SKIP = (".roster.", ".seed")
+
+
+def _truth_files_in(d: Path) -> list[Path]:
+    """디렉터리에서 정답지로 인정할 파일만 고른다."""
+    out: list[Path] = []
+    for pat in TRUTH_GLOBS:
+        out += [p for p in sorted(d.glob(pat))
+                if not any(k in p.name for k in TRUTH_SKIP)]
+    seen, uniq = set(), []
+    for p in out:
+        if str(p) not in seen:
+            seen.add(str(p))
+            uniq.append(p)
+    return uniq
+
+
 def find_truth(path: str | None = None) -> list[Path]:
     """정답지 파일을 찾는다. 없으면 빈 목록 — 화면은 그대로 돌아간다.
 
     받아들이는 것: `.parquet` · `.manifest.jsonl` · `.manifest.jsonl.gz`,
-    또는 그것들이 든 디렉터리.
+    또는 그것들이 든 디렉터리. `.roster.jsonl` 은 정답지가 아니라 제외한다.
     """
     cand = Path(path) if path else default_truth_dir()
     if not cand.exists():
         return []
     if cand.is_file():
         return [cand]
-    out = sorted(cand.glob("*.parquet")) + sorted(cand.glob("*.jsonl")) \
-        + sorted(cand.glob("*.jsonl.gz"))
-    return out
+    return _truth_files_in(cand)
 
 
 def load_truth(paths, shift_hours: float = TRUTH_UTC_TO_KST_HOURS) -> pd.DataFrame:
@@ -779,11 +799,7 @@ def scan_truth_files(extra_dirs: list[str] | None = None,
     for d in truth_scan_dirs(extra_dirs):
         if not d.exists():
             continue
-        if d.is_file():
-            cands = [d]
-        else:
-            cands = (sorted(d.glob("*.parquet")) + sorted(d.glob("*.jsonl"))
-                     + sorted(d.glob("*.jsonl.gz")))
+        cands = [d] if d.is_file() else _truth_files_in(d)
         for p in cands:
             kind = "parquet" if p.suffix == ".parquet" else "manifest"
             n, note = (_count_rows(p, kind) if count_rows else (pd.NA, ""))
@@ -913,3 +929,293 @@ def inventory_table(inv: pd.DataFrame) -> pd.DataFrame:
             for h, r in zip(inv["has_truth"].fillna(False), inv["truth_rows"])],
     })
     return out[cols].reset_index(drop=True)
+
+
+# ── 구간 통째로 읽기 (프레임 전환을 DB 왕복 없이) ─────────────
+#
+# 프레임마다 `frame_rows()` + `frame_link_counts()` 를 부르면 프레임을 넘길 때마다
+# DB 왕복이 두 번씩 난다. 슬라이더를 드르륵 끄는 순간마다 왕복이 쌓여 화면이 끊긴다.
+# 그래서 **고른 시간 구간을 한 번에 읽어 두고 프레임 전환은 pandas 필터로만** 한다.
+#
+# 크기 감각: 1시간 ≈ 2만 행, 하루 ≈ 50만 행. 한 행이 원문 문자열 두 개를 물고 있어
+# 하루치가 대략 300~400MB 다. 그래서 상한을 두고, 넘으면 경고와 함께 시간 단위로
+# 쪼개 읽는다(한 번에 다 못 올리는 것이 아니라 쿼리 하나가 너무 길어지는 것을 막는다).
+
+WINDOW_WARN_HOURS = 6.0
+"""이 시간을 넘는 구간은 화면이 경고한다. 읽기는 계속하되 나눠 읽는다."""
+
+WINDOW_CHUNK_HOURS = 2.0
+"""나눠 읽을 때의 조각 크기. 쿼리 하나가 도는 시간을 예측 가능하게 유지한다."""
+
+WINDOW_MAX_HOURS = 26.0
+"""이 이상은 거절한다. 한 벌이 24시간이라 하루치까지는 허용한다."""
+
+
+def _window_rows_once(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
+    """[start, end) 구간의 슬롯 행 전부. `frame_rows()` 와 같은 컬럼·같은 규약.
+
+    다른 점은 프레임 등식 대신 시각 범위를 걸었다는 것뿐이다. 프레임 계산식은
+    인덱스를 못 타므로 `recv_time` 범위로 후보를 좁히고, 경계 프레임이 잘리지 않게
+    양쪽에 여유(_FRAME_PAD_MIN)를 준 뒤 프레임 값으로 다시 자른다.
+    """
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    p = {"site": site_id,
+         "lo": (start - pd.Timedelta(minutes=_FRAME_PAD_MIN)).to_pydatetime(),
+         "hi": (end + pd.Timedelta(minutes=_FRAME_PAD_MIN)).to_pydatetime()}
+    out = []
+
+    if "AIS" in links:
+        out.append(read_sql(f"""
+            SELECT v.source_id, 'AIS' AS link, v.mmsi, v.msg_type, v.recv_time,
+                   {_vsi_time('v')} AS vsi_time, {_frame('v')} AS frame,
+                   v.vsi_slot, v.channel, v.vsi_rssi, v.vsi_snr,
+                   array_length(string_to_array(m.ais_raw, '|'), 1) AS num_slots,
+                   p.lon, p.lat, m.site_id, m.sentence_type, m.src_file,
+                   m.ais_raw, m.vsi_raw
+            FROM v_vsi v
+            JOIN ais_messages m ON m.id = v.source_id
+            LEFT JOIN ({_POS}) p ON p.source_id = v.source_id
+            WHERE m.site_id = :site AND v.recv_time >= :lo AND v.recv_time < :hi
+              AND v.vsi_slot IS NOT NULL
+        """, p))
+
+    if "ASM" in links:
+        out.append(read_sql(f"""
+            SELECT t.source_id, 'ASM' AS link, t.mmsi, t.msg_type, t.recv_time,
+                   {_vsi_time('t')} AS vsi_time, {_frame('t')} AS frame,
+                   t.vsi_slot, split_part(m.asm_raw, ',', 5) AS channel,
+                   t.vsi_rssi, t.vsi_snr, {_ASM_NUM_SLOTS} AS num_slots,
+                   NULL::double precision AS lon, NULL::double precision AS lat,
+                   m.site_id, m.sentence_type, m.src_file,
+                   m.asm_raw AS ais_raw, m.vsi_raw
+            FROM ({_ASM_UNION}) t
+            JOIN asm_messages m ON m.id = t.source_id
+            WHERE m.site_id = :site AND t.recv_time >= :lo AND t.recv_time < :hi
+              AND t.vsi_slot IS NOT NULL
+        """, p))
+
+    if not out:
+        return pd.DataFrame(columns=ROW_COLS)
+    rows = pd.concat(out, ignore_index=True)
+    if rows.empty:
+        return pd.DataFrame(columns=ROW_COLS)
+    rows["frame"] = pd.to_datetime(rows["frame"])
+    rows = rows[(rows["frame"] >= start.floor("min")) & (rows["frame"] < end)]
+    return rows[ROW_COLS].sort_values(["frame", "link", "channel", "vsi_slot"]) \
+                         .reset_index(drop=True)
+
+
+def window_span_hours(start, end) -> float:
+    return (pd.Timestamp(end) - pd.Timestamp(start)).total_seconds() / 3600.0
+
+
+def window_rows(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
+    """구간 전체를 한 번에(또는 조각내어) 읽는다. 프레임 전환은 이 결과를 필터한다."""
+    span = window_span_hours(start, end)
+    if span > WINDOW_MAX_HOURS:
+        raise ValueError(
+            f"구간이 너무 큽니다 ({span:.1f}시간 > {WINDOW_MAX_HOURS:.0f}시간). "
+            "시간 범위를 좁혀 주세요.")
+    if span <= WINDOW_CHUNK_HOURS:
+        return _window_rows_once(site_id, start, end, links)
+
+    parts, cur = [], pd.Timestamp(start)
+    stop = pd.Timestamp(end)
+    while cur < stop:
+        nxt = min(cur + pd.Timedelta(hours=WINDOW_CHUNK_HOURS), stop)
+        parts.append(_window_rows_once(site_id, cur, nxt, links))
+        cur = nxt
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return pd.DataFrame(columns=ROW_COLS)
+    return pd.concat(parts, ignore_index=True)
+
+
+def window_link_counts(site_id: int, start, end) -> pd.DataFrame:
+    """구간 전체의 (프레임, 링크, 문장)별 개수 — **슬롯이 없는 VDO 도 센다.**
+
+    columns=[frame, link, sentence_type, n, n_with_slot]
+    """
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    p = {"site": site_id,
+         "lo": (start - pd.Timedelta(minutes=_FRAME_PAD_MIN)).to_pydatetime(),
+         "hi": (end + pd.Timedelta(minutes=_FRAME_PAD_MIN)).to_pydatetime()}
+    df = read_sql(f"""
+        SELECT {_frame('v')} AS frame, 'AIS' AS link, m.sentence_type,
+               count(*) AS n, count(v.vsi_slot) AS n_with_slot
+        FROM v_vsi v JOIN ais_messages m ON m.id = v.source_id
+        WHERE m.site_id = :site AND v.recv_time >= :lo AND v.recv_time < :hi
+        GROUP BY 1, 2, 3
+        UNION ALL
+        SELECT {_frame('t')}, 'ASM', m.sentence_type, count(*), count(t.vsi_slot)
+        FROM ({_ASM_UNION}) t JOIN asm_messages m ON m.id = t.source_id
+        WHERE m.site_id = :site AND t.recv_time >= :lo AND t.recv_time < :hi
+        GROUP BY 1, 2, 3
+    """, p)
+    if df.empty:
+        return pd.DataFrame(columns=["frame", "link", "sentence_type", "n",
+                                     "n_with_slot"])
+    df["frame"] = pd.to_datetime(df["frame"])
+    return df[(df["frame"] >= start.floor("min")) & (df["frame"] < end)] \
+        .sort_values(["frame", "link", "sentence_type"]).reset_index(drop=True)
+
+
+def frames_of_window(win: pd.DataFrame) -> pd.DataFrame:
+    """구간 결과에서 프레임 목록을 만든다 — `list_frames()` 의 DB 없는 판.
+
+    columns=[frame, n_msgs, n_slots, n_vessels]
+    """
+    cols = ["frame", "n_msgs", "n_slots", "n_vessels"]
+    if win.empty:
+        return pd.DataFrame(columns=cols)
+    g = win.groupby("frame")
+    out = pd.DataFrame({
+        "n_msgs": g.size(),
+        "n_slots": g.apply(lambda d: d.groupby(["channel", "vsi_slot"]).ngroups,
+                           include_groups=False),
+        "n_vessels": g["mmsi"].nunique(),
+    }).reset_index()
+    return out[cols].sort_values("frame").reset_index(drop=True)
+
+
+def slice_frame(win: pd.DataFrame, frame) -> pd.DataFrame:
+    """구간 결과에서 한 프레임만 — DB 왕복 없음."""
+    if win.empty:
+        return win
+    return win[win["frame"] == pd.Timestamp(frame)].reset_index(drop=True)
+
+
+def slice_link_counts(counts: pd.DataFrame, frame) -> pd.DataFrame:
+    if counts is None or counts.empty:
+        return pd.DataFrame(columns=["link", "sentence_type", "n", "n_with_slot"])
+    d = counts[counts["frame"] == pd.Timestamp(frame)]
+    return d[["link", "sentence_type", "n", "n_with_slot"]].reset_index(drop=True)
+
+
+# ── 한 칸(슬롯×채널)의 판정 — 겹쳐도 정상인 경우가 있다 ───────
+#
+# 격자의 한 칸은 (슬롯, 채널)이다. 채널은 이미 칸으로 나뉘어 있으므로 한 칸에 둘 이상이
+# 오는 경우는 다음 셋 중 하나면 **정상**이다.
+#
+#   ① 링크가 다르다 — AIS(161.975/162.025MHz)와 ASM(161.950/162.000MHz)은 다른 주파수라
+#      같은 슬롯 번호라도 서로 다른 물리 자원이다
+#   ② VDM 과 그 VDO 사본이다 — 같은 송신을 무선으로 받은 것과 해안국이 유선으로 올린
+#      사본이라 한 번의 송신이다
+#   ③ 한 버스트가 여러 슬롯을 먹는다(num_slots>1) — 지금 격자는 시작 슬롯만 칠하므로
+#      여기서는 겹침의 사유가 되지 않는다. 참고용으로만 표시한다
+#
+# 어느 사유도 아니면 **중복 점유**다 — 실제 슬롯 충돌이거나 적재 중복이거나 파싱 오류다.
+
+CELL_OK_ALONE = "단독 점유"
+CELL_OK_LINK = "링크가 다름 (AIS/ASM — 다른 주파수)"
+CELL_OK_VDMVDO = "VDM 과 그 VDO 사본 (같은 송신 1건)"
+CELL_BAD = "중복 점유"
+
+
+def cell_verdict(cell: pd.DataFrame) -> tuple[bool, str, str]:
+    """한 칸의 메시지들을 보고 (정상인가, 사유, 설명) 을 돌려준다.
+
+    `cell` 은 같은 (vsi_slot, channel) 행들이다.
+    """
+    n = len(cell)
+    if n == 0:
+        return True, "빈 칸", "이 칸에는 아무것도 없다."
+    if n == 1:
+        return True, CELL_OK_ALONE, "이 칸을 쓴 국이 하나다 — 정상."
+
+    if cell["link"].nunique() == n:
+        return True, CELL_OK_LINK, (
+            "AIS 와 ASM 은 다른 주파수라 같은 슬롯 번호가 겹쳐도 충돌이 아니다.")
+
+    # VDM ↔ VDO: 같은 링크·MMSI·타입인데 문장 종류만 다르다
+    keyed = cell.groupby(["link", "mmsi", "msg_type"])["sentence_type"].nunique()
+    if len(keyed) == 1 and int(keyed.iloc[0]) == n and \
+            set(cell["sentence_type"]) <= {"VDM", "VDO"}:
+        return True, CELL_OK_VDMVDO, (
+            "무선으로 받은 VDM 과 해안국이 유선으로 올린 VDO 사본이다 — 송신은 한 번이다.")
+
+    # 링크가 섞였는데 링크별로는 하나씩인 경우도 정상 (예: AIS 1건 + ASM 1건)
+    per_link = cell.groupby("link").size()
+    if (per_link == 1).all():
+        return True, CELL_OK_LINK, (
+            "링크마다 한 건씩이다 — 다른 주파수라 충돌이 아니다.")
+
+    worst = per_link.idxmax()
+    return False, CELL_BAD, (
+        f"같은 링크({worst})·같은 채널·같은 슬롯에 {int(per_link.max())}건이 있다. "
+        "실제 슬롯 충돌(주입된 침범)이거나 적재 중복이거나 파싱 오류다.")
+
+
+# ── 타입별 전체 필드 (클릭한 메시지를 펼쳐 본다) ──────────────
+#
+# 원문 층(ais_messages)에는 NMEA 문자열밖에 없다. 디코딩된 필드는 타입별 테이블
+# (ais_msg_1 · ais_msg_5 · asm_msg_1 …)에 이미 다 들어 있으므로 그걸 그대로 읽는다.
+# 한 행짜리 조회라 클릭할 때마다 돌아도 부담이 없다.
+
+_ASM_TABLE = {1: "asm_msg_1", 3: "asm_msg_3", 5: "asm_msg_5", 7: "asm_msg_7"}
+
+FIELD_KO = {
+    "mmsi": "MMSI", "repeat": "재송신 지시", "status": "항해 상태",
+    "turn": "회두율 ROT", "speed": "대지속력 SOG", "accuracy": "위치 정확도",
+    "lon": "경도", "lat": "위도", "course": "대지침로 COG", "heading": "선수방위 HDG",
+    "second": "UTC 초", "maneuver": "특수기동", "raim": "RAIM", "radio": "통신상태(raw)",
+    "sync_state": "동기 상태", "slot_timeout": "slot_timeout", "sub_message": "sub_message",
+    "slot_increment": "slot_increment", "num_slots": "num_slots", "keep_flag": "keep_flag",
+    "ais_version": "AIS 버전", "imo": "IMO 번호", "callsign": "호출부호",
+    "shipname": "선명", "ship_type": "선종", "to_bow": "치수 앞", "to_stern": "치수 뒤",
+    "to_port": "치수 좌", "to_starboard": "치수 우", "epfd": "측위 장비",
+    "month": "ETA 월", "day": "ETA 일", "hour": "ETA 시", "minute": "ETA 분",
+    "draught": "흘수", "destination": "목적지", "dte": "DTE",
+    "dest_mmsi": "상대 MMSI", "text": "본문", "data": "데이터",
+    "dac": "DAC", "fid": "FID",
+    "vsi_slot": "슬롯", "vsi_rssi": "RSSI", "vsi_snr": "SNR",
+    "vsi_hour": "VSI 시", "vsi_minute": "VSI 분", "vsi_second": "VSI 초",
+    "vsi_ui": "VSI ui", "vsi_link": "VSI link",
+    "recv_time": "recv_time(KST)", "source_id": "원문 id", "id": "행 id",
+    "block_id": "block_id", "tbc": "TBC", "comm_state": "comm state(38bit)",
+    "data_count": "data count", "asm_id": "ASM id", "session_id": "세션 id",
+    "retransmit": "재전송", "ack_mask": "ACK 마스크", "channel_quality": "채널 품질",
+    "si1": "SI1", "ns1": "NS1", "si2": "SI2", "ns2": "NS2", "si3": "SI3", "ns3": "NS3",
+}
+"""컬럼 이름을 사람이 읽는 말로. 없는 것은 원래 이름을 그대로 쓴다."""
+
+# 화면에서 먼저 보여줄 순서 (요청 사양: Msg 1 · Msg 5). 나머지는 그 뒤에 붙는다.
+FIELD_ORDER = {
+    1: ["mmsi", "status", "turn", "speed", "lon", "lat", "course", "heading",
+        "second", "slot_timeout", "sub_message", "raim", "radio", "sync_state"],
+    3: ["mmsi", "status", "turn", "speed", "lon", "lat", "course", "heading",
+        "second", "slot_increment", "num_slots", "keep_flag", "raim", "radio"],
+    5: ["mmsi", "shipname", "callsign", "imo", "ship_type",
+        "to_bow", "to_stern", "to_port", "to_starboard", "draught",
+        "destination", "month", "day", "hour", "minute", "epfd", "dte"],
+}
+
+
+def message_detail(source_id: int, link: str, msg_type: int) -> pd.DataFrame:
+    """한 메시지의 타입별 테이블 행 전부. columns=[필드, 값]
+
+    타입 테이블이 없거나(생성기가 안 만드는 타입) 행이 없으면 빈 표를 돌려준다.
+    """
+    tbl = (_ASM_TABLE.get(int(msg_type)) if link == "ASM"
+           else f"ais_msg_{int(msg_type)}")
+    if not tbl:
+        return pd.DataFrame(columns=["필드", "값"])
+    try:
+        df = read_sql(f"SELECT * FROM {tbl} WHERE source_id = :sid LIMIT 1",
+                      {"sid": int(source_id)})
+    except Exception:                      # 없는 테이블 등 — 화면을 죽이지 않는다
+        return pd.DataFrame(columns=["필드", "값"])
+    if df.empty:
+        return pd.DataFrame(columns=["필드", "값"])
+
+    row = df.iloc[0]
+    cols = [c for c in df.columns if c not in ("id", "source_id")]
+    order = FIELD_ORDER.get(int(msg_type)) if link == "AIS" else None
+    if order:
+        head = [c for c in order if c in cols]
+        cols = head + [c for c in cols if c not in head]
+    return pd.DataFrame({
+        "필드": [FIELD_KO.get(c, c) for c in cols],
+        "값": [row[c] for c in cols],
+        "컬럼": cols,
+    })

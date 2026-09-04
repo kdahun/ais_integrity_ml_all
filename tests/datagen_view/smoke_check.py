@@ -11,6 +11,7 @@
   ⑤ 정답지 오버레이 — 파일이 없어도 화면이 살아 있는가 (합성 정답지로 로직 검증)
   ⑥ 정답지 없이 잡히는 물리적 모순 (다점유 MMSI · 슬롯↔시각 불일치)
   ⑦ 슬롯맵 그림이 만들어지는가 (plotly trace 수·점 개수)
+  ⑧ 사용성 여섯 가지 — 구간 캐시·격자·칸 판정·필드 펼침·색 기준·배치
 
 화면(app.py)은 streamlit 위젯만 담당하고 조회·계산은 전부 data.py 에 있으므로,
 여기서 통과하면 화면도 같은 숫자를 본다.
@@ -26,6 +27,7 @@ import os
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -138,7 +140,9 @@ def _inventory_section(site_id: int) -> None:
     print(data.inventory_table(synth).to_string(index=False))
     _show_grouping(synth, "합성 (정답지 1개 + 고아 1개)")
     auto = data.truth_for_run(synth, run0)
-    run1 = str(synth.loc[1, "run_id"])
+    # 정답지가 정말 없는 벌을 하나 고른다 (인덱스를 믿으면 로컬 상황에 흔들린다)
+    no_truth = synth[~synth["has_truth"].fillna(False)]
+    run1 = str(no_truth.iloc[0]["run_id"]) if len(no_truth) else "___없는벌___"
     print("")
     print(f"  자동 연결 경로 ({run0}): {auto}")
     print(f"  자동 연결 경로 ({run1}): {data.truth_for_run(synth, run1)}")
@@ -179,6 +183,224 @@ def _show_grouping(inv, title: str) -> None:
         print(f"  상단 안내: '정답지 있는 벌 {len(has)}개 — 고르면 자동 연결' (✅)")
     if len(orphan):
         print(f"  경고: '정답지만 있고 DB 에 없는 벌 {len(orphan)}개' (⚠)")
+
+
+def _ux_section(site_id: int, start, end, links) -> None:
+    """⑬ 사용성 개선 여섯 가지 — 서버 없이 데이터·그림 계층으로 확인한다."""
+    import time
+
+    _hr("⑬-1 여섯째. 구간 통째로 읽기 (프레임마다 DB 왕복 제거)")
+    span = data.window_span_hours(start, end)
+    print(f"구간 {start:%Y-%m-%d %H:%M} ~ {end:%H:%M} ({span:.2f}시간)")
+    print(f"경고선 {data.WINDOW_WARN_HOURS}시간 · 조각 {data.WINDOW_CHUNK_HOURS}시간 "
+          f"· 상한 {data.WINDOW_MAX_HOURS}시간")
+
+    t0 = time.time()
+    win = data.window_rows(site_id, start, end, links)
+    t_win = time.time() - t0
+    print(f"구간 1회 조회: {len(win):,}행 · {t_win:.2f}초")
+    assert not win.empty
+    assert "frame" in win.columns
+
+    t0 = time.time()
+    counts = data.window_link_counts(site_id, start, end)
+    t_cnt = time.time() - t0
+    print(f"구간 링크 개수:  {len(counts):,}행 · {t_cnt:.2f}초")
+
+    frames = data.frames_of_window(win)
+    print(f"프레임 목록(메모리 계산): {len(frames):,}개")
+    print(frames.head(3).to_string(index=False))
+
+    # 프레임 전환 = pandas 필터. DB 왕복이 없어야 한다.
+    t0 = time.time()
+    for f in frames["frame"].head(20):
+        r = data.slice_frame(win, f)
+        _ = data.slice_link_counts(counts, f)
+    t_slice = time.time() - t0
+    print(f"프레임 20개 전환(메모리 필터): {t_slice * 1000:.1f}ms "
+          f"→ 1프레임당 {t_slice / 20 * 1000:.2f}ms")
+
+    # 예전 경로(프레임마다 SQL 2회)와 비교
+    t0 = time.time()
+    for f in frames["frame"].head(20):
+        data.frame_rows(site_id, f, links)
+        data.frame_link_counts(site_id, f)
+    t_sql = time.time() - t0
+    print(f"예전 경로(프레임마다 SQL 2회) 20개: {t_sql:.2f}초 "
+          f"→ 1프레임당 {t_sql / 20 * 1000:.0f}ms")
+    print(f"★ 프레임 전환이 {t_sql / max(t_slice, 1e-6):,.0f}배 빨라졌다")
+
+    # 같은 값이 나오는지 (정확성)
+    f0 = pd.Timestamp(frames.iloc[0]["frame"])
+    a = data.slice_frame(win, f0).sort_values(["link", "channel", "vsi_slot",
+                                               "source_id"]).reset_index(drop=True)
+    b = data.frame_rows(site_id, f0, links).sort_values(
+        ["link", "channel", "vsi_slot", "source_id"]).reset_index(drop=True)
+    assert len(a) == len(b), f"행 수가 다르다 {len(a)} vs {len(b)}"
+    assert set(a["source_id"]) == set(b["source_id"]), "구성이 다르다"
+    print(f"구간 필터 결과 == 기존 frame_rows 결과 ✓ ({len(a):,}행)")
+
+    # 구간 상한
+    try:
+        data.window_rows(site_id, start, pd.Timestamp(start)
+                         + pd.Timedelta(hours=data.WINDOW_MAX_HOURS + 1), links)
+        raise AssertionError("상한을 넘겼는데 거절하지 않았다")
+    except ValueError as e:
+        print(f"상한 초과 거절 ✓ — {e}")
+
+    rows = data.slice_frame(win, pd.Timestamp(
+        frames.sort_values("n_msgs", ascending=False).iloc[0]["frame"]))
+    frame = pd.Timestamp(rows.iloc[0]["frame"])
+
+    _hr(f"⑬-2 셋째. 슬롯맵을 표(격자)로 — {frame:%Y-%m-%d %H:%M}")
+    fig = charts.slot_grid(rows, color_mode="link", selected_slot=0,
+                           selected_channel="A")
+    hm = [t for t in fig.data if t.type == "heatmap"]
+    print(f"heatmap trace {len(hm)}개 (바탕 + 데이터)")
+    assert len(hm) == 2, "바탕/데이터 두 겹이 아니다"
+    bg, dat = hm
+    print(f"  바탕 격자: {bg.z.shape[0]}행 × {bg.z.shape[1]}열 "
+          f"= {bg.z.shape[0] * bg.z.shape[1]:,}칸")
+    assert bg.z.shape == (charts.GRID_ROWS, charts.GRID_COLS)
+    assert bg.z.shape[1] == data.MAP_COLS * 2, "채널이 칸으로 안 나뉘었다"
+    filled = int(np.isfinite(dat.z).sum())
+    cells = rows.groupby(["vsi_slot", "channel"]).ngroups
+    print(f"  칠해진 칸: {filled:,} / 점유 칸(데이터): {cells:,}")
+    assert filled == cells, "칠해진 칸 수가 점유 칸 수와 다르다"
+    print(f"  빈 칸: {bg.z.size - filled:,} (NaN 이라 칠해지지 않는다)")
+    print(f"  칸 경계: xgap={dat.xgap} ygap={dat.ygap} (0보다 커야 또렷하다)")
+    assert dat.xgap and dat.ygap
+    print(f"  칸 안 글자: texttemplate={getattr(dat, 'texttemplate', None)} "
+          f"(2,250칸이라 넣지 않는다)")
+    assert not getattr(dat, "text", None)
+    print(f"  hover 첫 부분: {dat.hovertemplate[:34]!r}")
+    assert dat.hovertemplate.startswith("<b>슬롯 %{customdata[0]}")
+
+    print("\n[좌표 왕복 — 클릭한 자리를 슬롯으로 되돌린다]")
+    for slot, ch in ((0, "A"), (49, "B"), (1275, "A"), (2249, "B")):
+        x, y = charts.cell_xy(slot, ch)
+        back = charts.xy_to_cell(x, y)
+        print(f"  슬롯 {slot:>4} {ch} → (x={x:>3}, y={y:>2}) → {back}")
+        assert back == (slot, ch)
+
+    ax = fig.layout
+    print(f"\n[둘째. 제목·범례 겹침]")
+    print(f"  xaxis.title={ax.xaxis.title.text} · yaxis.title={ax.yaxis.title.text}")
+    print(f"  layout.title={ax.title.text} · legend.y={ax.legend.y}")
+    assert ax.title.text is None, "축 위 제목이 아직 남아 있다"
+    assert ax.xaxis.title.text is None
+    print(f"  x 눈금 {len(ax.xaxis.tickvals)}개 · y 눈금 {len(ax.yaxis.tickvals)}개 "
+          "(촘촘히)")
+    print(f"  uirevision={ax.uirevision} (확대 상태 유지 키)")
+
+    _hr("⑬-3 다섯째. 색 기준 세 가지 + 메시지 종류 필터")
+    for mode in charts.COLOR_MODES:
+        f2 = charts.slot_grid(rows, color_mode=mode,
+                              uirevision=f"frame-{frame:%Y%m%d%H%M}")
+        legend = [t.name for t in f2.data if t.type == "scatter" and t.showlegend]
+        print(f"  {charts.MODE_LABEL[mode]:<10s} 범례 {len(legend)}개: {legend}")
+        assert f2.layout.uirevision == f"frame-{frame:%Y%m%d%H%M}"
+    print("  → uirevision 이 세 기준에서 같다 → 색 기준을 바꿔도 같은 자리를 본다 ✓")
+
+    kinds = rows[["link", "msg_type"]].drop_duplicates()
+    keep = {(kinds.iloc[0]["link"], int(kinds.iloc[0]["msg_type"]))}
+    sub = rows[[(lk, int(mt)) in keep
+                for lk, mt in zip(rows["link"], rows["msg_type"])]]
+    f3 = charts.slot_grid(sub, color_mode="msgtype")
+    n3 = int(np.isfinite([t for t in f3.data if t.type == "heatmap"][1].z).sum())
+    print(f"  필터 {keep} 만 남기면 칠해진 칸 {n3:,} (전체 {filled:,})")
+    assert n3 < filled or len(kinds) == 1
+
+    _hr("⑬-4 넷째. 칸을 고르면 그 칸의 메시지 전부 + 정상 사유 판정")
+    print("판정 규약 — 한 칸 = (슬롯, 채널). 채널은 이미 나뉘어 있으므로")
+    print(f"  · {data.CELL_OK_ALONE}")
+    print(f"  · {data.CELL_OK_LINK}")
+    print(f"  · {data.CELL_OK_VDMVDO}")
+    print(f"  · 어느 것도 아니면 → {data.CELL_BAD} (빨간 경고)")
+
+    singles = multi = 0
+    verdicts = {}
+    for (slot, ch), sub2 in rows.groupby(["vsi_slot", "channel"]):
+        ok, reason, _ = data.cell_verdict(sub2)
+        verdicts[reason] = verdicts.get(reason, 0) + 1
+        if len(sub2) == 1:
+            singles += 1
+        else:
+            multi += 1
+    print(f"\n이 프레임 칸 판정 — 단독 {singles:,} · 겹침 {multi:,}")
+    for k, v in sorted(verdicts.items(), key=lambda kv: -kv[1]):
+        print(f"  {k:<34s} {v:>6,}칸")
+
+    bad = [(s, c) for (s, c), g in rows.groupby(["vsi_slot", "channel"])
+           if not data.cell_verdict(g)[0]]
+    if bad:
+        s0, c0 = bad[0]
+        g = rows[(rows["vsi_slot"] == s0) & (rows["channel"] == c0)]
+        ok, reason, why = data.cell_verdict(g)
+        print(f"\n[중복 점유 예시 — 슬롯 {s0} 채널 {c0}] {reason}\n  {why}")
+        print(g[["link", "sentence_type", "msg_type", "mmsi", "vsi_time"]]
+              .to_string(index=False))
+    else:
+        print("\n이 프레임에는 중복 점유 칸이 없다")
+
+    # 합성 케이스로 세 사유를 전부 확인한다 (DB 에 없는 조합도 판정이 도는지)
+    print("\n[판정 로직 — 합성 케이스]")
+    base = rows.iloc[[0]].copy()
+    cases = {
+        "단독": base,
+        "링크 다름(AIS+ASM)": pd.concat([
+            base.assign(link="AIS"), base.assign(link="ASM")], ignore_index=True),
+        "VDM+VDO 사본": pd.concat([
+            base.assign(sentence_type="VDM"),
+            base.assign(sentence_type="VDO")], ignore_index=True),
+        "같은 링크에 둘(중복)": pd.concat([
+            base.assign(link="AIS", mmsi=111111111),
+            base.assign(link="AIS", mmsi=222222222)], ignore_index=True),
+    }
+    for name, df in cases.items():
+        ok, reason, _ = data.cell_verdict(df)
+        print(f"  {name:<22s} → {'정상' if ok else '★경고'} · {reason}")
+    assert data.cell_verdict(cases["같은 링크에 둘(중복)"])[0] is False
+    assert data.cell_verdict(cases["링크 다름(AIS+ASM)"])[0] is True
+    assert data.cell_verdict(cases["VDM+VDO 사본"])[0] is True
+
+    _hr("⑬-5 넷째(계속). 고른 메시지의 전체 필드")
+    r0 = rows.iloc[0]
+    det = data.message_detail(int(r0["source_id"]), str(r0["link"]),
+                              int(r0["msg_type"]))
+    print(f"[{r0['link']}] Msg {int(r0['msg_type'])} · MMSI {r0['mmsi']} "
+          f"→ 필드 {len(det)}개")
+    print(det[["필드", "값"]].to_string(index=False))
+    assert not det.empty, "타입별 테이블에서 필드를 못 읽었다"
+
+    # 요청 사양대로 Msg 1 의 필드가 순서대로 나오는지
+    m1 = rows[(rows["link"] == "AIS") & (rows["msg_type"] == 1)]
+    if len(m1):
+        d1 = data.message_detail(int(m1.iloc[0]["source_id"]), "AIS", 1)
+        got = list(d1["컬럼"])[:len(data.FIELD_ORDER[1])]
+        print(f"\nMsg 1 앞머리 필드 순서: {got}")
+        assert got == data.FIELD_ORDER[1], "요청한 순서가 아니다"
+        print("  → MMSI·항해상태·회두율·SOG·위경도·COG·선수방위·UTC초·"
+              "slot_timeout·sub_message·RAIM·통신상태 ✓")
+    for mt in (5, 3):
+        print(f"Msg {mt} 필드 정의: {data.FIELD_ORDER.get(mt)}")
+
+    _hr("⑬-6 첫째. 프레임 이동이 지도 바로 위에 있는가 (렌더 순서)")
+    src = (Path(__file__).resolve().parents[2] / "src" / "aisint" / "apps"
+           / "datagen_view" / "app.py").read_text(encoding="utf-8")
+    i_box = src.index("summary_box = st.container()")
+    i_nav = src.index("sel_frame = _frame_navigator(frames)")
+    i_map = src.index("_map_and_detail(rows, dup, sel_frame")
+    i_fill = src.index("with summary_box:")
+    print(f"  summary_box 자리 잡기   위치 {i_box}")
+    print(f"  _frame_navigator 호출   위치 {i_nav}")
+    print(f"  summary_box 채우기      위치 {i_fill}")
+    print(f"  _map_and_detail 호출    위치 {i_map}")
+    assert i_box < i_nav < i_fill < i_map
+    print("  → 화면 순서: 요약(container) → 프레임 이동 → 슬롯맵 ✓")
+    assert src.count("_frame_navigator(") == 2, "네비게이터가 하나가 아니다"
+    print("  → _frame_navigator 는 정의 1 + 호출 1 = 화면에 하나뿐 ✓")
+
 
 
 def main() -> int:
@@ -289,9 +511,9 @@ def main() -> int:
                   f"링크를 빼면 {n_nolink}칸")
             print("  → 링크를 키에서 빼면 AIS 와 ASM 이 서로를 침범한 것처럼 "
                   f"{n_nolink - len(d_link)}칸이 가짜로 늘어난다")
-            fig_mix = charts.slot_map(both, dup_cells=d_link)
-            print("  두 링크 겹쳐 그린 trace:",
-                  [t.name for t in fig_mix.data])
+            fig_mix = charts.slot_grid(both, dup_cells=d_link)
+            print("  두 링크 겹쳐 그린 격자 범례:",
+                  [t.name for t in fig_mix.data if t.type == "scatter"])
 
     _hr("⑦ 프레임 요약")
     s = data.frame_summary(rows)
@@ -394,14 +616,21 @@ def main() -> int:
 
     # ── 그림 ──────────────────────────────────────────────────
     _hr("⑫ 슬롯맵 그림 (서버 없이 생성)")
-    for mode in ("link", "truth"):
-        fig = charts.slot_map(merged, dup_cells=dup, color_mode=mode,
-                              selected_slot=int(rows.iloc[0]["vsi_slot"]))
-        print(f"\n[color_mode={mode}]")
-        for t in fig.data:
-            print(f"  trace {t.name!r:34s} 점 {len(t.x):,}개")
-        assert len(fig.data[0].x) == data.SLOTS_PER_FRAME, "바탕 격자가 2,250칸이 아니다"
-    print("\n바탕 2,250칸(빈 슬롯 표시) ✓ · 두 색 기준 모두 생성 ✓")
+    for mode in charts.COLOR_MODES:
+        fig = charts.slot_grid(merged, dup_cells=dup, color_mode=mode,
+                               selected_slot=int(rows.iloc[0]["vsi_slot"]),
+                               selected_channel=str(rows.iloc[0]["channel"]))
+        hm = [t for t in fig.data if t.type == "heatmap"]
+        legend = [t.name for t in fig.data if t.type == "scatter"]
+        print(f"\n[color_mode={mode} · {charts.MODE_LABEL[mode]}]")
+        print(f"  바탕 {hm[0].z.shape[0]}행 × {hm[0].z.shape[1]}열 = "
+              f"{hm[0].z.size:,}칸 · 칠해진 칸 {int(np.isfinite(hm[1].z).sum()):,}")
+        print(f"  범례/표시: {legend}")
+        assert hm[0].z.shape == (charts.GRID_ROWS, charts.GRID_COLS), \
+            "바탕 격자가 45×100 이 아니다"
+    print("\n바탕 4,500칸(슬롯 2,250 × 채널 2) ✓ · 색 기준 셋 모두 생성 ✓")
+
+    _ux_section(site_id, start.to_pydatetime(), end.to_pydatetime(), data.LINKS)
 
     _hr("결과")
     print("스모크 테스트 전 항목 통과. 서버는 띄우지 않았고 파일도 만들지 않았다.")
