@@ -460,13 +460,20 @@ def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
                      format_func=lambda m: charts.MODE_LABEL[m])
         mode = st.session_state[_MODE_KEY] or modes[0]
 
+        # 세로 길이 — 칸이 납작해서 안 보인다는 지적. 기본은 행 수에 비례한다.
+        map_h = st.slider("슬롯맵 세로 길이(px)", 700, 2600,
+                          st.session_state.get("dv_map_h", 1400), step=100,
+                          key="dv_map_h",
+                          help="길게 할수록 칸이 커진다. 브라우저에서 스크롤하며 본다.")
+
         fig = charts.slot_grid(
             shown, color_mode=mode,
             selected_slot=st.session_state[_SLOT_KEY],
             selected_channel=st.session_state[_CH_KEY],
             dup_cells=dup_shown,
             # 프레임이 같으면 확대·이동이 유지된다. 색 기준을 바꿔도 같은 자리를 본다.
-            uirevision=f"frame-{pd.Timestamp(frame):%Y%m%d%H%M}")
+            uirevision=f"frame-{pd.Timestamp(frame):%Y%m%d%H%M}",
+            height=map_h)
         ev = st.plotly_chart(fig, key="dv_grid", on_select="rerun",
                              selection_mode="points")
         _apply_click(ev)

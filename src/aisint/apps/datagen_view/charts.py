@@ -117,7 +117,8 @@ def slot_grid(rows: pd.DataFrame, *, color_mode: str = "link",
               selected_slot: int | None = None,
               selected_channel: str | None = None,
               dup_cells: pd.DataFrame | None = None,
-              uirevision: str = "grid") -> go.Figure:
+              uirevision: str = "grid",
+              height: int | None = None) -> go.Figure:
     """한 프레임의 슬롯 격자 (45행 × 100열 = 슬롯 2,250 × 채널 2).
 
     rows          `data.frame_rows()`/`slice_frame()` 결과 (+ truth_state 선택)
@@ -220,11 +221,11 @@ def slot_grid(rows: pd.DataFrame, *, color_mode: str = "link",
                         line=dict(width=2.5, color=SEL_COLOR)),
             hoverinfo="skip"))
 
-    _axes(fig, uirevision)
+    _axes(fig, uirevision, height)
     return fig
 
 
-def _axes(fig: go.Figure, uirevision: str) -> None:
+def _axes(fig: go.Figure, uirevision: str, height: int | None = None) -> None:
     """행=슬롯 시작번호, 열=+0…+49. **축 위에 제목을 두지 않는다**(범례 자리)."""
     # 열 눈금 — 5칸마다. 한 슬롯이 두 열(A|B)을 쓰므로 x = 슬롯칼럼×2 + 0.5 가 가운데다.
     xt = [c * 2 + 0.5 for c in range(0, MAP_COLS, 5)]
@@ -234,7 +235,8 @@ def _axes(fig: go.Figure, uirevision: str) -> None:
     yl = [str(r * MAP_COLS) for r in yt]
 
     fig.update_layout(
-        height=760, template="plotly_dark",
+        # 칸 하나가 최소 14px 는 되게 — 안 그러면 납작해서 못 읽는다
+        height=int(height or max(760, GRID_ROWS * 14 + 140)), template="plotly_dark",
         margin=dict(l=78, r=24, t=64, b=28),
         legend=dict(orientation="h", yanchor="bottom", y=1.015, x=0,
                     font=dict(size=11), bgcolor="rgba(0,0,0,0)"),

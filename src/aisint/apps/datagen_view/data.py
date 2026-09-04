@@ -75,7 +75,7 @@ DEFAULT_DB = "ais_datagen_s1"
 
 # ── 슬롯맵 격자 ──────────────────────────────────────────────
 SLOTS_PER_FRAME = 2250      # 1프레임(60초) = 2,250 슬롯
-MAP_COLS = 50               # 50열 × 45행 = 2,250
+MAP_COLS = 25               # 25열 × 90행 = 2,250 — 세로로 길게 (칸이 커진다)
 MAP_ROWS = SLOTS_PER_FRAME // MAP_COLS
 SLOT_SEC = 60.0 / SLOTS_PER_FRAME   # 슬롯 1칸 = 26.6667 ms
 
