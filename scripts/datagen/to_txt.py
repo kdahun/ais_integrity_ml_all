@@ -161,7 +161,11 @@ def convert(run_id: str, gen_dir: Path, out_dir: Path, truth_only: bool = False)
                     "w", encoding="utf-8")
 
             if fh is not None:
-                fh.write(f"{ts}\t{nmea}\n")
+                # Msg 5 처럼 한 송신이 여러 문장(멀티파트)이면 manifest 의 nmea 가 CRLF 로
+                # 이어져 있다 — 적재기는 줄마다 시각 탭이 있어야 읽으므로 문장마다 붙인다
+                for part in nmea.replace("\r\n", "\n").split("\n"):
+                    if part:
+                        fh.write(f"{ts}\t{part}\n")
             stat[row.get("sentence_type", "VDM")] += 1
             truth.append({k: row.get(k) for k in TRUTH_COLS})
 
