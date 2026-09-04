@@ -154,7 +154,9 @@ _FRAME_PAD_MIN = 2
 ROW_COLS = ["source_id", "link", "mmsi", "msg_type", "recv_time", "vsi_time",
             "frame", "vsi_slot", "channel", "vsi_rssi", "vsi_snr", "num_slots",
             "lon", "lat", "site_id", "sentence_type", "src_file",
-            "ais_raw", "vsi_raw"]
+            "ais_raw", "vsi_raw",
+            # comm state — 화면이 Table 19 대로 풀어 준다 (attach_comm_state)
+            "radio", "cs_sync", "cs_timeout", "cs_sub"]
 
 
 # ── 접속 ────────────────────────────────────────────────────
@@ -192,6 +194,165 @@ def read_sql(sql: str, params: dict | None = None) -> pd.DataFrame:
 
 
 # ── 조회 ────────────────────────────────────────────────────
+# ── 수신소 '전체' ────────────────────────────────────────────
+# 이 뷰어는 판정을 하지 않으므로 수신소를 합쳐도 안전하다. signal_view 가 수신소를
+# SQL 에서 걸러야 했던 이유(구간 파편화)는 여기에 없다 — 여기는 프레임 단위로만 본다.
+# 오히려 합쳐 봐야 하는 것이 있다: 해안국 Msg 4 는 3곳 × 6회 = 프레임당 18개인데
+# 수신소 하나만 보면 6개만 보여 "데이터가 빠졌다"고 오해하게 된다.
+_SITE_ALL = "TRUE"
+
+
+def _site_clause(alias: str = "m") -> str:
+    """site_id 필터. None(전체)이면 항상 참인 절을 준다."""
+    return f"({alias}.site_id = CAST(:site AS INTEGER) OR CAST(:site AS INTEGER) IS NULL)"
+
+
+# ── SOTDMA communication state (ITU-R M.1371-6 §A2-3.3.7.2.2, Table 19) ──
+#
+# 19비트 = sync state(2) + slot time-out(3) + sub message(14).
+# **sub message 의 뜻이 slot time-out 값에 따라 달라진다** — 이 화면이 대신 읽어 준다.
+#
+#   3,5,7 → received stations  현재 수신 중인 타 국 수 (0~16383) — 검증 대상 아님
+#   2,4,6 → slot number        이번 전송에 사용한 슬롯 번호 (0~2249) — 실제 슬롯과 대조
+#   1     → UTC hour/minute    bit13~9 = hour(0~23), bit8~2 = minute(0~59) — 프레임 시각과 대조
+#   0     → slot offset        다음 프레임 전송 슬롯까지의 오프셋. 0이면 슬롯 해제
+#                              slot offset = NTS_new − NTS_current + 2250
+#                              → 예고 슬롯 = (현재슬롯 + offset) mod 2250
+#
+# 근거: 생성기 `ais/comm/SotdmaCommState.java` 의 주석이 Table 19 를 그대로 옮겨 놓았다.
+# 여기서는 그 규칙을 **읽는 쪽**으로 구현한다(엔진은 건드리지 않는다).
+
+SOTDMA_MSG_TYPES = (1, 2, 4, 11)
+"""SOTDMA comm state 를 싣는 종류. Msg 1·2(선박)와 Msg 4·11(기지국·응답)이 공유한다.
+
+기지국은 접속 방식이 FATDMA 지만 comm state 형식은 SOTDMA 를 쓴다(Annex 7 Table 48 주석).
+Msg 3 은 ITDMA 라 형식이 아예 다르고, Msg 18 은 Class B CS 다.
+"""
+
+ITDMA_MSG_TYPES = (3,)
+
+# 타입별 테이블에 흩어져 있는 comm state 원본(radio)을 한 장으로 모은다.
+# ais_msg_1 만 slot_timeout/sub_message 로 풀려 있고 나머지는 radio 원본뿐이라,
+# 화면에서 같은 식으로 읽으려면 radio 를 직접 푸는 편이 일관된다.
+# ⚠ 반드시 recv_time 범위를 함께 건다. 안 걸면 이 union 이 타입 테이블 전량(100만+)을
+# 훑어 조회 하나가 1.6초씩 걸린다 — 실측으로 확인했다. 타입 테이블마다
+# idx_ais_msg_N_recv_time 이 있으므로 범위를 주면 인덱스를 탄다.
+# 바깥 쿼리가 이미 :lo / :hi 를 바인딩하고 있어 그대로 쓴다.
+_RADIO_UNION = """
+    SELECT source_id, radio FROM ais_msg_1  WHERE recv_time >= :lo AND recv_time < :hi
+    UNION ALL
+    SELECT source_id, radio FROM ais_msg_3  WHERE recv_time >= :lo AND recv_time < :hi
+    UNION ALL
+    SELECT source_id, radio FROM ais_msg_4  WHERE recv_time >= :lo AND recv_time < :hi
+    UNION ALL
+    SELECT source_id, radio FROM ais_msg_9  WHERE recv_time >= :lo AND recv_time < :hi
+    UNION ALL
+    SELECT source_id, radio FROM ais_msg_11 WHERE recv_time >= :lo AND recv_time < :hi
+    UNION ALL
+    SELECT source_id, radio FROM ais_msg_18 WHERE recv_time >= :lo AND recv_time < :hi
+"""
+
+CS_NONE = "해당 없음"
+CS_RECEIVED = "수신국 수"
+CS_SLOTNUM = "이번 전송 슬롯 번호"
+CS_UTC = "UTC 시·분"
+CS_OFFSET = "다음 슬롯 오프셋"
+CS_RELEASE = "슬롯 해제"
+
+
+def decode_sotdma(radio) -> dict:
+    """radio(19bit) → sync_state · slot_timeout · sub_message.
+
+    `scripts/datagen/parse_by_type.parse_comm_state()` 와 같은 비트 자리다.
+    """
+    if radio is None or (isinstance(radio, float) and np.isnan(radio)):
+        return {"sync_state": None, "slot_timeout": None, "sub_message": None}
+    r = int(radio)
+    return {"sync_state": (r >> 17) & 0x3,
+            "slot_timeout": (r >> 14) & 0x7,
+            "sub_message": r & 0x3FFF}
+
+
+def decode_itdma(radio) -> dict:
+    """Msg 3 의 ITDMA comm state. 형식이 달라 따로 푼다."""
+    if radio is None or (isinstance(radio, float) and np.isnan(radio)):
+        return {"sync_state": None, "slot_increment": None, "num_slots": None,
+                "keep_flag": None}
+    r = int(radio)
+    return {"sync_state": (r >> 17) & 0x3,
+            "slot_increment": (r >> 5) & 0x1FFF,
+            "num_slots": (r >> 2) & 0x7,
+            "keep_flag": bool(r & 0x1)}
+
+
+def utc_from_sub(sub: int) -> tuple[int, int]:
+    """time-out 1 의 sub message → (시, 분). bit13~9 = hour, bit8~2 = minute."""
+    s = int(sub)
+    return (s >> 9) & 0x1F, (s >> 2) & 0x7F
+
+
+def next_slot_from_offset(cur_slot: int, offset: int) -> int:
+    """time-out 0 의 예고 슬롯 = (현재 슬롯 + offset) mod 2250."""
+    return (int(cur_slot) + int(offset)) % SLOTS_PER_FRAME
+
+
+def interpret_comm_state(link: str, msg_type, slot_timeout, sub_message,
+                         cur_slot, frame=None) -> dict:
+    """한 메시지의 comm state 를 사람이 읽는 말로 푼다.
+
+    반환 keys: kind(위 CS_* 중 하나) · text(한 줄 설명) · predicted(예고 슬롯 또는 None)
+               · verifiable(대조할 수 있는가) · expect(대조 기준값) · detail(부연)
+    """
+    out = {"kind": CS_NONE, "text": "", "predicted": None, "verifiable": False,
+           "expect": None, "detail": ""}
+    if link == "ASM":
+        out["text"] = "ASM 은 MITDMA comm state 다 — 이 해석 대상이 아니다."
+        return out
+    mt = None if msg_type is None else int(msg_type)
+    if mt in ITDMA_MSG_TYPES:
+        out["text"] = ("Msg 3 은 ITDMA 라 SOTDMA Table 19 가 적용되지 않는다 "
+                       "(slot_increment · num_slots · keep_flag 를 본다).")
+        return out
+    if mt not in SOTDMA_MSG_TYPES:
+        out["text"] = f"Msg {mt} 은 SOTDMA comm state 를 싣지 않는다."
+        return out
+    if slot_timeout is None or sub_message is None:
+        out["text"] = "comm state 원본(radio)이 없다."
+        return out
+
+    to, sub = int(slot_timeout), int(sub_message)
+    if to in (3, 5, 7):
+        out.update(kind=CS_RECEIVED, verifiable=False,
+                   text=f"현재 수신 중인 타 국 수 = **{sub:,}** (0~16,383)",
+                   detail="Table 19 — time-out 3·5·7 은 수신국 수다. "
+                          "관측만으로 맞는지 알 수 없어 검증 대상이 아니다.")
+    elif to in (2, 4, 6):
+        out.update(kind=CS_SLOTNUM, verifiable=True, expect=sub,
+                   text=f"이번 전송에 사용한 슬롯 번호 = **{sub}**",
+                   detail="실제로 실린 슬롯과 같아야 한다 — 다르면 SLOT_NUM_MISMATCH.")
+    elif to == 1:
+        h, m = utc_from_sub(sub)
+        out.update(kind=CS_UTC, verifiable=True, expect=(h, m),
+                   text=f"UTC 시·분 = **{h:02d}:{m:02d}** "
+                        f"(bit13~9 시, bit8~2 분)",
+                   detail="프레임 시각(UTC)과 같아야 한다 — 다르면 SLOT_SYNC_OFFSET.")
+    else:                                        # to == 0
+        if sub == 0:
+            out.update(kind=CS_RELEASE, verifiable=False,
+                       text="**슬롯 해제** — 이번 전송을 끝으로 이 슬롯을 놓는다 "
+                            "(offset 0).",
+                       detail="다음 프레임에 같은 슬롯으로 오지 않는 것이 정상이다.")
+        else:
+            nxt = next_slot_from_offset(cur_slot, sub)
+            out.update(kind=CS_OFFSET, verifiable=True, predicted=nxt, expect=nxt,
+                       text=f"다음 슬롯 오프셋 = **{sub}** → 예고 슬롯 "
+                            f"**{nxt}**  (({int(cur_slot)} + {sub}) mod "
+                            f"{SLOTS_PER_FRAME})",
+                       detail="slot offset = NTS_new − NTS_current + 2250. "
+                              "다음 프레임에서 실제로 그 슬롯을 썼는지 대조한다.")
+    return out
+
+
 def list_sites() -> pd.DataFrame:
     """수집 장소 목록 + 적재 건수. columns=[site_id, code, name, lat, lon, n_ais, n_asm]"""
     return read_sql("""
@@ -235,18 +396,19 @@ def list_runs(site_id: int | None = None) -> pd.DataFrame:
     """, {"site": site_id})
 
 
-def time_bounds(site_id: int) -> tuple[pd.Timestamp, pd.Timestamp]:
-    """이 장소의 수신 시각 범위 (AIS·ASM 합집합)."""
-    df = read_sql("""
+def time_bounds(site_id: int | None) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """수신 시각 범위 (AIS·ASM 합집합). `site_id=None` 이면 전체 수신소."""
+    w = "(site_id = CAST(:site AS INTEGER) OR CAST(:site AS INTEGER) IS NULL)"
+    df = read_sql(f"""
         SELECT min(t) AS lo, max(t) AS hi FROM (
-            SELECT recv_time AS t FROM ais_messages WHERE site_id = :site
+            SELECT recv_time AS t FROM ais_messages WHERE {w}
             UNION ALL
-            SELECT recv_time FROM asm_messages WHERE site_id = :site) u
+            SELECT recv_time FROM asm_messages WHERE {w}) u
     """, {"site": site_id})
     return df.iloc[0]["lo"], df.iloc[0]["hi"]
 
 
-def list_frames(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
+def list_frames(site_id: int | None, start, end, links=LINKS) -> pd.DataFrame:
     """이 장소·이 구간의 프레임 목록. columns=[frame, n_msgs, n_slots, n_vessels]
 
     **장소는 SQL 의 WHERE 절에서 고른다** — 계산이 끝난 뒤에 거르는 것이 아니다.
@@ -258,14 +420,14 @@ def list_frames(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
         parts.append(f"""
             SELECT {_frame('v')} AS frame, v.mmsi, v.channel, v.vsi_slot
             FROM v_vsi v JOIN ais_messages m ON m.id = v.source_id
-            WHERE m.site_id = :site AND v.recv_time >= :start AND v.recv_time < :end
+            WHERE {_site_clause('m')} AND v.recv_time >= :start AND v.recv_time < :end
               AND v.vsi_slot IS NOT NULL""")
     if "ASM" in links:
         parts.append(f"""
             SELECT {_frame('t')} AS frame, t.mmsi,
                    split_part(m.asm_raw, ',', 5) AS channel, t.vsi_slot
             FROM ({_ASM_UNION}) t JOIN asm_messages m ON m.id = t.source_id
-            WHERE m.site_id = :site AND t.recv_time >= :start AND t.recv_time < :end
+            WHERE {_site_clause('m')} AND t.recv_time >= :start AND t.recv_time < :end
               AND t.vsi_slot IS NOT NULL""")
     if not parts:
         return pd.DataFrame(columns=["frame", "n_msgs", "n_slots", "n_vessels"])
@@ -278,7 +440,7 @@ def list_frames(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
     """, {"site": site_id, "start": start, "end": end})
 
 
-def frame_rows(site_id: int, frame, links=LINKS) -> pd.DataFrame:
+def frame_rows(site_id: int | None, frame, links=LINKS) -> pd.DataFrame:
     """한 프레임(1분)의 원문 행 전부. 판정 컬럼은 하나도 붙이지 않는다.
 
     VDO 는 들어오지 않는다 — `vsi_slot IS NULL` 이라 그릴 좌표가 없다(모듈 docstring).
@@ -298,11 +460,12 @@ def frame_rows(site_id: int, frame, links=LINKS) -> pd.DataFrame:
                    v.vsi_slot, v.channel, v.vsi_rssi, v.vsi_snr,
                    array_length(string_to_array(m.ais_raw, '|'), 1) AS num_slots,
                    p.lon, p.lat, m.site_id, m.sentence_type, m.src_file,
-                   m.ais_raw, m.vsi_raw
+                   m.ais_raw, m.vsi_raw, rd.radio
             FROM v_vsi v
             JOIN ais_messages m ON m.id = v.source_id
             LEFT JOIN ({_POS}) p ON p.source_id = v.source_id
-            WHERE m.site_id = :site AND v.recv_time >= :lo AND v.recv_time < :hi
+            LEFT JOIN ({_RADIO_UNION}) rd ON rd.source_id = v.source_id
+            WHERE {_site_clause('m')} AND v.recv_time >= :lo AND v.recv_time < :hi
               AND v.vsi_slot IS NOT NULL AND {_frame('v')} = :frame
         """, p))
 
@@ -314,10 +477,10 @@ def frame_rows(site_id: int, frame, links=LINKS) -> pd.DataFrame:
                    t.vsi_rssi, t.vsi_snr, {_ASM_NUM_SLOTS} AS num_slots,
                    NULL::double precision AS lon, NULL::double precision AS lat,
                    m.site_id, m.sentence_type, m.src_file,
-                   m.asm_raw AS ais_raw, m.vsi_raw
+                   m.asm_raw AS ais_raw, m.vsi_raw, NULL::INTEGER AS radio
             FROM ({_ASM_UNION}) t
             JOIN asm_messages m ON m.id = t.source_id
-            WHERE m.site_id = :site AND t.recv_time >= :lo AND t.recv_time < :hi
+            WHERE {_site_clause('m')} AND t.recv_time >= :lo AND t.recv_time < :hi
               AND t.vsi_slot IS NOT NULL AND {_frame('t')} = :frame
         """, p))
 
@@ -326,11 +489,38 @@ def frame_rows(site_id: int, frame, links=LINKS) -> pd.DataFrame:
     rows = pd.concat(out, ignore_index=True)
     if rows.empty:
         return pd.DataFrame(columns=ROW_COLS)
+    rows = attach_comm_state(rows)
     return rows[ROW_COLS].sort_values(["link", "channel", "vsi_slot", "recv_time"]) \
                          .reset_index(drop=True)
 
 
-def frame_link_counts(site_id: int, frame) -> pd.DataFrame:
+
+def attach_comm_state(rows: pd.DataFrame) -> pd.DataFrame:
+    """`radio` 를 Table 19 대로 풀어 cs_sync · cs_timeout · cs_sub 를 붙인다.
+
+    ais_msg_1 만 DB 에 slot_timeout/sub_message 가 풀려 있고 나머지 종류는 radio
+    원본뿐이라, 화면에서 같은 식으로 읽으려면 여기서 한 번에 푸는 편이 일관된다.
+    Msg 3(ITDMA)·ASM(MITDMA)은 형식이 달라 비운다.
+    """
+    if rows.empty:
+        for c in ("cs_sync", "cs_timeout", "cs_sub"):
+            if c not in rows.columns:
+                rows[c] = pd.Series(dtype="Int64")
+        return rows
+    rows = rows.copy()
+    is_sotdma = (rows["link"].eq("AIS")
+                 & rows["msg_type"].isin(SOTDMA_MSG_TYPES)
+                 & rows["radio"].notna())
+    r = pd.to_numeric(rows["radio"], errors="coerce")
+    rows["cs_sync"] = np.where(is_sotdma, (r // (1 << 17)) % 4, np.nan)
+    rows["cs_timeout"] = np.where(is_sotdma, (r // (1 << 14)) % 8, np.nan)
+    rows["cs_sub"] = np.where(is_sotdma, r % (1 << 14), np.nan)
+    for c in ("cs_sync", "cs_timeout", "cs_sub"):
+        rows[c] = pd.to_numeric(rows[c], errors="coerce").astype("Int64")
+    return rows
+
+
+def frame_link_counts(site_id: int | None, frame) -> pd.DataFrame:
     """이 프레임의 링크·문장종류별 개수 — **슬롯이 없는 VDO 도 센다.**
 
     columns=[link, sentence_type, n, n_with_slot]
@@ -345,13 +535,13 @@ def frame_link_counts(site_id: int, frame) -> pd.DataFrame:
         SELECT 'AIS' AS link, m.sentence_type, count(*) AS n,
                count(v.vsi_slot) AS n_with_slot
         FROM v_vsi v JOIN ais_messages m ON m.id = v.source_id
-        WHERE m.site_id = :site AND v.recv_time >= :lo AND v.recv_time < :hi
+        WHERE {_site_clause('m')} AND v.recv_time >= :lo AND v.recv_time < :hi
           AND {_frame('v')} = :frame
         GROUP BY 1, 2
         UNION ALL
         SELECT 'ASM', m.sentence_type, count(*), count(t.vsi_slot)
         FROM ({_ASM_UNION}) t JOIN asm_messages m ON m.id = t.source_id
-        WHERE m.site_id = :site AND t.recv_time >= :lo AND t.recv_time < :hi
+        WHERE {_site_clause('m')} AND t.recv_time >= :lo AND t.recv_time < :hi
           AND {_frame('t')} = :frame
         GROUP BY 1, 2
         ORDER BY 1, 2
@@ -951,7 +1141,7 @@ WINDOW_MAX_HOURS = 26.0
 """이 이상은 거절한다. 한 벌이 24시간이라 하루치까지는 허용한다."""
 
 
-def _window_rows_once(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
+def _window_rows_once(site_id: int | None, start, end, links=LINKS) -> pd.DataFrame:
     """[start, end) 구간의 슬롯 행 전부. `frame_rows()` 와 같은 컬럼·같은 규약.
 
     다른 점은 프레임 등식 대신 시각 범위를 걸었다는 것뿐이다. 프레임 계산식은
@@ -971,11 +1161,12 @@ def _window_rows_once(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
                    v.vsi_slot, v.channel, v.vsi_rssi, v.vsi_snr,
                    array_length(string_to_array(m.ais_raw, '|'), 1) AS num_slots,
                    p.lon, p.lat, m.site_id, m.sentence_type, m.src_file,
-                   m.ais_raw, m.vsi_raw
+                   m.ais_raw, m.vsi_raw, rd.radio
             FROM v_vsi v
             JOIN ais_messages m ON m.id = v.source_id
             LEFT JOIN ({_POS}) p ON p.source_id = v.source_id
-            WHERE m.site_id = :site AND v.recv_time >= :lo AND v.recv_time < :hi
+            LEFT JOIN ({_RADIO_UNION}) rd ON rd.source_id = v.source_id
+            WHERE {_site_clause('m')} AND v.recv_time >= :lo AND v.recv_time < :hi
               AND v.vsi_slot IS NOT NULL
         """, p))
 
@@ -987,10 +1178,10 @@ def _window_rows_once(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
                    t.vsi_rssi, t.vsi_snr, {_ASM_NUM_SLOTS} AS num_slots,
                    NULL::double precision AS lon, NULL::double precision AS lat,
                    m.site_id, m.sentence_type, m.src_file,
-                   m.asm_raw AS ais_raw, m.vsi_raw
+                   m.asm_raw AS ais_raw, m.vsi_raw, NULL::INTEGER AS radio
             FROM ({_ASM_UNION}) t
             JOIN asm_messages m ON m.id = t.source_id
-            WHERE m.site_id = :site AND t.recv_time >= :lo AND t.recv_time < :hi
+            WHERE {_site_clause('m')} AND t.recv_time >= :lo AND t.recv_time < :hi
               AND t.vsi_slot IS NOT NULL
         """, p))
 
@@ -1001,6 +1192,7 @@ def _window_rows_once(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
         return pd.DataFrame(columns=ROW_COLS)
     rows["frame"] = pd.to_datetime(rows["frame"])
     rows = rows[(rows["frame"] >= start.floor("min")) & (rows["frame"] < end)]
+    rows = attach_comm_state(rows)
     return rows[ROW_COLS].sort_values(["frame", "link", "channel", "vsi_slot"]) \
                          .reset_index(drop=True)
 
@@ -1009,7 +1201,7 @@ def window_span_hours(start, end) -> float:
     return (pd.Timestamp(end) - pd.Timestamp(start)).total_seconds() / 3600.0
 
 
-def window_rows(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
+def window_rows(site_id: int | None, start, end, links=LINKS) -> pd.DataFrame:
     """구간 전체를 한 번에(또는 조각내어) 읽는다. 프레임 전환은 이 결과를 필터한다."""
     span = window_span_hours(start, end)
     if span > WINDOW_MAX_HOURS:
@@ -1031,7 +1223,7 @@ def window_rows(site_id: int, start, end, links=LINKS) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
-def window_link_counts(site_id: int, start, end) -> pd.DataFrame:
+def window_link_counts(site_id: int | None, start, end) -> pd.DataFrame:
     """구간 전체의 (프레임, 링크, 문장)별 개수 — **슬롯이 없는 VDO 도 센다.**
 
     columns=[frame, link, sentence_type, n, n_with_slot]
@@ -1044,12 +1236,12 @@ def window_link_counts(site_id: int, start, end) -> pd.DataFrame:
         SELECT {_frame('v')} AS frame, 'AIS' AS link, m.sentence_type,
                count(*) AS n, count(v.vsi_slot) AS n_with_slot
         FROM v_vsi v JOIN ais_messages m ON m.id = v.source_id
-        WHERE m.site_id = :site AND v.recv_time >= :lo AND v.recv_time < :hi
+        WHERE {_site_clause('m')} AND v.recv_time >= :lo AND v.recv_time < :hi
         GROUP BY 1, 2, 3
         UNION ALL
         SELECT {_frame('t')}, 'ASM', m.sentence_type, count(*), count(t.vsi_slot)
         FROM ({_ASM_UNION}) t JOIN asm_messages m ON m.id = t.source_id
-        WHERE m.site_id = :site AND t.recv_time >= :lo AND t.recv_time < :hi
+        WHERE {_site_clause('m')} AND t.recv_time >= :lo AND t.recv_time < :hi
         GROUP BY 1, 2, 3
     """, p)
     if df.empty:
@@ -1219,3 +1411,153 @@ def message_detail(source_id: int, link: str, msg_type: int) -> pd.DataFrame:
         "값": [row[c] for c in cols],
         "컬럼": cols,
     })
+
+
+# ── comm state 검증 — 예고와 실제를 대조한다 ─────────────────
+#
+# 사용자가 슬롯맵을 보는 진짜 목적이 이것이다: **메시지가 slot offset 대로 보내고
+# 있는가**. 지금까지는 머릿속으로 (현재슬롯 + offset) mod 2250 을 계산하고 다음
+# 프레임을 뒤져 비교해야 했다. 여기서 화면이 대신 한다.
+
+VERDICT_OK = "일치"
+VERDICT_BAD = "불일치"
+VERDICT_NA = "검증 대상 아님"
+VERDICT_UNKNOWN = "대조 불가"
+
+
+def actual_next_slot(win: pd.DataFrame, mmsi, frame, channel=None,
+                     link: str = "AIS"):
+    """다음 프레임에서 그 배가 실제로 송신한 슬롯. 여러 개면 전부 돌려준다.
+
+    수신소를 합쳐 보면 같은 송신이 수신소 수만큼 잡히므로 **슬롯 값으로 중복을
+    지운다** — 그래야 "예고 1670 · 실제 1708" 같은 대조가 흐려지지 않는다.
+    """
+    if win is None or win.empty:
+        return []
+    nxt = pd.Timestamp(frame) + pd.Timedelta(minutes=1)
+    d = win[(win["frame"] == nxt) & (win["mmsi"] == mmsi) & (win["link"] == link)]
+    if channel is not None:
+        d = d[d["channel"] == channel]
+    return sorted({int(v) for v in d["vsi_slot"].dropna()})
+
+
+def verify_comm_state(row, win: pd.DataFrame = None) -> dict:
+    """한 행의 comm state 를 풀고 실제와 대조한다.
+
+    반환 keys: interp(interpret_comm_state 결과) · verdict · actual · diff · note
+    """
+    cur = int(row["vsi_slot"])
+    interp = interpret_comm_state(row["link"], row.get("msg_type"),
+                                  row.get("cs_timeout"), row.get("cs_sub"),
+                                  cur, row.get("frame"))
+    out = {"interp": interp, "verdict": VERDICT_NA, "actual": None,
+           "diff": None, "note": interp["detail"]}
+    if not interp["verifiable"]:
+        return out
+
+    kind = interp["kind"]
+    if kind == CS_SLOTNUM:
+        out["actual"] = cur
+        out["diff"] = cur - int(interp["expect"])
+        out["verdict"] = VERDICT_OK if out["diff"] == 0 else VERDICT_BAD
+
+    elif kind == CS_UTC:
+        f = pd.Timestamp(row["frame"])
+        # DB 는 KST naive 다. comm state 의 시·분은 UTC 라 9시간을 빼서 맞춘다.
+        utc = f - pd.Timedelta(hours=9)
+        out["actual"] = (int(utc.hour), int(utc.minute))
+        eh, em = interp["expect"]
+        d = (eh * 60 + em) - (utc.hour * 60 + utc.minute)
+        d = (d + 720) % 1440 - 720            # ±12시간으로 되감는다
+        out["diff"] = d
+        out["verdict"] = VERDICT_OK if d == 0 else VERDICT_BAD
+        out["note"] = ("프레임 시각(UTC)과 대조. DB 는 KST 라 9시간을 뺐다. "
+                       + interp["detail"])
+
+    elif kind == CS_OFFSET:
+        acts = actual_next_slot(win, row["mmsi"], row["frame"],
+                                channel=row.get("channel"), link=row["link"])
+        if not acts:
+            out["verdict"] = VERDICT_UNKNOWN
+            out["note"] = ("다음 프레임에 이 배의 송신이 없다 — 구간 끝이거나 "
+                           "수신이 안 된 것이다. " + interp["detail"])
+        else:
+            pred = int(interp["predicted"])
+            if pred in acts:
+                out["verdict"] = VERDICT_OK
+                out["actual"] = pred
+                out["diff"] = 0
+            else:
+                near = min(acts, key=lambda a: abs(a - pred))
+                out["verdict"] = VERDICT_BAD
+                out["actual"] = near
+                out["diff"] = near - pred
+            out["note"] = (f"다음 프레임 실제 슬롯 {acts} · " + interp["detail"])
+    return out
+
+
+def verdict_mark(v: str) -> str:
+    return {VERDICT_OK: "✅ 일치", VERDICT_BAD: "🚨 불일치",
+            VERDICT_NA: "— 검증 대상 아님", VERDICT_UNKNOWN: "· 대조 불가"}.get(v, v)
+
+
+def fmt_diff(d) -> str:
+    """차이를 부호와 함께. 예: 예고 1670 · 실제 1708 → '+38'."""
+    if d is None or (isinstance(d, float) and np.isnan(d)):
+        return ""
+    if isinstance(d, tuple):
+        return str(d)
+    return f"{int(d):+d}"
+
+
+TRACK_COLS = ["frame", "vsi_slot", "channel", "msg_type", "cs_timeout", "cs_sub",
+              "해석", "예고 다음 슬롯", "실제 다음 슬롯", "판정", "차이", "site_id"]
+
+
+def vessel_track(win: pd.DataFrame, mmsi, frame, span: int = 5,
+                 channel=None, link: str = "AIS") -> pd.DataFrame:
+    """그 배의 슬롯 궤적 — 앞뒤 `span` 프레임.
+
+    예고(comm state)에서 실제로 이어지는 사슬이 연속으로 맞는지 한 줄씩 본다.
+    수신소를 합쳐 보면 같은 송신이 수신소마다 한 행씩이라, **(프레임·슬롯·채널)로
+    묶고 site_id 는 목록으로 적는다** — 궤적이 수신소 수만큼 부풀지 않게.
+    """
+    if win is None or win.empty:
+        return pd.DataFrame(columns=TRACK_COLS)
+    f0 = pd.Timestamp(frame)
+    lo = f0 - pd.Timedelta(minutes=int(span))
+    hi = f0 + pd.Timedelta(minutes=int(span))
+    d = win[(win["mmsi"] == mmsi) & (win["link"] == link)
+            & (win["frame"] >= lo) & (win["frame"] <= hi)]
+    if channel is not None:
+        d = d[d["channel"] == channel]
+    if d.empty:
+        return pd.DataFrame(columns=TRACK_COLS)
+
+    rows = []
+    grouped = d.groupby(["frame", "channel", "vsi_slot"], sort=True)
+    for (fr, ch, slot), sub in grouped:
+        r = sub.iloc[0].copy()
+        r["frame"], r["channel"], r["vsi_slot"] = fr, ch, slot
+        v = verify_comm_state(r, win)
+        it = v["interp"]
+        rows.append({
+            "frame": fr, "vsi_slot": int(slot), "channel": ch,
+            "msg_type": None if pd.isna(r["msg_type"]) else int(r["msg_type"]),
+            "cs_timeout": (None if pd.isna(r.get("cs_timeout"))
+                           else int(r["cs_timeout"])),
+            "cs_sub": None if pd.isna(r.get("cs_sub")) else int(r["cs_sub"]),
+            "해석": it["kind"],
+            "예고 다음 슬롯": it["predicted"],
+            "실제 다음 슬롯": v["actual"] if it["kind"] == CS_OFFSET else None,
+            "판정": verdict_mark(v["verdict"]),
+            "차이": fmt_diff(v["diff"]) if it["kind"] == CS_OFFSET else "",
+            "site_id": ",".join(str(x) for x in sorted(set(sub["site_id"]))),
+        })
+    out = pd.DataFrame(rows, columns=TRACK_COLS)
+    return out.sort_values(["frame", "channel", "vsi_slot"]).reset_index(drop=True)
+
+
+TRACK_KO = {"frame": "프레임", "vsi_slot": "슬롯", "channel": "채널",
+            "msg_type": "Msg", "cs_timeout": "slot_timeout",
+            "cs_sub": "sub_message", "site_id": "수신소"}

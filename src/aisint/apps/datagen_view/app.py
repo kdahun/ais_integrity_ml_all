@@ -72,7 +72,7 @@ def main() -> None:
                "판정 없음 — DB 에 적재된 원문만 그린다")
 
     site_id, start, end, links, run, inv = _picker()
-    if site_id is None:
+    if start is None:
         return
     truth, truth_note = _truth_for_run(inv, run)
 
@@ -122,7 +122,8 @@ def main() -> None:
     with summary_box:
         _summary(rows, dup, data.slice_link_counts(counts, sel_frame),
                  tstats, truth_note)
-    _map_and_detail(rows, dup, sel_frame, has_truth=tstats is not None)
+    _map_and_detail(rows, dup, sel_frame, has_truth=tstats is not None,
+                    win=win)
     _contradictions(rows)
 
 
@@ -217,14 +218,24 @@ def _picker():
     with c1:
         # 기본은 한 장소만이다. 여러 장소를 섞으면 같은 슬롯을 서로 다른 수신국이
         # 받은 것이 한 칸에 겹쳐 '중복 점유'가 가짜로 부풀어 오른다.
-        opts = [int(s) for s in sites["site_id"]]
-        label = {int(r.site_id): f"{r.code} (AIS {int(r.n_ais):,} · ASM {int(r.n_asm):,})"
-                 for r in sites.itertuples()}
+        # '전체' 를 기본으로 둔다. 이 뷰어는 판정을 하지 않으므로 수신소를 합쳐도
+        # 안전하다 — signal_view 가 수신소를 SQL 에서 걸러야 했던 이유(구간 파편화)는
+        # 여기에 없다. 오히려 합쳐 봐야 하는 것이 있다: 해안국 Msg 4 는 3곳 × 6회 =
+        # 프레임당 18개인데 한 곳만 보면 6개만 보여 "데이터가 빠졌다"고 오해한다.
+        opts = [None] + [int(s) for s in sites["site_id"]]
+        tot_ais = int(sites["n_ais"].sum())
+        tot_asm = int(sites["n_asm"].sum())
+        label = {None: f"전체 {len(sites)}곳 합침 "
+                       f"(AIS {tot_ais:,} · ASM {tot_asm:,})"}
+        label.update({int(r.site_id):
+                      f"{r.code} (AIS {int(r.n_ais):,} · ASM {int(r.n_asm):,})"
+                      for r in sites.itertuples()})
         site_id = st.selectbox(
-            "수신 장소 (SQL WHERE 절 · 한 곳만)", opts,
+            "수신 장소", opts, index=0,
             format_func=lambda i: label.get(i, str(i)), key="dv_site",
-            help="계산이 끝난 뒤 거르는 것이 아니라 조회 자체를 이 장소로 좁힌다. "
-                 "장소를 섞으면 슬롯 칸이 겹쳐 중복 점유가 가짜로 늘어난다.")
+            help="전체를 고르면 수신소를 합쳐 본다 — 한 송신이 수신소 수만큼 행으로 "
+                 "잡히므로 칸 상세 표의 `수신소` 열로 구분한다. 해안국 Msg 4 처럼 "
+                 "여러 곳이 받는 것을 빠짐없이 보려면 전체가 맞다.")
 
     inv = _inventory(site_id, extra_dirs)
     with banner:
@@ -513,7 +524,7 @@ def _msg_filter(rows: pd.DataFrame) -> set:
     return picked
 
 
-def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
+def _map_and_detail(rows, dup, frame, has_truth: bool, win=None) -> None:
     _sel_init()
 
     picked = _msg_filter(rows)
@@ -527,9 +538,9 @@ def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
     if st.session_state[_MODE_KEY] not in modes:
         st.session_state[_MODE_KEY] = modes[0]
 
-    left, right = st.columns([3, 2])
-
-    with left:
+    # 슬롯맵은 폭을 다 쓰고, 메시지 내용은 **그 아래**에 둔다(사용자 요청).
+    # 슬롯맵을 보면서 바로 아래에서 내용을 확인하는 흐름이다.
+    with st.container():
         # 탭처럼 보이되 **차트는 하나만** 둔다. st.tabs 로 나누면 탭마다 별개의
         # 차트가 되어 확대·이동 상태가 서로 공유되지 않는다. 요구사항 중
         # "확대 상태를 공유" 가 더 본질이라 이쪽을 택했다.
@@ -543,11 +554,21 @@ def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
                      format_func=lambda m: charts.MODE_LABEL[m])
         mode = st.session_state[_MODE_KEY] or modes[0]
 
-        # 세로 길이 — 칸이 납작해서 안 보인다는 지적. 기본은 행 수에 비례한다.
-        map_h = st.slider("슬롯맵 세로 길이(px)", 700, 2600,
-                          st.session_state.get("dv_map_h", 1400), step=100,
-                          key="dv_map_h",
-                          help="길게 할수록 칸이 커진다. 브라우저에서 스크롤하며 본다.")
+        # 격자가 100열 × 23행 두 장으로 바뀌었으므로 세로 기본값도 다시 잡는다.
+        # 칸 크기(px)를 정하면 세로는 거기서 따라 나온다 — 칸이 정사각형이라
+        # 100칸 × 칸크기가 가로, 2 × 23행 × 칸크기가 세로다.
+        h1, h2 = st.columns([1, 1])
+        cell_px = h1.slider("칸 크기(px)", 6, 26,
+                            st.session_state.get("dv_cell_px",
+                                                 charts.DEFAULT_CELL_PX),
+                            key="dv_cell_px",
+                            help="칸 한 변의 길이. 100칸이라 크게 잡으면 가로가 "
+                                 "화면보다 넓어져 가로 스크롤이 생긴다.")
+        map_h = h2.slider("슬롯맵 세로 길이(px)", 400, 2400,
+                          st.session_state.get("dv_map_h",
+                                               charts.grid_height(cell_px)),
+                          step=50, key="dv_map_h",
+                          help="두 격자(A·B)를 합친 높이. 기본은 칸 크기에서 계산한다.")
 
         fig = charts.slot_grid(
             shown, color_mode=mode,
@@ -556,19 +577,22 @@ def _map_and_detail(rows, dup, frame, has_truth: bool) -> None:
             dup_cells=dup_shown,
             # 프레임이 같으면 확대·이동이 유지된다. 색 기준을 바꿔도 같은 자리를 본다.
             uirevision=f"frame-{pd.Timestamp(frame):%Y%m%d%H%M}",
-            height=map_h)
+            height=map_h, cell_px=cell_px)
         ev = st.plotly_chart(fig, key="dv_grid", on_select="rerun",
-                             selection_mode="points")
+                             selection_mode="points",
+                             use_container_width=False)
         _apply_click(ev)
         st.caption(
-            "한 칸 = **슬롯 × 채널**. 셀 왼쪽이 채널 A, 오른쪽이 B다 "
-            "(ASM 은 ASM1/ASM2). 칸을 클릭하면 오른쪽에 그 칸의 메시지가 뜬다. "
-            "빨간 테두리 = 중복 점유 · 흰 테두리 = 선택한 칸. "
-            f"지금 켠 종류 {len(picked)}종 · 격자에 그린 행 {len(shown):,}개.")
+            f"한 줄 = 슬롯 {charts.GRID_COLS}개 · {charts.GRID_ROWS}행 · "
+            "위 격자가 채널 A, 아래가 B다(ASM 은 ASM1/ASM2). 마지막 행은 "
+            "2,250이 100의 배수가 아니라 절반이 빈다. 칸을 클릭하면 **아래에** "
+            "그 칸의 메시지와 통신상태 해석이 뜬다. 빨간 테두리 = 중복 점유 · "
+            f"흰 테두리 = 선택한 칸. 지금 켠 종류 {len(picked)}종 · "
+            f"격자에 그린 행 {len(shown):,}개.")
 
-    with right:
-        _selector_widgets()
-        _cell_detail(rows, sel_slot(), sel_channel())
+    st.markdown("---")
+    _selector_widgets()
+    _cell_detail(rows, sel_slot(), sel_channel(), win=win)
 
 
 def _click_target(ev):
@@ -592,7 +616,10 @@ def _click_target(ev):
         x, y = p.get("x"), p.get("y")
         if x is None or y is None:
             return None
-        slot, ch = charts.xy_to_cell(float(x), float(y))
+        # 격자가 채널별로 갈렸으므로 curve 번호로 어느 격자인지 가른다.
+        cn = p.get("curve_number")
+        ch = "B" if (cn is not None and int(cn) >= 2) else "A"
+        slot, ch = charts.xy_to_cell(float(x), float(y), ch)
     return int(slot), str(ch), (int(slot), str(ch),
                                 p.get("curve_number"), p.get("point_index"))
 
@@ -616,21 +643,23 @@ def _apply_click(ev) -> None:
         st.rerun()
 
 
-_CELL_COLS = ["link", "sentence_type", "msg_type", "mmsi", "vsi_time",
-              "num_slots", "vsi_rssi", "vsi_snr", "src_file"]
-_CELL_KO = {"link": "링크", "sentence_type": "문장", "msg_type": "Msg",
-            "mmsi": "MMSI", "vsi_time": "VSI 시각", "num_slots": "점유슬롯수",
-            "vsi_rssi": "RSSI", "vsi_snr": "SNR", "src_file": "원본파일",
-            "truth_state": "정답지", "anomaly_types": "anomaly_types",
-            "vessel_labels": "vessel_labels"}
+_CELL_COLS = ["site_id", "link", "sentence_type", "msg_type", "mmsi", "vsi_time",
+              "vsi_slot", "cs_timeout", "cs_sub", "num_slots", "vsi_rssi",
+              "vsi_snr", "src_file"]
+_CELL_KO = {"site_id": "수신소", "link": "링크", "sentence_type": "문장",
+            "msg_type": "Msg", "mmsi": "MMSI", "vsi_time": "VSI 시각",
+            "vsi_slot": "슬롯", "cs_timeout": "slot_timeout", "cs_sub": "sub_message",
+            "num_slots": "점유슬롯수", "vsi_rssi": "RSSI", "vsi_snr": "SNR",
+            "src_file": "원본파일", "truth_state": "정답지",
+            "anomaly_types": "anomaly_types", "vessel_labels": "vessel_labels"}
 
 
-def _cell_detail(rows: pd.DataFrame, slot: int, channel: str) -> None:
-    """클릭한 칸의 메시지 전부 + 정상/중복 판정 + 고른 행의 전체 필드."""
+def _cell_detail(rows: pd.DataFrame, slot: int, channel: str, win=None) -> None:
+    """클릭한 칸의 메시지 전부 + 정상/중복 판정 + comm state 해석 + 궤적."""
     cell = rows[(rows["vsi_slot"] == slot) & (rows["channel"] == channel)]
     other = rows[(rows["vsi_slot"] == slot) & (rows["channel"] != channel)]
 
-    st.markdown(f"#### 슬롯 {slot} · 채널 {channel}")
+    st.markdown(f"### 슬롯 {slot} · 채널 {channel}")
     if len(other):
         st.caption(f"같은 슬롯의 다른 채널에 {len(other)}건이 더 있다 — "
                    "채널이 다르면 다른 주파수라 충돌이 아니다.")
@@ -646,6 +675,11 @@ def _cell_detail(rows: pd.DataFrame, slot: int, channel: str) -> None:
     else:
         st.error(f"{head}\n\n{why}", icon="🚨")
 
+    n_sites = cell["site_id"].nunique()
+    if n_sites > 1:
+        st.caption(f"수신소 {n_sites}곳이 같은 송신을 받았다 — `수신소` 열로 구분한다. "
+                   "수신소를 합쳐 보면 한 송신이 수신소 수만큼 행으로 잡힌다.")
+
     cols = [c for c in _CELL_COLS if c in cell.columns]
     if "truth_state" in cell.columns:
         cols += ["truth_state", "anomaly_types"]
@@ -655,19 +689,113 @@ def _cell_detail(rows: pd.DataFrame, slot: int, channel: str) -> None:
                       selection_mode="single-row", key=f"dv_cell_{slot}_{channel}")
     picked = (ev.get("selection") or {}).get("rows", []) if ev else []
     i = picked[0] if picked else 0
-
     r = cell.iloc[i]
-    st.markdown(f"##### 전체 필드 — [{r['link']}] Msg {int(r['msg_type'])} · "
-                f"MMSI {r['mmsi']}")
-    det = _msg_detail(int(r["source_id"]), str(r["link"]), int(r["msg_type"]))
-    if det.empty:
-        st.info("타입별 테이블에 이 행이 없다 — 생성기가 만들지 않는 종류이거나 "
-                "파싱에서 빠진 것이다.")
-    else:
-        st.dataframe(det[["필드", "값"]], hide_index=True)
 
-    st.markdown("##### 원문")
-    st.code(f"{r['ais_raw']}\n{r['vsi_raw'] or '(VSI 원문 없음)'}", language="text")
+    _comm_state_block(r, win)
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown(f"##### 전체 필드 — [{r['link']}] Msg {int(r['msg_type'])} · "
+                    f"MMSI {r['mmsi']}")
+        det = _msg_detail(int(r["source_id"]), str(r["link"]), int(r["msg_type"]))
+        if det.empty:
+            st.info("타입별 테이블에 이 행이 없다 — 생성기가 만들지 않는 종류이거나 "
+                    "파싱에서 빠진 것이다.")
+        else:
+            st.dataframe(det[["필드", "값"]], hide_index=True)
+    with right:
+        st.markdown("##### 원문")
+        st.code(f"{r['ais_raw']}\n{r['vsi_raw'] or '(VSI 원문 없음)'}",
+                language="text")
+
+    _track_block(r, win)
+
+
+def _comm_state_block(r, win) -> None:
+    """SOTDMA communication state 해석 — 이 화면의 핵심.
+
+    ITU-R M.1371-6 §A2-3.3.7.2.2 Table 19. sub_message 의 뜻이 slot_timeout 에 따라
+    달라지므로, 머릿속으로 계산하지 않도록 화면이 대신 풀고 실제와 대조한다.
+    """
+    st.markdown("##### 통신상태 (SOTDMA communication state)")
+    v = data.verify_comm_state(r, win)
+    it = v["interp"]
+
+    to = r.get("cs_timeout")
+    sub = r.get("cs_sub")
+    c = st.columns(4)
+    c[0].metric("slot_timeout", "-" if pd.isna(to) else f"{int(to)}")
+    c[1].metric("sub_message", "-" if pd.isna(sub) else f"{int(sub):,}")
+    c[2].metric("해석", it["kind"])
+    c[3].metric("판정", data.verdict_mark(v["verdict"]).split()[-1]
+                if v["verdict"] != data.VERDICT_NA else "—")
+
+    st.markdown(it["text"] or "_해석할 comm state 가 없다._")
+
+    if v["verdict"] == data.VERDICT_OK:
+        if it["kind"] == data.CS_OFFSET:
+            st.success(f"**예고 {it['predicted']} · 실제 {v['actual']} → 일치** "
+                       f"(차이 {data.fmt_diff(v['diff'])})", icon="✅")
+        elif it["kind"] == data.CS_SLOTNUM:
+            st.success(f"**예고 {it['expect']} · 실제 {v['actual']} → 일치**", icon="✅")
+        else:
+            eh, em = it["expect"]
+            ah, am = v["actual"]
+            st.success(f"**comm state {eh:02d}:{em:02d} · 프레임 {ah:02d}:{am:02d} "
+                       "(UTC) → 일치**", icon="✅")
+    elif v["verdict"] == data.VERDICT_BAD:
+        if it["kind"] == data.CS_OFFSET:
+            st.error(f"**예고 {it['predicted']} · 실제 {v['actual']} → 불일치 "
+                     f"(차이 {data.fmt_diff(v['diff'])})**", icon="🚨")
+        elif it["kind"] == data.CS_SLOTNUM:
+            st.error(f"**예고 {it['expect']} · 실제로 실린 슬롯 {v['actual']} → "
+                     f"불일치 (차이 {data.fmt_diff(v['diff'])})** — SLOT_NUM_MISMATCH",
+                     icon="🚨")
+        else:
+            eh, em = it["expect"]
+            ah, am = v["actual"]
+            st.error(f"**comm state {eh:02d}:{em:02d} · 프레임 {ah:02d}:{am:02d} "
+                     f"(UTC) → 불일치 (차이 {data.fmt_diff(v['diff'])}분)** — "
+                     "SLOT_SYNC_OFFSET", icon="🚨")
+    elif v["verdict"] == data.VERDICT_UNKNOWN:
+        st.warning(v["note"], icon="⚠️")
+
+    st.caption(v["note"])
+
+
+def _track_block(r, win) -> None:
+    """그 배의 슬롯 궤적 — 예고에서 실제로 이어지는 사슬이 맞는지 한눈에."""
+    st.markdown(f"##### MMSI {r['mmsi']} 슬롯 궤적")
+    if win is None or not len(win):
+        st.info("구간 데이터가 없어 궤적을 만들 수 없다.")
+        return
+
+    c1, c2 = st.columns([1, 3])
+    span = c1.number_input("앞뒤 프레임", min_value=1, max_value=30, value=5,
+                           step=1, key="dv_track_span",
+                           help="이 프레임을 가운데 두고 앞뒤로 몇 분을 볼지.")
+    same_ch = c2.checkbox(f"채널 {r['channel']} 만 보기", value=False,
+                          key="dv_track_ch",
+                          help="끄면 A·B 를 모두 본다. SOTDMA 는 채널을 번갈아 쓰므로 "
+                               "기본은 둘 다 보는 쪽이다.")
+
+    tr = data.vessel_track(win, r["mmsi"], r["frame"], span=int(span),
+                           channel=(r["channel"] if same_ch else None),
+                           link=str(r["link"]))
+    if tr.empty:
+        st.info("이 구간에 이 배의 송신이 없다.")
+        return
+
+    n_ok = int(tr["판정"].str.contains("일치").sum() -
+               tr["판정"].str.contains("불일치").sum())
+    n_bad = int(tr["판정"].str.contains("불일치").sum())
+    st.caption(f"{len(tr)}행 · 일치 {n_ok} · **불일치 {n_bad}** · "
+               "예고(다음 슬롯 오프셋)에서 실제로 이어지는 사슬을 위에서 아래로 읽는다.")
+    st.dataframe(tr.rename(columns=data.TRACK_KO), hide_index=True,
+                 use_container_width=True)
+    if n_bad:
+        st.error(f"이 배의 궤적에서 **{n_bad}건이 예고와 어긋난다.** "
+                 "`차이` 열이 예고 대비 몇 슬롯 벗어났는지다.", icon="🚨")
 
 
 # ── ⑤ 정답지 없이도 잡히는 물리적 모순 ───────────────────────

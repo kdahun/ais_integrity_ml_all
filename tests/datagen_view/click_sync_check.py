@@ -117,10 +117,12 @@ class FakeData:
 
 
 class FakeCharts:
+    """실제 charts 와 같은 격자 규약(100열 × 23행, 채널은 별도 격자)."""
+
     @staticmethod
-    def xy_to_cell(x, y):
+    def xy_to_cell(x, y, channel="A"):
         xi, yi = int(round(x)), int(round(y))
-        return yi * 25 + xi // 2, ("A" if xi % 2 == 0 else "B")
+        return min(2249, yi * 100 + xi), ("B" if str(channel).upper() == "B" else "A")
 
 
 # ── app.py 에서 선택 상태 코드를 잘라 온다 ────────────────────
@@ -269,7 +271,7 @@ def main() -> int:
     print("  채널만 B 로 · 슬롯 5 유지 ✓")
 
     hr("⑧ customdata 없이 축 좌표로 오는 클릭도 같은 경로를 탄다")
-    ev3 = click_xy(x=3, y=10)                # 25열 격자 → 슬롯 10*25 + 1 = 251, ch B
+    ev3 = click_xy(x=3, y=10)                # 100열 격자 → 슬롯 10*100 + 3 = 1003
     want = FakeCharts.xy_to_cell(3, 10)
     runs, slot, ch = settle(ns, ev3, label="좌표 클릭")
     print(f"  (x=3, y=10) → {want}")
