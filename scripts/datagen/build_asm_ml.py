@@ -26,6 +26,7 @@ ASM 규칙은 결정적이고, 관측만 되면 거의 다 잡는다(INCREMENT 1
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -38,7 +39,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "src"))
 
-from build_ml_table import _norm_key, restratify  # noqa: E402
+from build_ml_table import _norm_key, parse_sites, restratify  # noqa: E402
 from aisint.engines.asm.rules import CODES, SLOTS_PER_FRAME  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
@@ -129,8 +130,25 @@ def attach_truth(X: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--site", default="1",
+                    help="학습에 쓸 수신소 id. 쉼표로 여럿, 'all' 이면 전체 "
+                         "(기본 1 = 부산역호텔. 이유는 build_ml_table.filter_sites)")
+    a = ap.parse_args()
+
     judged = pd.read_parquet(OUT / "asm_df.parquet")
     print(f"판정 {len(judged):,}행 (asm_df.parquet)")
+
+    keep = parse_sites(a.site)
+    if keep is not None:
+        before = len(judged)
+        judged = judged[judged.site_id.isin(keep)].copy()
+        print(f"  수신소 {keep} 만 — {before:,}행 → {len(judged):,}행 "
+              f"({len(judged)/before*100:.1f}%)")
+        if judged.empty:
+            raise SystemExit(f"수신소 {keep} 에 해당하는 행이 없습니다.")
+    else:
+        print(f"  수신소 전체 — {sorted(judged.site_id.dropna().unique().tolist())}")
 
     X = add_features(judged)
     X = attach_labels(X, judged)

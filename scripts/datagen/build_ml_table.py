@@ -75,10 +75,53 @@ KEY_TIME = ["site_id", "mmsi", "vsi_time"]
 KEY_FRAME = ["site_id", "mmsi", "frame", "channel", "vsi_slot"]
 
 
+def parse_sites(spec: str) -> list[int] | None:
+    """--site 값을 수신소 id 목록으로. "all" 이면 None(전체)."""
+    if spec is None or str(spec).strip().lower() == "all":
+        return None
+    return [int(x) for x in str(spec).replace(" ", "").split(",") if x]
+
+
+def filter_sites(df: pd.DataFrame, sites: pd.DataFrame) -> pd.DataFrame:
+    """<b>수신소를 하나로 좁힌다.</b> 기본은 site 1(부산역호텔) 뿐이다.
+
+    왜 좁히나 — 수신소마다 전파 환경이 달라 RSSI 가 뜻하는 바가 서로 다르다.
+    ds_004 에서 실제로 잰 값(수신 행 기준, log10 거리 대 RSSI 의 상관):
+
+        site 1 부산역호텔  n=2.552  corr −0.744   거리에 따라 세기가 떨어진다
+        site 2 한국해양대  n=0.773  corr +0.004   정보 없음 (n<1.5 라 생성기가
+                                                  거리 모델을 포기하고 분포에서 뽑는다)
+        site 7 여수돌산    n=2.112  corr +0.010   정보 없음 (배의 99.8% 가 60km 밖,
+                                                  중앙 63.5km — 물리적으로 못 듣는다)
+
+    site 2·7 을 함께 넣으면 수신 행의 36.9% 가 모델에게 "세기는 위치와 무관하다"고
+    가르친다. 사칭 판정이 바로 그 축에 기대므로 치명적이다. 게다가 train_ml 은
+    site_id 를 feature 에서 버리므로(DROP_ALWAYS) 모델은 어느 환경의 행인지
+    구분할 수단조차 없다.
+
+    site 7 은 애초에 train/valid/test 기여가 0행이라 빼도 잃는 것이 없고,
+    site 2 를 빼면 train 이 줄지만 그 행의 RSSI 는 위치와 무상관 잡음이다.
+    """
+    keep = parse_sites(_WIN.site)
+    if keep is None:
+        print(f"  수신소 전체 — {sorted(df.site_id.dropna().unique().tolist())}")
+        return df
+    name = dict(zip(sites.site_id, sites.name)) if "name" in sites.columns else {}
+    before = len(df)
+    df = df[df.site_id.isin(keep)].copy()
+    label = ", ".join(f"{i}({name.get(i, '?')})" for i in keep)
+    print(f"  수신소 {label} 만 — {before:,}행 → {len(df):,}행 "
+          f"({len(df)/before*100:.1f}%)")
+    if df.empty:
+        raise SystemExit(f"수신소 {keep} 에 해당하는 행이 없습니다.")
+    return df
+
+
 def load_db() -> tuple[pd.DataFrame, pd.DataFrame]:
     with psycopg2.connect(**_dsn) as conn:
         df = pd.read_sql(LOAD_SQL, conn)
         sites = pd.read_sql(SITES_SQL, conn)
+        df = filter_sites(df, sites)
         if _WIN.since:
             df = df[df.vsi_time >= pd.Timestamp(_WIN.since)]
         if _WIN.until:
@@ -336,6 +379,9 @@ def restratify(X: pd.DataFrame, codes: list[str], seed: int = 42) -> pd.DataFram
 def _window(ap):
     ap.add_argument("--since", help="이 시각부터 (예: 2020-02-12)")
     ap.add_argument("--until", help="이 시각까지 (예: 2020-02-14)")
+    ap.add_argument("--site", default="1",
+                    help="학습에 쓸 수신소 id. 쉼표로 여럿, 'all' 이면 전체 "
+                         "(기본 1 = 부산역호텔. 이유는 filter_sites 주석)")
     return ap
 
 
@@ -378,7 +424,7 @@ def main() -> int:
 
 
 _WIN = _window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args() \
-    if __name__ == "__main__" else argparse.Namespace(since=None, until=None)
+    if __name__ == "__main__" else argparse.Namespace(since=None, until=None, site="1")
 
 if __name__ == "__main__":
     sys.exit(main())
