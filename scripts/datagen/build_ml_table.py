@@ -91,8 +91,12 @@ def filter_sites(df: pd.DataFrame, sites: pd.DataFrame) -> pd.DataFrame:
         site 1 부산역호텔  n=2.552  corr −0.744   거리에 따라 세기가 떨어진다
         site 2 한국해양대  n=0.773  corr +0.004   정보 없음 (n<1.5 라 생성기가
                                                   거리 모델을 포기하고 분포에서 뽑는다)
-        site 7 여수돌산    n=2.112  corr +0.010   정보 없음 (배의 99.8% 가 60km 밖,
+        site 3 여수돌산    n=2.112  corr +0.010   정보 없음 (배의 99.8% 가 60km 밖,
                                                   중앙 63.5km — 물리적으로 못 듣는다)
+
+    ⚠ 여수돌산의 id 가 두 곳에서 다르다 — 생성기 manifest 는 7, DB 의 rx_sites 는 3
+    이다(적재기가 다시 매긴다). 여기서 쓰는 것은 <b>DB 쪽 id</b> 다. 부산역호텔만은
+    양쪽 다 1 이라 기본값은 헷갈릴 일이 없다.
 
     site 2·7 을 함께 넣으면 수신 행의 36.9% 가 모델에게 "세기는 위치와 무관하다"고
     가르친다. 사칭 판정이 바로 그 축에 기대므로 치명적이다. 게다가 train_ml 은
@@ -324,8 +328,14 @@ def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
     # raw 는 (site_id, mmsi, 시각) 순이라 <b>행 순서가 다르다</b>. 예전엔 순서가
     # 같다고 믿고 위치로 붙여서, 위협용 feature 전부가 엉뚱한 행에 붙어 있었다
     # (일치율 91% = 희귀 라벨에서 무작위 순열 둘이 우연히 겹치는 수준 — RESULTS
-    # §13-5). (site_id, mmsi, vsi_time) 은 이 표에서 동점이 없음을 확인했다.
-    key = ["site_id", "mmsi", "vsi_time"]
+    # §13-5).
+    #
+    # 키에 슬롯·채널까지 넣는 이유 — (site_id, mmsi, vsi_time) 세 개만으로는 ds_003
+    # 에서 동점이 난다. 같은 배가 같은 순간·같은 슬롯에 A·B 양쪽 채널로 송신한 것으로
+    # 기록된 행이 5쌍(10행, 0.003%) 있다. 송신기 하나로는 불가능하니 생성기 결함이지만,
+    # 여기서는 조인이 one_to_one 을 못 지켜 멈춘다. 슬롯·채널을 더하면 이 표의
+    # <b>송신의 물리적 정체</b>가 되어 동점이 0 이 된다(2026-09-07 실측).
+    key = ["site_id", "mmsi", "vsi_time", "vsi_slot", "channel"]
     feat[key] = d[key]
     return X.merge(feat, on=key, how="left", validate="one_to_one")
 

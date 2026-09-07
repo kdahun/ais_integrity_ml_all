@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -53,15 +54,77 @@ def _noop(*a, **k):
 
 st.spinner = _noop
 
+import pandas as pd  # noqa: E402
+from aisint.engines import rulebase as d1  # noqa: E402  (d1.data 를 통해 SQL 을 갈아 끼운다)
 from aisint.engines.rulebase import rules, registry  # noqa: E402
 from aisint.engines.rulebase.registry import DEFAULTS as D  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 
 
+def narrow(since: str | None, until: str | None) -> None:
+    """판정 구간을 좁힌다 — <b>엔진은 건드리지 않고</b> 스크립트에서 SQL 만 감싼다.
+
+    왜 필요한가 — 이 엔진에는 기간 인자가 없어 테이블 전체를 한 번에 들고
+    enrich·잡음층·침범탐지를 돌린다. `ais_datagen_s1` 이 218만 행으로 커지면서
+    파이썬 프로세스가 20 GB 를 넘겼고 시스템이 메모리 부족으로 죽였다(2026-09-07).
+    정답지가 있는 벌만 판정하면 되므로 그 구간으로 자른다.
+
+    CLAUDE.md 의 "엔진 본체는 건드리지 않는다"를 지키려고 모듈 상수만 바꿔 끼운다.
+    판정 로직·파라미터는 그대로다.
+
+    캐시 키도 함께 바꾼다. 지문(`_FINGERPRINT_SQL`)은 <b>테이블 전체의 행 수와
+    마지막 시각</b>이라 구간을 좁혀도 값이 같다. 그대로 두면 좁혀서 만든 캐시를
+    나중에 전체 판정이 재사용해 조용히 틀린 결과를 낸다.
+    """
+    if not (since or until):
+        return
+    lo = f" AND t.recv_time >= '{since}'" if since else ""
+    hi = f" AND t.recv_time < '{until}'" if until else ""
+    d1.data._LOAD_SQL = d1.data._LOAD_SQL.replace(
+        "WHERE t.vsi_slot IS NOT NULL", "WHERE t.vsi_slot IS NOT NULL" + lo + hi)
+
+    mlo = f" AND m.recv_time >= '{since}'" if since else ""
+    mhi = f" AND m.recv_time < '{until}'" if until else ""
+    d1.data._FRAME_SLOTS_SQL = d1.data._FRAME_SLOTS_SQL.replace(
+        "WHERE m.ais_raw IS NOT NULL", "WHERE m.ais_raw IS NOT NULL" + mlo + mhi)
+
+    # Msg 20(FATDMA 예약 선언)도 같은 구간으로 좁힌다.
+    #
+    # 이걸 빠뜨리면 <b>하루를 판정하면서 DB 안의 모든 벌의 예약을 펼친다.</b> 정확성
+    # 문제이기도 하고(다른 벌의 예약이 이 판정에 섞인다), 메모리로도 치명적이다 —
+    # fatdma_intrusions() 는 예약 블록을 파이썬 리스트로 펼치는데, 생성기 Msg 20 이
+    # 실제 66슬롯 대신 644슬롯을 선언하는 미해결 결함(RESULTS §5-2) 탓에 한 행이
+    # timeout 까지 곱해 최대 5,000 튜플이 된다. 2026-09-07 에 이것 하나로 판정이
+    # 네 번 연속 메모리 부족으로 죽었다.
+    if "WHERE" not in rules._MSG20_SQL:
+        rules._MSG20_SQL = rules._MSG20_SQL.rstrip() + (
+            f"\nWHERE true{mlo}{mhi}\n")
+
+    tag = f"{since or 'begin'}_{until or 'end'}".replace("-", "")
+    base = d1.data._cache_key
+    d1.data._cache_key = lambda: f"{base()}_w{tag}"
+    print(f"판정 구간 {since or '처음'} ~ {until or '끝'}  (캐시 키 접미 w{tag})")
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--since", help="이 시각부터 (예: 2020-03-05)")
+    ap.add_argument("--until", help="이 시각까지 (예: 2020-03-07)")
+    ap.add_argument("--no-fatdma", action="store_true",
+                    help="FATDMA_INTRUSION 판정을 건너뛴다. 이 라벨은 생성기 Msg 20 "
+                         "결함(66슬롯 예약을 644슬롯으로 선언) 때문에 build_ml_table 의 "
+                         "LABEL_EXCLUDE 에 이미 들어 있어 학습에 쓰지 않는다 — "
+                         "만드는 비용만 크다")
+    a = ap.parse_args()
+
     print(f"DB      {_dsn['user']}@{_dsn['host']}:{_dsn['port']}/{_dsn['dbname']}")
     print(f"산출    {OUT}")
+    narrow(a.since, a.until)
+    if a.no_fatdma:
+        rules.fatdma_intrusions = lambda: pd.DataFrame(
+            columns=["mmsi", "site_id", "channel", "slot", "frame", "station"])
+        print("FATDMA_INTRUSION 건너뜀 (--no-fatdma)")
     res = rules.get_results(D["grid_tol"], D["fast_factor"], D["decode_margin"],
                             D["r5_min_pairs"], D["r5_same_thr"], D["r5_skew_thr"])
     df, ev, ves = res["df"], res["events"], res["vessels"]
