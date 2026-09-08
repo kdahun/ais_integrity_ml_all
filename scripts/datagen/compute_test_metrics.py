@@ -21,6 +21,7 @@ OUT = ROOT / "output" / "datagen"
 
 def metrics(prefix: str, table: str, link: str) -> list[dict]:
     import xgboost as xgb
+    from sklearn.metrics import average_precision_score
     X = pd.read_parquet(OUT / table)
     X = X[X.split == "test"].reset_index(drop=True)
     feats = json.loads((OUT / f"{prefix}ml_features.json").read_text())
@@ -32,17 +33,25 @@ def metrics(prefix: str, table: str, link: str) -> list[dict]:
             continue
         code = meta["code"]
         bst = xgb.Booster(); bst.load_model(str(OUT / "models" / f"{code}.json"))
-        pred = bst.predict(dm) >= meta["threshold"]
+        proba = bst.predict(dm)
+        pred = proba >= meta["threshold"]
         y = X[code].to_numpy().astype(bool)
         tp = int((pred & y).sum()); fp = int((pred & ~y).sum())
         fn = int((~pred & y).sum()); tn = int((~pred & ~y).sum())
         prec = tp / (tp + fp) if tp + fp else 0.0
         rec = tp / (tp + fn) if tp + fn else 0.0
+        # PR-AUC 는 <b>임계와 무관한</b> 모델의 실력이다. F1 은 그 실력을 임계
+        # 하나로 잘라 본 성적이라, 둘을 나란히 놓아야 "모델이 약한가, 임계가
+        # 나쁜가"를 가를 수 있다 (chart_f1_vs_prauc 가 이 짝을 그린다).
+        prauc = float(average_precision_score(y, proba)) if y.any() else 0.0
         rows.append({
             "code": code, "link": link, "pos": tp + fn,
+            # truth 는 pos 의 옛 이름이다 — chart_ml_per_model 이 그 이름으로 읽는다
+            "truth": tp + fn,
             "acc": (tp + tn) / len(X) if len(X) else 0.0,
             "prec": prec, "rec": rec,
             "f1": 2 * prec * rec / (prec + rec) if prec + rec else 0.0,
+            "prauc": prauc,
             "threshold": meta["threshold"],
         })
     return rows
