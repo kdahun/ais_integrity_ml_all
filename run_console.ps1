@@ -1,0 +1,67 @@
+﻿<#
+.SYNOPSIS
+    무결성 판정 콘솔 (FastAPI :8765) — kNN 판정 · Unknown 서류철 · PCA 군집 조감도.
+
+.DESCRIPTION
+    run.sh 의 `console` 갈래에 해당한다. 그 셸 스크립트는 macOS 기준이라 Windows 에서
+    안 돈다.
+
+    uvicorn 은 모듈 경로(aisint.apps.console.app:app)로 앱을 부르므로 `aisint` 를
+    찾을 수 있게 --app-dir src 를 반드시 준다. (streamlit 화면들이 PYTHONPATH 를
+    쓰는 것과 같은 이유다 — aisint 는 pip 설치본이 아니라 src\ 안의 소스다.)
+
+    화면이 읽는 것은 전부 파일이다 — artifacts\ (reference·percode·gate·thresholds),
+    data\dossiers\dossiers.json (서류철 + PCA 지도). 없으면 /api/* 가 500 을 낸다:
+      scripts\knn\run_ingest.py → run_train.py → run_cluster.py 순으로 만든다.
+
+    접속정보는 AISINT_SECRETS 가 가리키는 secrets.toml 에 맡긴다 — 이 파일은
+    비밀번호를 다루지 않는다. 생성데이터 DB 로 붙이려면 dbname 이 ais_datagen_s1 인
+    파일을 -Secrets 로 준다 (core.config.db_dsn 은 AIS_DB_NAME 을 보지 않는다).
+
+.EXAMPLE
+    .\run_console.ps1
+    .\run_console.ps1 -Port 8766
+    .\run_console.ps1 -Secrets C:\path\secrets_datagen.toml
+#>
+[CmdletBinding()]
+param(
+    [int]$Port = 8765,
+    [string]$Secrets = ""
+)
+
+$ErrorActionPreference = "Stop"
+$Repo = $PSScriptRoot
+$Uvi  = Join-Path $Repo "venv\Scripts\uvicorn.exe"
+
+if (-not (Test-Path $Uvi)) { Write-Host "x uvicorn 이 없다: $Uvi" -ForegroundColor Red; exit 1 }
+
+# ── 포트 확인 — 우리 것이 아닌 프로세스는 절대 죽이지 않는다 ──────────────────
+$busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+if ($busy) {
+    $p = Get-Process -Id $busy[0].OwningProcess -ErrorAction SilentlyContinue
+    Write-Host "[run] 포트 $Port 를 이미 누가 쓰고 있습니다: PID $($busy[0].OwningProcess) $($p.ProcessName)" -ForegroundColor Yellow
+    Write-Host "      자동으로 죽이지 않습니다. -Port 로 다른 포트를 주거나 직접 정리하세요."
+    exit 1
+}
+
+# ── 산출물 확인 — 없으면 화면이 500 을 내므로 미리 알린다 ─────────────────────
+$need = @("artifacts\reference.joblib", "data\dossiers\dossiers.json")
+$miss = $need | Where-Object { -not (Test-Path (Join-Path $Repo $_)) }
+if ($miss) {
+    Write-Host "[run] 아직 없는 산출물: $($miss -join ', ')" -ForegroundColor Yellow
+    Write-Host "      scripts\knn\run_ingest.py → run_train.py → run_cluster.py 를 먼저 돌리세요. 그대로 띄우긴 합니다."
+}
+
+if ($Secrets) { $env:AISINT_SECRETS = $Secrets }
+elseif (-not $env:AISINT_SECRETS) {
+    $env:AISINT_SECRETS = "C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml"
+}
+$env:PYTHONIOENCODING = "utf-8"
+
+Write-Host ""
+Write-Host "[run] 무결성 판정 콘솔  http://localhost:$Port" -ForegroundColor Green
+Write-Host "[run] 군집 조감도(PCA)는 첫 화면의 지도 탭 — /api/map"
+Write-Host "[run] 종료하려면 Ctrl+C"
+Write-Host ""
+
+& $Uvi aisint.apps.console.app:app --app-dir (Join-Path $Repo "src") --port $Port --host 127.0.0.1
