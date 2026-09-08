@@ -34,6 +34,18 @@ ML_OUTPUT = SHARED
 EVENTS_PARQUET = SHARED / "events.parquet"
 REGISTRY_JSON = SHARED / "registry.json"
 
+# kNN 트랙 산출물 뿌리 덮어쓰기 — 두 벌(예: 실해역 · 생성데이터)을 나란히 두고
+# 각자의 콘솔로 보기 위한 것. 안 주면 위 기본 경로 그대로다.
+#   AISINT_KNN_HOME=<dir> → <dir>/data · <dir>/artifacts · <dir>/shared
+# OUTPUT(발표·datagen·채점 원장)은 건드리지 않는다 — kNN 산출물 셋만 옮긴다.
+_KNN_HOME = os.environ.get("AISINT_KNN_HOME")
+if _KNN_HOME:
+    _h = Path(_KNN_HOME).expanduser()
+    DATA, ARTIFACTS, SHARED = _h / "data", _h / "artifacts", _h / "shared"
+    ML_OUTPUT = SHARED
+    EVENTS_PARQUET = SHARED / "events.parquet"
+    REGISTRY_JSON = SHARED / "registry.json"
+
 # ── 외부 원천 ──────────────────────────────────────────────
 # 동결본의 secrets.toml 이 접속정보 원천. AISINT_SECRETS 로 덮어쓸 수 있다.
 SECRETS_TOML = Path(os.environ.get(

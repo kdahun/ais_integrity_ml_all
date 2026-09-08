@@ -92,8 +92,14 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
                centroids: dict[str, np.ndarray],
                normal_cen: np.ndarray | None,
                judged_X: np.ndarray | None = None,
-               judged_label: np.ndarray | None = None) -> dict:
+               judged_label: np.ndarray | None = None,
+               feature_names: list[str] | None = None) -> dict:
     """군집·참조 구름을 3차원으로 투영한 조감도 데이터 (웹 지도용).
+
+    축마다 "무엇으로 이루어졌는가"(axes)를 함께 낸다 — feature_names 는 전처리
+    공간의 열 이름(Preprocessor.out_cols_)이다.
+      pca      가중치(loading): 축 = 원 feature 의 선형 결합이라 계수 그대로
+      그 외    축과 원 feature 의 상관계수: 비선형은 가중치가 없어 근사로 보인다
 
     화면(투영) 거리 ≠ 원공간 거리 — 육안 확인용이며, 판정 수치는 서류철의
     nearest_categories(원공간 거리)를 쓴다.
@@ -153,9 +159,32 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
     # 3성분: 웹 지도가 회전 가능한 3D 뷰라 세 번째 축까지 내보낸다.
     fit_X = np.vstack([Xref[normal_i], *(Xref[v] for v in cat_is.values())])
 
-    def assemble(proj: dict[str, np.ndarray], explained) -> dict:
+    # ── 축 구성 — 축마다 기여가 큰 원 feature 상위 8개 (부호 = 방향) ─────────
+    names = list(feature_names) if feature_names else [f"x{j}" for j in range(Xref.shape[1])]
+
+    def top_of(vec: np.ndarray, k: int = 8) -> list[dict]:
+        idx = np.argsort(-np.abs(vec))[:k]
+        return [{"f": names[j] if j < len(names) else f"x{j}", "w": round(float(vec[j]), 3)}
+                for j in idx if abs(vec[j]) > 0]
+
+    def loading_axes(components: np.ndarray, evr: list) -> list[dict]:
+        return [{"axis": i + 1, "explained": evr[i], "top": top_of(components[i])}
+                for i in range(len(components))]
+
+    def corr_axes(proj: dict[str, np.ndarray]) -> list[dict]:
+        # 축을 정의한 참조 점(fit_X 와 같은 행·같은 순서)에서 축 좌표와 원 feature 의 상관
+        E = np.vstack([proj["ref_normal"], *(proj[f"ref_cat:{c}"] for c in cat_is)])
+        Fz = (fit_X - fit_X.mean(0)) / (fit_X.std(0) + 1e-9)
+        Ez = (E - E.mean(0)) / (E.std(0) + 1e-9)
+        C = (Fz.T @ Ez) / len(fit_X)                      # (feature, 축)
+        return [{"axis": i + 1, "explained": None, "top": top_of(C[:, i])}
+                for i in range(E.shape[1])]
+
+    def assemble(proj: dict[str, np.ndarray], explained,
+                 axes: list | None = None, axes_kind: str | None = None) -> dict:
         r = lambda a: np.round(a, 2).tolist()
-        out = {"explained": explained, "ref_normal": r(proj["ref_normal"]),
+        out = {"explained": explained, "axes": axes, "axes_kind": axes_kind,
+               "ref_normal": r(proj["ref_normal"]),
                "ref_cat": {}, "unknown": {}, "judged": {}, "centroids": {},
                "normal_centroid": None, "cluster_centroids": {}}
         for name, a in proj.items():
@@ -174,8 +203,10 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
 
     # ── pca — 예전과 같은 표본·같은 시드·같은 결과 ────────────────────────────
     pca = PCA(n_components=3, random_state=config.SEED)
-    base = assemble(fit_then_transform(pca),
-                    [round(float(v), 3) for v in pca.explained_variance_ratio_])
+    proj_pca = fit_then_transform(pca)
+    evr = [round(float(v), 3) for v in pca.explained_variance_ratio_]
+    base = assemble(proj_pca, evr,
+                    axes=loading_axes(pca.components_, evr), axes_kind="loading")
 
     # ── 비선형 셋 — 하나가 죽어도 나머지는 남긴다 ────────────────────────────
     alt: dict[str, dict] = {}
@@ -192,11 +223,13 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
         gamma = 1.0 / (2 * med ** 2) if med > 0 else None
         m = KernelPCA(n_components=3, kernel="rbf", gamma=gamma,
                       random_state=config.SEED)
-        return assemble(fit_then_transform(m), None)
+        p = fit_then_transform(m)
+        return assemble(p, None, axes=corr_axes(p), axes_kind="corr")
 
     def _isomap():
         k = max(5, min(15, len(fit_X) - 1))
-        return assemble(fit_then_transform(Isomap(n_neighbors=k, n_components=3)), None)
+        p = fit_then_transform(Isomap(n_neighbors=k, n_components=3))
+        return assemble(p, None, axes=corr_axes(p), axes_kind="corr")
 
     def _tsne():
         allX = np.vstack([a for _, a in groups])
@@ -206,7 +239,7 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
         proj, at = {}, 0
         for name, a in groups:
             proj[name] = emb[at:at + len(a)]; at += len(a)
-        return assemble(proj, None)
+        return assemble(proj, None, axes=corr_axes(proj), axes_kind="corr")
 
     add("kpca", _kpca)
     add("isomap", _isomap)
@@ -316,7 +349,8 @@ def build_dossiers(table: pd.DataFrame, store: pd.DataFrame, eng: Engine) -> lis
         judged_X = eng.pre.transform(table.loc[js["row_id"]])
         judged_label = js["label"].to_numpy()
     map_data = (_build_map(Xref, ref_lab, eng.label_cols, Xu, store,
-                           centroids, normal_cen, judged_X, judged_label)
+                           centroids, normal_cen, judged_X, judged_label,
+                           feature_names=list(getattr(eng.pre, "out_cols_", [])))
                 if Xref is not None and len(store) else None)
     (config.DATA / "dossiers").mkdir(exist_ok=True)
     json.dump({"eps": eps, "noise_rate": round(float((lab == -1).mean()), 3),

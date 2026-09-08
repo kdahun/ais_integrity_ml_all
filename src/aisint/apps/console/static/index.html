@@ -296,10 +296,27 @@ async function showMap(focusId,method){
         </div>
         <div class="legend">${catLegend}</div>
         <canvas id="mapCv"></canvas>
+        <div id="mapAxes" style="margin-top:8px;font-size:12.5px"></div>
       </div>
       <div id="mapStats">${statsPanel()}</div>
     </div>`;
   drawMap(m,focusId);
+  renderAxes(m);
+}
+
+// ── 축 구성 — 각 축이 어떤 원 feature 로 이루어졌는가 ─────────────────────
+// PCA 는 가중치(loading) 그대로, 비선형 셋은 축 좌표와 원 feature 의 상관계수(근사).
+// 부호는 방향(그 축의 + 쪽으로 갈수록 값이 커지는 feature), 크기는 기여.
+function renderAxes(m){
+  const el=$('#mapAxes'); if(!el)return;
+  if(!m.axes||!m.axes.length){el.innerHTML='';return;}
+  const kind=m.axes_kind==='loading'
+    ?'PCA 가중치(loading) — 축은 원 feature 의 선형 결합이라 계수 그대로'
+    :'축 좌표와 원 feature 의 상관계수 — 비선형이라 가중치가 없어 근사';
+  el.innerHTML=`<b>축 구성</b> <span class="hint">(${kind} · 부호 = 방향, 크기 = 기여 · 이름은 전처리 열: _sin/_cos 는 각도 분해, _isna 는 결측 여부, status_N 은 원-핫)</span>`
+    +m.axes.map(a=>`<div style="margin:4px 0"><b>축 ${a.axis}</b>${a.explained!=null?` <span class="hint">설명분산 ${(a.explained*100).toFixed(0)}%</span>`:''} — `
+      +a.top.map(t=>`<span class="lchip" style="cursor:default" title="${t.w>=0?'+':'−'}${Math.abs(t.w).toFixed(3)}"><i style="background:${t.w>=0?'#1C7293':'#FF6B35'}"></i>${t.w>=0?'+':'−'}${Math.abs(t.w).toFixed(2)} ${t.f}</span>`).join(' ')
+      +`</div>`).join('');
 }
 
 function setMapView(v){
