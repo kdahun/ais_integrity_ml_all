@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 from matplotlib import rcParams
 from matplotlib.colors import LinearSegmentedColormap
-rcParams["font.family"] = "Apple SD Gothic Neo"; rcParams["axes.unicode_minus"] = False
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).parent))
+from _font import apply as _apply_font; _apply_font()   # mac 폰트를 못 박으면 Windows 에서 한글이 깨진다
 NAVY, INK = "#21295C", "#0F1E3D"
 
 KO = {"SLOT_NUM_MISMATCH": "슬롯번호 불일치", "SLOT_FLOOD": "슬롯 점거",

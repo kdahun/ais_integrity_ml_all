@@ -236,18 +236,65 @@ with t4:
         st.caption("분류기는 규칙 라벨을 배우므로 규칙이 모르는 것은 못 찾습니다. "
                    "거리 게이트는 **라벨을 쓰지 않고** '정상에서 얼마나 먼가'만 보므로 "
                    "이름 없는 이상도 찾아냅니다.")
+
+        # unknown_cluster.py 가 2026-09-07 부터 여러 군집 방식을 한 번에 돌린다.
+        # 서류철이 methods[<방식>] 아래로 내려갔다. 예전 평면 구조도 그대로 읽는다.
+        methods = uc.get("methods")
+        if methods:
+            rows = []
+            for name, m in methods.items():
+                if "error" in m:
+                    rows.append({"방식": name, "종류": "—", "군집": None, "잡음%": None,
+                                 "순도": None, "ARI": None, "실루엣": None,
+                                 "초": None, "비고": m["error"][:40]})
+                    continue
+                rows.append({
+                    "방식": name, "종류": m.get("kind", ""), "군집": m["clusters"],
+                    "잡음%": m["noise_pct"], "순도": m.get("purity"),
+                    "ARI": m.get("ari"), "실루엣": m.get("silhouette"),
+                    "초": m.get("seconds"), "비고": m.get("title", ""),
+                })
+            cmp_df = pd.DataFrame(rows)
+            st.markdown("##### 선형 vs 비선형 — 같은 게이트, 군집 방식만 교체")
+            st.caption(
+                "DBSCAN 은 밀도 기반이지만 거리를 **원래 feature 축 그대로의 표준화 "
+                "유클리드**로 잽니다. 그것을 선형 기준선으로 두고, 공간을 비선형으로 "
+                "바꾸거나 비등방 군집을 허용하는 방식들과 견줍니다. 생성 데이터라 "
+                "정답지가 있으므로 **순도**(군집 하나가 한 정답으로 얼마나 깨끗한가)와 "
+                "**ARI**(군집 나눔 전체가 정답 나눔과 얼마나 같은가)로 줄 세웁니다. "
+                "순도는 잘게 쪼갤수록 쉽게 오르니, 방식 비교에는 우연 수준이 0 인 "
+                "ARI 가 더 공정합니다.")
+            st.dataframe(cmp_df.sort_values("ARI", ascending=False, na_position="last"),
+                         width="stretch", hide_index=True)
+
+            usable = [k for k, v in methods.items() if "error" not in v]
+            default = max(usable, key=lambda k: methods[k].get("ari") or -1) \
+                if usable else None
+            pick = st.selectbox("서류철을 볼 방식", usable,
+                                index=usable.index(default) if default else 0,
+                                key="p6_cluster_method")
+            m = methods[pick]
+            uc = {**uc, "clusters": m["clusters"], "noise": m["noise"],
+                  "dossiers": m.get("dossiers", [])}
+        else:
+            pick = "dbscan"
+
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("판정 풀", f"{uc['pool']:,}행", "라벨 없는 비-train", delta_color="off")
         c2.metric("Unknown", f"{uc['unknown']:,}행",
                   f"{uc['unknown']/uc['pool']*100:.2f}% · 문턱 {uc['gate']:.2f}",
                   delta_color="off")
         c3.metric("군집", f"{uc['clusters']}개",
-                  f"eps {uc['eps']:.2f} · min {uc['min_samples']}", delta_color="off")
+                  f"{pick} · eps {uc['eps']:.2f} · min {uc['min_samples']}",
+                  delta_color="off")
         c4.metric("잡음", f"{uc['noise']:,}행", "군집에 안 든 행", delta_color="off")
 
-        st.markdown("##### 군집별 서류철")
+        st.markdown(f"##### 군집별 서류철 — {pick}")
         st.caption("`정답지 라벨` 은 그 군집에 실제로 무엇이 들어 있었는지입니다 — "
                    "군집화는 이 라벨을 보지 않고 만들어졌습니다.")
+        if not uc.get("dossiers"):
+            st.info("이 방식은 군집을 만들지 못했습니다.")
+            st.stop()
         dos = []
         for d in uc["dossiers"]:
             zs = " · ".join(f"{z['feature']} {z['z']:.1f}" for z in d["z_profile"][:3])

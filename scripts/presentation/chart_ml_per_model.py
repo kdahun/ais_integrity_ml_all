@@ -7,7 +7,8 @@ import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import rcParams
-rcParams["font.family"] = "Apple SD Gothic Neo"; rcParams["axes.unicode_minus"] = False
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).parent))
+from _font import apply as _apply_font; _apply_font()   # mac 폰트를 못 박으면 Windows 에서 한글이 깨진다
 NAVY, ORANGE, GREY = "#21295C", "#FF6B35", "#B9C2CE"
 KO = {"RI_TOO_FAST":"보고주기 과속","SLOT_NUM_MISMATCH":"슬롯번호 불일치",
       "SLOT_NUM_OFFSET_SYNC":"슬롯 동기 오프셋","SLOT_FLOOD":"슬롯 점거",

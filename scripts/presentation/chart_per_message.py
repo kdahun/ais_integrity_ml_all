@@ -3,7 +3,8 @@ import json, pathlib
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import rcParams
-rcParams["font.family"] = "Apple SD Gothic Neo"; rcParams["axes.unicode_minus"] = False
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).parent))
+from _font import apply as _apply_font; _apply_font()   # mac 폰트를 못 박으면 Windows 에서 한글이 깨진다
 NAVY, TEAL, ORANGE, RED, GREY = "#21295C", "#1C7293", "#FF6B35", "#C0392B", "#B9C2CE"
 res = json.load(open("/private/tmp/claude-501/-Users-user-dev-ais-integrity/aac75d2b-0422-4055-b3f7-da21bb20477f/scratchpad/permsg.json"))
 

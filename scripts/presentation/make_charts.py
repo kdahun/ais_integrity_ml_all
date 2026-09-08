@@ -574,10 +574,24 @@ ZERO = {"TIMEOUT_NOT_DECREMENTED", "CH_ALTERNATION_FAIL", "RI_UNDER_REPORT",
         "TIMEOUT_REINIT_OUT_OF_RANGE", "CH_NO_ALTERNATION", "INTRUSION_OFFENSE"}
 
 
-def clusters():
+def clusters(method: str = "dbscan"):
+    """미분류 군집 서류철.
+
+    unknown_cluster.py 가 2026-09-07 부터 <b>여러 군집 방식을 한 번에</b> 돌린다.
+    그래서 서류철이 최상위가 아니라 methods[<방식>] 아래로 내려갔다. 여기서는
+    기본 방식(dbscan — 선형 기준선)을 그리되, 예전 평면 구조도 그대로 읽는다.
+    """
     uc = jload("unknown_clusters.json")
     if not uc:
         return skip("08_unknown_clusters.png", "unknown_cluster.py 산출물 없음")
+    if "methods" in uc:                       # 새 구조
+        m = uc["methods"].get(method) or next(
+            (v for v in uc["methods"].values() if "dossiers" in v), None)
+        if not m:
+            return skip("08_unknown_clusters.png", "군집 결과가 비어 있음")
+        uc = {**uc, "clusters": m["clusters"], "dossiers": m.get("dossiers", [])}
+    if not uc.get("dossiers"):
+        return skip("08_unknown_clusters.png", "군집이 하나도 없음")
     dos = sorted(uc["dossiers"], key=lambda d: -d["rows"])[:10]
     lab, val, col = [], [], []
     for d in reversed(dos):

@@ -3,7 +3,8 @@ import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 from matplotlib import rcParams
-rcParams["font.family"] = "Apple SD Gothic Neo"; rcParams["axes.unicode_minus"] = False
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).parent))
+from _font import apply as _apply_font; _apply_font()   # mac 폰트를 못 박으면 Windows 에서 한글이 깨진다
 NAVY, BLUE, TEAL, ORANGE, RED, GREY = "#21295C","#065A82","#1C7293","#FF6B35","#C0392B","#8A94A6"
 
 fig, ax = plt.subplots(figsize=(12.6, 5.6))
