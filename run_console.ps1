@@ -18,20 +18,20 @@
     비밀번호를 다루지 않는다. 생성데이터 DB 로 붙이려면 dbname 이 ais_datagen_s1 인
     파일을 -Secrets 로 준다 (core.config.db_dsn 은 AIS_DB_NAME 을 보지 않는다).
 
-    두 벌을 나란히 보려면 -Home 으로 산출물 뿌리를 준다 (AISINT_KNN_HOME):
+    두 벌을 나란히 보려면 -KnnHome 으로 산출물 뿌리를 준다 (AISINT_KNN_HOME):
       <home>\data · <home>\artifacts · <home>\shared 를 읽는다. 안 주면 저장소의
       data\ · artifacts\ · output\shared\ (기본 벌) 다.
 
 .EXAMPLE
     .\run_console.ps1                                                   # 기본 벌 (:8765)
-    .\run_console.ps1 -Port 8766 -Home output\knn\homes\realsea         # 실해역 벌
+    .\run_console.ps1 -Port 8766 -KnnHome output\knn\homes\realsea         # 실해역 벌
     .\run_console.ps1 -Secrets C:\path\secrets_datagen.toml
 #>
 [CmdletBinding()]
 param(
     [int]$Port = 8765,
     [string]$Secrets = "",
-    [string]$Home = ""
+    [string]$KnnHome = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,11 +49,11 @@ if ($busy) {
     exit 1
 }
 
-# ── 산출물 뿌리 — -Home 이 있으면 그 아래를 본다 (config.AISINT_KNN_HOME) ─────
-if ($Home) {
-    $HomeAbs = if ([System.IO.Path]::IsPathRooted($Home)) { $Home } else { Join-Path $Repo $Home }
-    $env:AISINT_KNN_HOME = $HomeAbs
-    $Base = $HomeAbs
+# ── 산출물 뿌리 — -KnnHome이 있으면 그 아래를 본다 (config.AISINT_KNN_HOME) ─────
+if ($KnnHome) {
+    $KnnHomeAbs = if ([System.IO.Path]::IsPathRooted($KnnHome)) { $KnnHome } else { Join-Path $Repo $KnnHome }
+    $env:AISINT_KNN_HOME = $KnnHomeAbs
+    $Base = $KnnHomeAbs
     $need = @("artifacts\reference.joblib", "data\dossiers\dossiers.json")
 } else {
     Remove-Item Env:AISINT_KNN_HOME -ErrorAction SilentlyContinue
@@ -76,7 +76,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 Write-Host ""
 Write-Host "[run] 무결성 판정 콘솔  http://localhost:$Port" -ForegroundColor Green
-Write-Host "[run] 산출물 뿌리  $Base$(if ($Home) { '  (AISINT_KNN_HOME)' } else { '  (기본 벌)' })"
+Write-Host "[run] 산출물 뿌리  $Base$(if ($KnnHome) { '  (AISINT_KNN_HOME)' } else { '  (기본 벌)' })"
 Write-Host "[run] 군집 조감도는 첫 화면의 🗺 군집 지도 — 투영 PCA·커널PCA·Isomap·t-SNE, 축 구성 표시"
 Write-Host "[run] 종료하려면 Ctrl+C"
 Write-Host ""
