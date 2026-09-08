@@ -447,7 +447,10 @@ def detect_intrusions(df: pd.DataFrame, losses: pd.DataFrame = None) -> pd.DataF
                   .rename(columns={"mmsi": "victim"}).drop_duplicates()
                   .assign(victim_proven=True))
         ev = ev.merge(proven, on=key + ["victim"], how="left")
-        ev["victim_proven"] = ev["victim_proven"].fillna(False)
+        # astype(bool): pandas 3.0 부터 fillna 가 object→bool 로 내려 주지 않는다.
+        # object 로 남으면 rules.py 의 np.select 가 "boolean ndarray 가 아니다"로
+        # 죽는다 (2026-09-08 실해역). 2.x 에서는 값이 같다 — 판정 불변.
+        ev["victim_proven"] = ev["victim_proven"].fillna(False).astype(bool)
     else:
         ev["victim_proven"] = False
 
