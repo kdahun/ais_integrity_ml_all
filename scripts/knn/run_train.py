@@ -54,7 +54,8 @@ def main():
     base_feats, code_group = meta["feature_cols"], meta["code_group"]
 
     # 승격된 신규 카테고리 유지 (재학습과 동일 경로)
-    import loop.retrain as retrain_mod
+    # loop.* 는 통합 이전 패키지명(ais_integrity_loop) — 지금은 engines/knn 이다.
+    from aisint.engines.knn import retrain as retrain_mod
     extra = {}
     store_p = config.DATA / "unknown_store.parquet"
     if store_p.exists():
