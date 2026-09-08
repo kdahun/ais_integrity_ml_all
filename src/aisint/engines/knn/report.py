@@ -13,13 +13,18 @@ output/
 from __future__ import annotations
 
 import json
+import os
 import shutil
+from pathlib import Path
 
 import numpy as np
 
 from ...core import config
 
-OUTPUT = config.ROOT / "output"
+# 버전 리포트(output/v{N}) — AISINT_KNN_HOME 이 있으면 <home>/versions 아래로.
+# 안 그러면 두 벌(실해역·생성데이터)의 같은 번호 리포트가 서로 덮는다 (2026-09-08).
+OUTPUT = (Path(os.environ["AISINT_KNN_HOME"]).expanduser() / "versions"
+          if os.environ.get("AISINT_KNN_HOME") else config.ROOT / "output")
 
 
 def _font():
