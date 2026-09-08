@@ -154,8 +154,13 @@ def build_dossiers(table: pd.DataFrame, store: pd.DataFrame, eng: Engine) -> lis
     feats = json.load(open(config.ML_OUTPUT / "train_meta.json"))["feature_cols"]
     n_label = table[EVENT9].sum(axis=1)
     any_hold = table[[c for c in table.columns if c.startswith("hold_")]].any(axis=1)
-    normal = table[(n_label == 0) & ~any_hold].sample(
-        min(60_000, int((n_label == 0).sum())), random_state=config.SEED)
+    # 표본 크기는 실제로 뽑는 모집단(라벨 없음 ∧ hold 없음)으로 제한한다. 전에는
+    # 라벨 없는 행 수(hold 포함)로 정해서, hold 가 모집단을 6만 아래로 깎으면
+    # "population 보다 큰 sample" 로 죽었다 — 생성데이터(ds_003 · site 1)에서
+    # hold_R1-2 가 90% 라 22,000행만 남아 실제로 죽었다. 모집단이 6만 이상이면
+    # 이전과 같은 6만 표본·같은 시드라 실해역 결과는 그대로다.
+    pool = table[(n_label == 0) & ~any_hold]
+    normal = pool.sample(min(60_000, len(pool)), random_state=config.SEED)
     nmed, nstd = normal[feats].median(), normal[feats].std()
 
     # 기존 카테고리·정상 중심 (전처리 공간) — "가장 가까운 아는 위반" 계산용.
