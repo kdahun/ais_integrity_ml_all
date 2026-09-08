@@ -15,8 +15,11 @@ from sklearn.metrics import (accuracy_score, average_precision_score, f1_score,
                              log_loss, precision_recall_curve, precision_score,
                              recall_score)
 
-from aisint.core import config, registry                    # noqa: E402
+from aisint.core import config                              # noqa: E402
 from aisint.core.codes import EVENT9                        # noqa: E402
+# registry 는 통합(2026-08-20) 때 engines/knn 으로 옮겨졌다 — core 에는 없다.
+# 콘솔(apps/console/app.py)과 같은 경로를 쓴다.
+from aisint.engines.knn import registry                     # noqa: E402
 from aisint.core.forward import FORWARD_COLS, add_forward_features  # noqa: E402
 from aisint.engines.knn.percode import build_percode, predict_percode      # noqa: E402
 from aisint.engines.knn.reference import build, calibrate_gate, load_table  # noqa: E402
