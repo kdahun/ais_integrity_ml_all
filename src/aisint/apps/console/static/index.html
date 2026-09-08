@@ -241,6 +241,7 @@ function nearSection(d){
 // ── 군집 지도 (PCA 2D 조감도) ────────────────────────────────────────
 const PAL=['#e34948','#2a78d6','#2f9e63','#c78f2f','#8a5fd0','#d0568f','#3fa9b8','#97a832','#b3672f','#6b7dd6','#4f9e8f','#c05fd0'];
 let MAPD=null, MAPVIEW='all', _mapRender=null, CATON=null, SPOKES=true;
+let MAPMETHOD='pca', MAPFOCUS=null;   // 투영 방식(pca·kpca·isomap·tsne) · 강조 중인 서류철
 
 function toggleCat(c){
   CATON[c]=CATON[c]===false;
@@ -255,12 +256,24 @@ function setAllCats(v){
 function soloCat(c){setAllCats(false);toggleCat(c);}
 const catColor=c=>PAL[Object.keys(MAPD.map.centroids).indexOf(c)%PAL.length];
 
-async function showMap(focusId){
-  const r=await fetch('/api/map');
-  if(!r.ok){$('#detail').innerHTML='<p class="hint">군집 지도 데이터가 없습니다 — <code>./venv/bin/python scripts/run_cluster.py</code> 실행 후 새로고침하세요.</p>';return;}
+async function showMap(focusId,method){
+  if(method)MAPMETHOD=method;
+  MAPFOCUS=focusId||null;
+  const r=await fetch('/api/map?method='+encodeURIComponent(MAPMETHOD));
+  if(!r.ok){
+    const e=await r.json().catch(()=>({}));
+    $('#detail').innerHTML=`<p class="hint">${e.detail||'군집 지도 데이터가 없습니다 — <code>scripts/knn/run_cluster.py</code> 실행 후 새로고침하세요.'}
+      ${MAPMETHOD!=='pca'?` · <a href="#" onclick="showMap(MAPFOCUS,'pca');return false">PCA 로 돌아가기</a>`:''}</p>`;
+    return;}
   MAPD=await r.json();
   if(!STATE)await loadState();
   const m=MAPD.map;
+  // 투영 방식 — 서버가 미리 계산한 목록. 예전 산출물(PCA 뿐)이면 한 개만 온다.
+  const methods=MAPD.methods||[{key:'pca',label:'PCA',kind:'선형',note:''}];
+  const cur=methods.find(x=>x.key===MAPMETHOD)||methods[0];
+  const expl=m.explained?` · 설명분산 ${m.explained.map(v=>(v*100).toFixed(0)+'%').join('+')}`:'';
+  const methodSel=`<select id="mapMethod" title="투영 방식 — 같은 표본을 다른 방식으로 편 것 (점은 방식 간 1:1 대응)" onchange="showMap(MAPFOCUS,this.value)">`
+    +methods.map(x=>`<option value="${x.key}" ${x.key===MAPMETHOD?'selected':''}>${x.label} · ${x.kind}</option>`).join('')+`</select>`;
   if(!CATON){CATON={};Object.keys(m.centroids).forEach(c=>CATON[c]=true);CATON.NORMAL=true;}
   const catLegend=Object.keys(m.centroids).map(c=>
     `<span class="lchip ${CATON[c]===false?'off':''}" data-c="${c}" onclick="toggleCat('${c}')" ondblclick="soloCat('${c}')" title="클릭=켜기/끄기 · 더블클릭=이것만"><i style="background:${catColor(c)}"></i>${c}</span>`).join('')
@@ -270,15 +283,16 @@ async function showMap(focusId){
     +`<label class="lchip"><input type="checkbox" ${SPOKES?'checked':''} onchange="SPOKES=this.checked;_mapRender&&_mapRender()"> ★→○ 연결선</label>`;
   const focus=focusId?` — <b>${focusId}</b> 강조`:'';
   $('#detail').innerHTML=`
-    <h2>🗺 군집 지도 — 참조 구름과 Unknown 군집 (PCA 3D · 드래그로 회전${focus})</h2>
+    <h2>🗺 군집 지도 — 참조 구름과 Unknown 군집 (${cur.label} · ${cur.kind} · 3D · 드래그로 회전${focus})</h2>
     <p class="hint">회색 점=정상 참조 표본 · 색 점=기존 카테고리 참조 행 · <b>○=kNN 판정 결과 표본</b> (분류에 성공한 행 — 색이 판정) · 검은 테두리 큰 점=Unknown 군집(D####) · ×=노이즈 ·
-    ★=카테고리 중심 · ◈=군집 중심. <b>3D 투영(로그 압축 + PCA)이라 화면 거리 ≠ 실제 거리</b> — 판정 수치는 서류철의 원공간 거리를 보세요 (PCA 설명분산 ${m.explained.map(v=>(v*100).toFixed(0)+'%').join('+')}). <b>드래그=회전 · Shift+드래그=이동 · 휠=확대/축소 · 더블클릭=원위치</b> · 군집 중심(◈) 클릭=서류철 열기 · <b>범례 클릭=그 기준 켜기/끄기 · 범례 더블클릭=그 기준만 보기</b>.</p>
+    ★=카테고리 중심 · ◈=군집 중심. <b>3D 투영(로그 압축 + ${cur.label})이라 화면 거리 ≠ 실제 거리</b> — 판정 수치는 서류철의 원공간 거리를 보세요 (${cur.kind}${expl}${cur.note?' · '+cur.note:''}). <b>드래그=회전 · Shift+드래그=이동 · 휠=확대/축소 · 더블클릭=원위치</b> · 군집 중심(◈) 클릭=서류철 열기 · <b>범례 클릭=그 기준 켜기/끄기 · 범례 더블클릭=그 기준만 보기</b>.</p>
     <div class="maplayout">
       <div class="mapleft">
         <div class="viewbtns">
           <button class="vb ${MAPVIEW==='all'?'on':''}" data-v="all" onclick="setMapView('all')">모두 겹쳐 보기</button>
           <button class="vb ${MAPVIEW==='knn'?'on':''}" data-v="knn" onclick="setMapView('knn')">kNN 판정만 (○)</button>
           <button class="vb ${MAPVIEW==='unknown'?'on':''}" data-v="unknown" onclick="setMapView('unknown')">Unknown 군집만</button>
+          <span style="margin-left:12px;font-size:12.5px">투영 ${methodSel}</span>
         </div>
         <div class="legend">${catLegend}</div>
         <canvas id="mapCv"></canvas>

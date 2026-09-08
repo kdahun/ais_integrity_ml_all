@@ -93,12 +93,31 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
                normal_cen: np.ndarray | None,
                judged_X: np.ndarray | None = None,
                judged_label: np.ndarray | None = None) -> dict:
-    """군집·참조 구름을 PCA 2차원으로 투영한 조감도 데이터 (웹 지도용).
+    """군집·참조 구름을 3차원으로 투영한 조감도 데이터 (웹 지도용).
 
     화면(투영) 거리 ≠ 원공간 거리 — 육안 확인용이며, 판정 수치는 서류철의
     nearest_categories(원공간 거리)를 쓴다.
+
+    투영 방식은 넷이다. 반환값 자체는 PCA 블록(예전과 같은 키)이고, 나머지는
+    "alt" 아래에 같은 키로 들어간다 — 화면은 방식만 바꿔 같은 코드로 그린다.
+
+        pca     선형. 참조 지도(정상+기존 카테고리)로 축을 정의하고 나머지는
+                투영만 한다 — 극단적으로 먼 Unknown 군집이 축을 지배해 기존
+                구조가 뭉개지는 것을 막는다. 설명분산이 있다.
+        kpca    비선형(RBF 커널 PCA). 축 정의·투영 규칙은 PCA 와 같다. 감마는
+                참조 점 쌍거리 중앙값의 역제곱(중앙값 휴리스틱).
+        isomap  비선형(측지 거리 보존 다양체). 축 정의·투영 규칙은 PCA 와 같다.
+        tsne    비선형(국소 이웃 보존). out-of-sample 투영이 없어 참조·Unknown·
+                판정·중심점을 <b>한 번에</b> 묻는다 — 그래서 이 방식만은 Unknown
+                이 축을 함께 정한다. 군집의 "덩어리"를 보기엔 좋고, 덩어리 사이의
+                거리·방향은 뜻이 없다.
+
+    같은 표본(같은 행·같은 순서)을 네 방식에 넣으므로 방식 간에 점이 1:1 로
+    대응한다. 비선형 셋은 하나가 죽어도 나머지는 남는다(error 로 기록).
     """
-    from sklearn.decomposition import PCA
+    from sklearn.decomposition import PCA, KernelPCA
+    from sklearn.manifold import Isomap, TSNE
+    from scipy.spatial.distance import pdist
 
     rng = np.random.default_rng(config.SEED)
 
@@ -113,34 +132,98 @@ def _build_map(Xref: np.ndarray, ref_lab: np.ndarray, label_cols: list[str],
     cat_is = {c: v for c, v in cat_is.items() if len(v)}
     u_is = {int(cid): pick(g.index.to_numpy(), 600 if cid == -1 else 400)
             for cid, g in store.groupby("cluster") if cid != -2}
-
-    # 축은 참조 지도(정상+기존 카테고리)만으로 정의 — 극단적으로 먼 Unknown
-    # 군집이 축을 지배해 기존 구조가 뭉개지는 것을 방지 (Unknown 은 투영만).
-    # 3성분: 웹 지도가 회전 가능한 3D 뷰라 세 번째 축까지 내보낸다.
-    pca = PCA(n_components=3, random_state=config.SEED).fit(np.vstack(
-        [Xref[normal_i], *(Xref[v] for v in cat_is.values())]))
-
-    def p2(a: np.ndarray) -> list:
-        return np.round(pca.transform(np.atleast_2d(a)), 2).tolist()
-
-    judged = {}
+    j_is = {}
     if judged_X is not None and len(judged_X):
         for lab_v in np.unique(judged_label):
-            li = pick(np.where(judged_label == lab_v)[0], 400)
-            judged[str(lab_v)] = p2(judged_X[li])
+            j_is[str(lab_v)] = pick(np.where(judged_label == lab_v)[0], 400)
 
-    return {
-        "explained": [round(float(v), 3) for v in pca.explained_variance_ratio_],
-        "ref_normal": p2(Xref[normal_i]),
-        "ref_cat": {c: p2(Xref[v]) for c, v in cat_is.items()},
-        "unknown": {str(c): p2(Xu[v]) for c, v in u_is.items()},
-        "judged": judged,
-        "centroids": {c: p2(v)[0] for c, v in centroids.items()},
-        "normal_centroid": p2(normal_cen)[0] if normal_cen is not None else None,
-        "cluster_centroids": {
-            f"D{cid + 1:04d}": p2(Xu[g.index.to_numpy()].mean(axis=0))[0]
-            for cid, g in store[store["cluster"] >= 0].groupby("cluster")},
-    }
+    # 투영할 점 묶음 — 방식마다 같은 점을 같은 순서로 (1:1 대응)
+    groups: list[tuple[str, np.ndarray]] = [("ref_normal", Xref[normal_i])]
+    groups += [(f"ref_cat:{c}", Xref[v]) for c, v in cat_is.items()]
+    groups += [(f"unknown:{c}", Xu[v]) for c, v in u_is.items()]
+    groups += [(f"judged:{k}", judged_X[v]) for k, v in j_is.items()]
+    groups += [(f"centroid:{c}", np.atleast_2d(v)) for c, v in centroids.items()]
+    if normal_cen is not None:
+        groups.append(("normal_centroid", np.atleast_2d(normal_cen)))
+    groups += [(f"cluster_centroid:D{cid + 1:04d}",
+                np.atleast_2d(Xu[g.index.to_numpy()].mean(axis=0)))
+               for cid, g in store[store["cluster"] >= 0].groupby("cluster")]
+
+    # 축은 참조 지도(정상+기존 카테고리)만으로 정의 — Unknown 은 투영만.
+    # 3성분: 웹 지도가 회전 가능한 3D 뷰라 세 번째 축까지 내보낸다.
+    fit_X = np.vstack([Xref[normal_i], *(Xref[v] for v in cat_is.values())])
+
+    def assemble(proj: dict[str, np.ndarray], explained) -> dict:
+        r = lambda a: np.round(a, 2).tolist()
+        out = {"explained": explained, "ref_normal": r(proj["ref_normal"]),
+               "ref_cat": {}, "unknown": {}, "judged": {}, "centroids": {},
+               "normal_centroid": None, "cluster_centroids": {}}
+        for name, a in proj.items():
+            kind, _, key = name.partition(":")
+            if kind == "ref_cat":            out["ref_cat"][key] = r(a)
+            elif kind == "unknown":          out["unknown"][key] = r(a)
+            elif kind == "judged":           out["judged"][key] = r(a)
+            elif kind == "centroid":         out["centroids"][key] = r(a)[0]
+            elif kind == "normal_centroid":  out["normal_centroid"] = r(a)[0]
+            elif kind == "cluster_centroid": out["cluster_centroids"][key] = r(a)[0]
+        return out
+
+    def fit_then_transform(model):
+        model.fit(fit_X)
+        return {name: model.transform(a) for name, a in groups}
+
+    # ── pca — 예전과 같은 표본·같은 시드·같은 결과 ────────────────────────────
+    pca = PCA(n_components=3, random_state=config.SEED)
+    base = assemble(fit_then_transform(pca),
+                    [round(float(v), 3) for v in pca.explained_variance_ratio_])
+
+    # ── 비선형 셋 — 하나가 죽어도 나머지는 남긴다 ────────────────────────────
+    alt: dict[str, dict] = {}
+
+    def add(key, fn):
+        try:
+            alt[key] = fn()
+        except Exception as e:                       # 표본이 너무 작거나 특이할 때
+            alt[key] = {"error": f"{type(e).__name__}: {e}"}
+
+    def _kpca():
+        sub = fit_X[rng.choice(len(fit_X), min(1500, len(fit_X)), replace=False)]
+        med = float(np.median(pdist(sub)))
+        gamma = 1.0 / (2 * med ** 2) if med > 0 else None
+        m = KernelPCA(n_components=3, kernel="rbf", gamma=gamma,
+                      random_state=config.SEED)
+        return assemble(fit_then_transform(m), None)
+
+    def _isomap():
+        k = max(5, min(15, len(fit_X) - 1))
+        return assemble(fit_then_transform(Isomap(n_neighbors=k, n_components=3)), None)
+
+    def _tsne():
+        allX = np.vstack([a for _, a in groups])
+        perp = max(5.0, min(30.0, (len(allX) - 1) / 3.0))
+        emb = TSNE(n_components=3, perplexity=perp, init="pca",
+                   random_state=config.SEED).fit_transform(allX)
+        proj, at = {}, 0
+        for name, a in groups:
+            proj[name] = emb[at:at + len(a)]; at += len(a)
+        return assemble(proj, None)
+
+    add("kpca", _kpca)
+    add("isomap", _isomap)
+    add("tsne", _tsne)
+
+    base["methods"] = [
+        {"key": "pca",    "label": "PCA",         "kind": "선형",
+         "note": "참조 지도로 축 정의 · 설명분산 있음"},
+        {"key": "kpca",   "label": "커널 PCA (RBF)", "kind": "비선형",
+         "note": "참조 지도로 축 정의 · 휜 구조를 편다"},
+        {"key": "isomap", "label": "Isomap",      "kind": "비선형",
+         "note": "참조 지도로 축 정의 · 측지 거리 보존"},
+        {"key": "tsne",   "label": "t-SNE",       "kind": "비선형",
+         "note": "전체를 한 번에 · 덩어리는 보이나 덩어리 간 거리는 무의미"},
+    ]
+    base["alt"] = alt
+    return base
 
 
 def build_dossiers(table: pd.DataFrame, store: pd.DataFrame, eng: Engine) -> list[dict]:

@@ -87,13 +87,31 @@ def state():
 
 
 @app.get("/api/map")
-def cluster_map():
-    """군집 조감도 — 참조 구름·Unknown 군집·중심점의 PCA 2D 투영."""
+def cluster_map(method: str = "pca"):
+    """군집 조감도 — 참조 구름·Unknown 군집·중심점의 3D 투영.
+
+    method 로 투영 방식을 고른다: pca(선형, 기본) · kpca · isomap · tsne(비선형).
+    run_cluster 가 네 방식을 미리 계산해 두므로 여기서는 고르기만 한다. 예전
+    dossiers.json(pca 뿐)도 그대로 읽힌다.
+    """
     d = dossiers()
-    if not d.get("map"):
-        raise HTTPException(404, "지도 데이터 없음 — scripts/run_cluster.py 를 "
+    base = d.get("map")
+    if not base:
+        raise HTTPException(404, "지도 데이터 없음 — scripts/knn/run_cluster.py 를 "
                                  "다시 실행하면 생성됩니다")
-    return {"map": d["map"], "eps": d["eps"], "noise_rate": d["noise_rate"]}
+    methods = base.get("methods") or [
+        {"key": "pca", "label": "PCA", "kind": "선형", "note": ""}]
+    if method == "pca":
+        block = {k: v for k, v in base.items() if k not in ("alt", "methods")}
+    else:
+        block = (base.get("alt") or {}).get(method)
+        if block is None:
+            raise HTTPException(404, f"없는 투영 방식 '{method}' — "
+                                     f"쓸 수 있는 것: {[m['key'] for m in methods]}")
+        if "error" in block:
+            raise HTTPException(422, f"'{method}' 투영이 실패했습니다: {block['error']}")
+    return {"map": block, "method": method, "methods": methods,
+            "eps": d["eps"], "noise_rate": d["noise_rate"]}
 
 
 @app.get("/api/dossier/{did}")
