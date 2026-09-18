@@ -23,3 +23,4 @@ tabulate>=0.9
 
 fastapi>=0.110           # 무결성 판정 콘솔
 uvicorn>=0.29
+openpyxl>=3.1             # manifest_to_xlsx — 생성기 산출을 메시지별 시트로 (엑셀 검토용)
