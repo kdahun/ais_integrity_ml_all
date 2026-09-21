@@ -178,17 +178,37 @@ def main() -> int:
     cols = column_order(keys)
     print(f"      {n:,}행 중 {kept:,}행 · 필드 {len(cols)}개 · 시트 {len(rows)}개")
 
-    with pd.ExcelWriter(out, engine="openpyxl") as xw:
+    # 스트리밍으로 쓴다 (openpyxl write_only). pandas.to_excel 은 시트 전체를 메모리에
+    # 만들었다가 마지막에 한 번에 저장하므로, 190만 행이면 17 GB 를 넘고 그동안 파일은
+    # 0 바이트다 — 사용자가 그 빈 파일을 열어 "형식이 잘못됐다"는 오류를 봤다(2026-09-21).
+    # 완성될 때까지는 .part 이름으로 쓰고 끝나면 바꾼다 — 최종 이름의 파일은 언제나 열린다.
+    from openpyxl import Workbook
+    from openpyxl.utils import get_column_letter
+
+    part_path = out.with_name(out.name + ".part")
+    wb = Workbook(write_only=True)
+    last_col = get_column_letter(len(cols))
+    try:
         for name in sorted(rows):
             df = to_frame(rows[name], cols)
-            parts = [df] if len(df) <= CHUNK else [df.iloc[i:i + CHUNK] for i in range(0, len(df), CHUNK)]
-            for j, part in enumerate(parts):
-                sheet = name if len(parts) == 1 else f"{name}_{chr(ord('a') + j)}"
-                part.to_excel(xw, sheet_name=sheet, index=False)
-                ws = xw.sheets[sheet]
-                ws.freeze_panes = "A2"                       # 헤더 고정
-                ws.auto_filter.ref = ws.dimensions            # 필터 버튼
-                print(f"  {sheet:10s} {len(part):>9,}행")
+            rows[name] = None                                 # 원본 dict 는 바로 놓는다
+            n_parts = max(1, -(-len(df) // CHUNK))
+            for j in range(n_parts):
+                part = df.iloc[j * CHUNK:(j + 1) * CHUNK]
+                sheet = name if n_parts == 1 else f"{name}_{chr(ord('a') + j)}"
+                ws = wb.create_sheet(sheet)
+                ws.freeze_panes = "A2"                                    # 헤더 고정
+                ws.auto_filter.ref = f"A1:{last_col}{len(part) + 1}"      # 필터 버튼
+                ws.append(cols)
+                for rec in part.itertuples(index=False, name=None):
+                    ws.append([None if (isinstance(v, float) and v != v) else v for v in rec])
+                print(f"  {sheet:10s} {len(part):>9,}행", flush=True)
+            del df
+        wb.save(part_path)
+    except BaseException:
+        part_path.unlink(missing_ok=True)                     # 미완성 파일은 남기지 않는다
+        raise
+    part_path.replace(out)
 
     print(f"\n저장 {out}  ({out.stat().st_size / 2**20:.1f} MB)")
     return 0
