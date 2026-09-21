@@ -20,6 +20,8 @@
   AIS_01 … AIS_23   msg_type 별. VDM(무선)·VDO(해안국 유선 사본)은 같은 시트에 두고
                     sentence_type 열로 가른다 — 같은 송신의 두 사본이라 나란히 봐야 한다.
   ASM_01 … ASM_07   !ABADM 의 ASM 메시지별. AIS 와 번호가 겹치므로 접두어로 구분한다.
+  ASM_ALL           ASM 전부를 한 시트에 — 주소지정 체인(Msg 3)과 그 ACK(Msg 5)은 시트가
+                    갈리는데, 한 배의 사슬을 시간순으로 읽으려면 섞여 있어야 한다.
   한 시트가 엑셀 한도(1,048,576행)를 넘으면 _a · _b … 로 쪼갠다 (ds_004 의 AIS_01 이
   1,043,966행이라 헤더까지 치면 걸린다).
 
@@ -79,6 +81,8 @@ def load(path: Path, mmsis: set[int] | None, received_only: bool):
             for k in r:
                 order.setdefault(k, None)
             rows[sheet_key(r)].append(r)
+            if r.get("link") == "ASM":
+                rows["ASM_ALL"].append(r)     # 종류를 섞어 한 배의 ASM 사슬을 시간순으로
             kept += 1
     return rows, list(order), n, kept
 
