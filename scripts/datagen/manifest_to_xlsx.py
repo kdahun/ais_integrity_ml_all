@@ -25,6 +25,11 @@
 
 열은 manifest 의 전 필드다. 앞쪽에 사슬을 읽을 때 늘 보는 열을 고정 순서로 두고,
 나머지는 manifest 등장 순서를 따른다. 없는 값은 빈칸이다.
+
+asm_comm_state(38비트 정수) 는 그대로는 못 읽으므로 바로 옆에 8개 필드(cs_tbc · cs_bid ·
+cs_si1~3 · cs_ns1~3)와 누적 예고 슬롯 세 개(cs_pred1~3)를 풀어 둔다 — MITDMA 정합성은
+cs_pred1/2/3 이 다음 세 블록의 vsi_slot 과, cs_ns1/2/3 이 그 블록의 asm_num_slots 과
+같은가로 본다 (2026-09-21).
 """
 from __future__ import annotations
 
@@ -78,14 +83,58 @@ def load(path: Path, mmsis: set[int] | None, received_only: bool):
     return rows, list(order), n, kept
 
 
+# MITDMA comm state 38비트 (ITU-R M.2092-2 Annex 3 Table 20) — 생성기 MitdmaCommState 와 같은 배치.
+#
+#   비트  34   30   22    20   12    10    2     0
+#         ├TBC─┼BID─┼SI1──┼NS1─┼SI2──┼NS2─┼SI3──┼NS3┤
+#          4    4    8     2    8     2    8     2
+#
+#   TBC  남은 블록 수 (블록마다 1 감소, 마지막이 1)     BID  이 블록 번호 (= asm_block_index)
+#   SIn  다음 n번째 전송까지 슬롯 간격 (20~255, 0=없음)  NSn  그 전송의 슬롯 수 (1~3)
+#
+# SI 는 <b>누적 참조</b>다 — 앞 SI 가 가리킨 슬롯이 다음 SI 의 기준이다 (AIS ITDMA 와 다르다).
+# 그래서 예고 슬롯을 cs_pred1/2/3 로 미리 계산해 둔다: 다음 세 블록의 vsi_slot 과 같아야 한다.
+# TBC=0 & NS1=0 은 주기 방송 모드 — SI1 이 SI2 의 상위 바이트(16비트 간격). 그 경우도 풀어 둔다.
+CS_COLS = ["cs_tbc", "cs_bid", "cs_si1", "cs_ns1", "cs_si2", "cs_ns2", "cs_si3", "cs_ns3",
+           "cs_pred1", "cs_pred2", "cs_pred3", "cs_mode"]
+
+
+def decode_comm_state(v, cur_slot):
+    if v is None or (isinstance(v, float) and v != v) or int(v) < 0:
+        return [None] * len(CS_COLS)
+    v = int(v)
+    tbc, bid = (v >> 34) & 0xF, (v >> 30) & 0xF
+    si1, ns1 = (v >> 22) & 0xFF, (v >> 20) & 0x3
+    si2, ns2 = (v >> 12) & 0xFF, (v >> 10) & 0x3
+    si3, ns3 = (v >> 2) & 0xFF, v & 0x3
+    if tbc == 0 and ns1 == 0:                       # 주기 방송 모드 — 16비트 간격 하나
+        gap = (si1 << 8) | si2
+        pred1 = (int(cur_slot) + gap) % 2250 if cur_slot == cur_slot else None
+        return [tbc, bid, si1, ns1, si2, ns2, si3, ns3, pred1, None, None, f"recurring(+{gap})"]
+    preds, base = [], int(cur_slot) if cur_slot == cur_slot else None
+    for si in (si1, si2, si3):
+        if si == 0 or base is None:
+            preds.append(None); continue
+        base = (base + si) % 2250
+        preds.append(base)
+    return [tbc, bid, si1, ns1, si2, ns2, si3, ns3, *preds, "chain"]
+
+
 def column_order(all_keys: list[str]) -> list[str]:
     front = [c for c in FRONT if c in all_keys]
     rest = [c for c in all_keys if c not in front]
-    return front + rest
+    cols = front + rest
+    if "asm_comm_state" in cols:                   # 풀어 쓴 열은 원본 바로 옆에
+        i = cols.index("asm_comm_state") + 1
+        cols = cols[:i] + CS_COLS + cols[i:]
+    return cols
 
 
 def to_frame(recs: list[dict], cols: list[str]) -> pd.DataFrame:
     df = pd.DataFrame.from_records(recs)
+    if "asm_comm_state" in df.columns:
+        dec = [decode_comm_state(v, s) for v, s in zip(df["asm_comm_state"], df["vsi_slot"])]
+        df[CS_COLS] = pd.DataFrame(dec, index=df.index, columns=CS_COLS)
     for c in cols:
         if c not in df.columns:
             df[c] = None
