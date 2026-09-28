@@ -32,6 +32,19 @@ asm_comm_state(38비트 정수) 는 그대로는 못 읽으므로 바로 옆에 
 cs_si1~3 · cs_ns1~3)와 누적 예고 슬롯 세 개(cs_pred1~3)를 풀어 둔다 — MITDMA 정합성은
 cs_pred1/2/3 이 다음 세 블록의 vsi_slot 과, cs_ns1/2/3 이 그 블록의 asm_num_slots 과
 같은가로 본다 (2026-09-21).
+
+AIS 쪽 comm state 도 푼다 (2026-09-28 사용자 요청 — "AIS 메시지 comm state 다 풀어줘").
+  manifest 의 slot_timeout·sub_message 는 생성기가 적어 준 값이라 sync 와 sub_message 의
+  뜻(timeout 에 따라 슬롯 오프셋/UTC 시:분/슬롯 번호/수신국 수)이 없고 ITDMA 필드도 없다.
+  그래서 nmea 원문의 19비트 comm state 를 직접 디코드해 slot_timeout 바로 옆에 둔다:
+    ais_cs_kind      SOTDMA | ITDMA
+    ais_cs_sync      0 UTC 직접 · 1 UTC 간접 · 2 기지국 · 3 다른 국
+    ais_cs_timeout   SOTDMA slot time-out (7→0)
+    ais_cs_sub_kind  timeout 0 → slot_offset · 1 → utc_hhmm · 2/4/6 → slot_number · 3/5/7 → received_stations
+    ais_cs_sub       그 값 (utc_hhmm 은 "HH:MM")
+    ais_cs_increment / ais_cs_slots / ais_cs_keep   ITDMA (Msg 3, 18/9 의 ITDMA 모드)
+  Msg 15/16/20/22/23 은 페이로드 필드 전부를 dec_<필드> 열로 푼다 (Msg 20 은 offset/number/
+  timeout/increment ×4 와 선언 슬롯 수 dec_declared_slots — 정상은 채널당 11).
 """
 from __future__ import annotations
 
@@ -55,6 +68,8 @@ CHUNK = EXCEL_MAX_ROWS - 1
 FRONT = [
     "mmsi", "vsi_time", "frame", "vsi_slot", "channel", "sentence_type", "msg_type",
     "received", "slot_timeout", "sub_message",
+    "ais_cs_kind", "ais_cs_sync", "ais_cs_timeout", "ais_cs_sub_kind", "ais_cs_sub",
+    "ais_cs_increment", "ais_cs_slots", "ais_cs_keep", "ais_cs_from",
     "asm_chain_id", "asm_block_index", "asm_announced_slot", "asm_num_slots", "asm_comm_state",
     "peer_mmsi", "anomaly_types", "station_role", "link", "site_id",
 ]
@@ -85,6 +100,92 @@ def load(path: Path, mmsis: set[int] | None, received_only: bool):
                 rows["ASM_ALL"].append(r)     # 종류를 섞어 한 배의 ASM 사슬을 시간순으로
             kept += 1
     return rows, list(order), n, kept
+
+
+# ── AIS comm state (ITU-R M.1371 §3.3.7) — nmea 원문에서 직접 푼다 ─────────────────
+AIS_CS_COLS = ["ais_cs_kind", "ais_cs_sync", "ais_cs_timeout", "ais_cs_sub_kind", "ais_cs_sub",
+               "ais_cs_increment", "ais_cs_slots", "ais_cs_keep", "ais_cs_from"]
+SOTDMA_TYPES = {1, 2, 4, 11}          # 19비트 SOTDMA 고정
+ITDMA_TYPES = {3}                     # 19비트 ITDMA 고정
+FLAG_TYPES = {9, 18}                  # comm state selector 비트로 갈림 (0 SOTDMA · 1 ITDMA)
+DEC_TYPES = {15, 16, 20, 22, 23}      # 페이로드 필드 전부를 dec_* 로
+SUB_KIND = {0: "slot_offset", 1: "utc_hhmm", 2: "slot_number", 3: "received_stations",
+            4: "slot_number", 5: "received_stations", 6: "slot_number", 7: "received_stations"}
+
+
+def _decode_nmea(nmea: str):
+    """pyais 로 한 송신(다중 문장 포함)을 dict 로. 실패하면 None."""
+    from pyais import decode
+    try:
+        parts = [x for x in nmea.split("\r\n") if x]
+        return decode(*parts).asdict()
+    except Exception:
+        return None
+
+
+def ais_comm_state(msg_type: int, d: dict | None):
+    if not d or "radio" not in d or d["radio"] is None:
+        return [None] * len(AIS_CS_COLS)
+    r = int(d["radio"])
+    if msg_type in SOTDMA_TYPES:
+        itdma = False
+    elif msg_type in ITDMA_TYPES:
+        itdma = True
+    elif msg_type in FLAG_TYPES:
+        itdma = bool((r >> 19) & 0x1)          # Msg 9/18 은 20비트 — 맨 앞 1비트가 selector
+        r &= 0x7FFFF
+    else:
+        return [None] * len(AIS_CS_COLS)
+    sync = (r >> 17) & 0x3
+    if itdma:
+        inc, slots, keep = (r >> 4) & 0x1FFF, (r >> 1) & 0x7, r & 0x1
+        return ["ITDMA", sync, None, None, None, inc, slots, keep, "nmea"]
+    tmo, sub = (r >> 14) & 0x7, r & 0x3FFF
+    kind = SUB_KIND[tmo]
+    val = f"{(sub >> 9) & 0x1F:02d}:{(sub >> 2) & 0x3F:02d}" if tmo == 1 else sub
+    return ["SOTDMA", sync, tmo, kind, val, None, None, None, "nmea"]
+
+
+def ais_comm_state_from_manifest(msg_type: int, slot_timeout, sub_message):
+    """nmea 가 없는 행(생성기는 유실된 선박 Msg 1/3/5 의 NMEA 를 만들지 않는다)은 manifest 의
+    slot_timeout·sub_message 로 채운다. sync 는 알 수 없고, Msg 3 은 sub_message 가 increment 다."""
+    if slot_timeout is None or slot_timeout != slot_timeout:
+        return [None] * len(AIS_CS_COLS)
+    tmo = int(slot_timeout)
+    sub = None if sub_message is None or sub_message != sub_message else int(sub_message)
+    if msg_type in ITDMA_TYPES:
+        return ["ITDMA", None, None, None, None, sub, None, None, "manifest"]
+    if msg_type in SOTDMA_TYPES:
+        kind = SUB_KIND.get(tmo)
+        val = (f"{(sub >> 9) & 0x1F:02d}:{(sub >> 2) & 0x3F:02d}" if (tmo == 1 and sub is not None) else sub)
+        return ["SOTDMA", None, tmo, kind, val, None, None, None, "manifest"]
+    return [None] * len(AIS_CS_COLS)
+
+
+def _m20_declared(d: dict) -> int:
+    """Msg 20 이 선언한 슬롯 수 — 블록마다 offset 부터 number 칸씩 increment 간격으로 프레임 끝까지."""
+    n = 0
+    for i in (1, 2, 3, 4):
+        num, inc = d.get(f"number{i}") or 0, d.get(f"increment{i}") or 0
+        if not num:
+            continue
+        base = d.get(f"offset{i}") or 0
+        while base < 2250:
+            n += num
+            if not inc:
+                break
+            base += inc
+    return n
+
+
+def payload_fields(msg_type: int, d: dict | None) -> dict:
+    """Msg 15/16/20/22/23 의 페이로드 필드를 dec_* 로."""
+    if not d or msg_type not in DEC_TYPES:
+        return {}
+    out = {f"dec_{k}": v for k, v in d.items() if k not in ("msg_type", "repeat", "mmsi", "spare", "spare_1", "spare_2")}
+    if msg_type == 20:
+        out["dec_declared_slots"] = _m20_declared(d)
+    return {k: (str(v) if isinstance(v, (bytes, bytearray)) else v) for k, v in out.items()}
 
 
 # MITDMA comm state 38비트 (ITU-R M.2092-2 Annex 3 Table 20) — 생성기 MitdmaCommState 와 같은 배치.
@@ -136,13 +237,35 @@ def column_order(all_keys: list[str]) -> list[str]:
 
 def to_frame(recs: list[dict], cols: list[str]) -> pd.DataFrame:
     df = pd.DataFrame.from_records(recs)
+    if "msg_type" in df.columns and (df.get("link") == "AIS").any():
+        types = df["msg_type"].fillna(0).astype(int)
+        is_ais = df["link"] == "AIS"
+        has_nmea = df["nmea"].notna() if "nmea" in df.columns else pd.Series(False, index=df.index)
+        need = is_ais & types.isin(SOTDMA_TYPES | ITDMA_TYPES | FLAG_TYPES | DEC_TYPES) & has_nmea
+        dec = {i: _decode_nmea(df.at[i, "nmea"]) for i in df.index[need]}
+        cs = []
+        for i in df.index:
+            t = int(types[i])
+            row = ais_comm_state(t, dec.get(i)) if need[i] else [None] * len(AIS_CS_COLS)
+            if row[0] is None and is_ais[i] and t in (SOTDMA_TYPES | ITDMA_TYPES):
+                row = ais_comm_state_from_manifest(t, df.at[i, "slot_timeout"] if "slot_timeout" in df else None,
+                                                   df.at[i, "sub_message"] if "sub_message" in df else None)
+            cs.append(row)
+        df[AIS_CS_COLS] = pd.DataFrame(cs, index=df.index, columns=AIS_CS_COLS)
+        if dec:
+            extra = {i: payload_fields(int(types[i]), dec[i]) for i in dec}
+            if any(extra.values()):
+                ex = pd.DataFrame.from_dict(extra, orient="index")
+                for c in ex.columns:
+                    df[c] = ex[c]
     if "asm_comm_state" in df.columns:
         dec = [decode_comm_state(v, s) for v, s in zip(df["asm_comm_state"], df["vsi_slot"])]
         df[CS_COLS] = pd.DataFrame(dec, index=df.index, columns=CS_COLS)
     for c in cols:
         if c not in df.columns:
             df[c] = None
-    df = df[cols]
+    tail = [c for c in df.columns if c not in cols]          # dec_* 처럼 시트마다 다른 열
+    df = df[cols + sorted(tail)]
     # 리스트 값(anomaly_types · vessel_labels)은 엑셀에 못 들어간다 — '|' 로 잇는다
     for c in df.columns:
         if df[c].map(lambda v: isinstance(v, list)).any():
@@ -191,7 +314,6 @@ def main() -> int:
 
     part_path = out.with_name(out.name + ".part")
     wb = Workbook(write_only=True)
-    last_col = get_column_letter(len(cols))
     try:
         for name in sorted(rows):
             df = to_frame(rows[name], cols)
@@ -202,8 +324,8 @@ def main() -> int:
                 sheet = name if n_parts == 1 else f"{name}_{chr(ord('a') + j)}"
                 ws = wb.create_sheet(sheet)
                 ws.freeze_panes = "A2"                                    # 헤더 고정
-                ws.auto_filter.ref = f"A1:{last_col}{len(part) + 1}"      # 필터 버튼
-                ws.append(cols)
+                ws.auto_filter.ref = f"A1:{get_column_letter(len(part.columns))}{len(part) + 1}"
+                ws.append(list(part.columns))
                 for rec in part.itertuples(index=False, name=None):
                     ws.append([None if (isinstance(v, float) and v != v) else v for v in rec])
                 print(f"  {sheet:10s} {len(part):>9,}행", flush=True)
