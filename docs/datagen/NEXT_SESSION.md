@@ -2,6 +2,55 @@
 
 > 작성 2026-08-24 · 갱신 2026-08-26(AIS 라벨 수리 — RESULTS §13).
 
+## ⓪ 2026-09-28 생성기 로직 통일 1단계 — 내일 검토할 것 (최신)
+
+**무엇을 했나.** 생성기(integrity_msg_generator)의 헤드리스 배치가 GUI 판단 로직을 다시
+써서 틀렸던 것(Msg 20 예약 선언 1,272~3,329슬롯, timeout 항상 7, 수신국 수 0, Msg 15 형식,
+Msg 10 응답 종류, 벽시계 유입, Msg 16 미송신, 22/23 매 프레임)을 **GUI 로직 하나로 통일**했다.
+개발자 B 가 브랜치 `refactor/shared-control-logic` 에 커밋 7개로 작업했고, ds_005 를 만들었다.
+
+| 무엇 | 어디 |
+|---|---|
+| 지시서 (결정·범위·트리거·응답 규칙·완료 조건) | 생성기 `docs/refactor/2026-09-28-shared-control-logic.md` |
+| **변경 정리 (검토자용, 파일:줄)** | 생성기 `docs/refactor/2026-09-28-CHANGES.md` ← 이것부터 읽을 것 |
+| 메시지별 이슈 분석 + 결정 기록 | Notion `사내 프로젝트/(무결성)/미결정 사항/B 생성기 — 메시지별 이슈` |
+| 사칭 시나리오 재설계 (별도 단계로 미룸) | Notion `미결정 사항` B8 |
+
+**코디네이터가 확인한 것 (2026-09-28 저녁).**
+- 생성기 테스트 전부 통과(`mvnw test`), 리팩터링 전 GUI 페이로드 기준값 20건을 공용 클래스가
+  바이트 단위로 재현.
+- ds_005 를 pyais 로 독립 디코드: Msg 20 국·채널당 선언 슬롯 = **11** (ds_004 는 1,272~3,329),
+  timeout 프레임마다 7→6→…→0, Msg 15 는 선박에 3+5 / 기지국에 4 요청, Msg 10 에 기지국은
+  Msg 4 로 응답, Msg 4/11 연도 전부 2020, 기지국 같은 자리 중복 0, 트리거 건수 설정 ±20% 안.
+- **ml_all 을 고치지 않고** ds_005 → TXT → `ais_datagen_s1` 적재 → `verify_load` 100% 일치
+  (AIS 566,642 · ASM 288,618). 엑셀(`manifest_to_xlsx.py`)도 그대로 읽힘.
+- 룰엔진 `run_rules.py --since "2020-03-09 09:00" --until "2020-03-10 09:00"` 을 `--no-fatdma`
+  **없이** 실행 → 결과는 아래 "룰엔진 메모리" 줄.
+- 엑셀에 AIS comm state 열 추가 (`ais_cs_*`: sync·timeout·sub_message 뜻과 값, ITDMA
+  increment·slots·keep, 출처 nmea/manifest) 와 Msg 15/16/20/22/23 페이로드 열(`dec_*`).
+  `output/datagen/xlsx/ds_004.xlsx` 를 새 열로 다시 만들어 둠 (415 MB). ds_005 는 아직 안 만듦.
+
+**내일 사용자가 볼 것.**
+1. 생성기 `CHANGES.md` §3 — GUI 동작이 바뀐 유일한 지점(Msg 15 응답 Msg 3/5 의 채널을 질의
+   채널로 강제, 코디네이터 결정)이 괜찮은지.
+2. **GUI 를 켜서 버튼별로 한 번씩** (Msg 16/22/23/15/6/10/12) 눌러 보기 — 워커는 Swing 환경이
+   없어 이 확인을 못 했다. 특히 Quartz JobDataMap 에 `PlannedTx` 를 싣는 경로.
+3. ds_005 엑셀 — `./venv/Scripts/python.exe scripts/datagen/manifest_to_xlsx.py ds_005`
+   (전체는 30분·400MB. 먼저 `--mmsi 4403102 4403103 4400103` 로 기지국만 보는 것을 권장).
+4. `CHANGES.md` §9 의 남은 문제: 위치 보고 장부 충돌 24,923건(리팩터링 전 26,005건, 선박
+   TDMA = 2단계), 사칭 Msg 4/20 timeout 상수 7, GUI 원장의 채널 무시.
+5. 브랜치를 `feat/data-gen` 에 합칠지. 합치기 전에는 GUI 확인(2)이 먼저다.
+
+**2단계 후보.** 선박 TDMA(Msg 1/3 슬롯 선택·ITDMA)와 Msg 16 에 대한 선박 할당 모드·Msg 2,
+사칭 시나리오 재설계, `FATDMA=observed` 재현.
+
+**환경 메모.** ds_005 는 `ais_datagen_s1` 에 ds_004 와 함께 있다(날짜 겹치지 않음, 03-09 09:00
+KST ~). 옛 벌별 TXT 폴더(`data/datagen/ds_003`, `ds_004`)가 적재기의 고아 폴더 검사에 걸려
+`data/datagen_old/` 로 옮겨 두었다(삭제 안 함). `src/aisint/data_cache/*.parquet` 24개는
+`data/datagen_old/data_cache_backup_20260928/` 에 백업(룰엔진이 캐시를 지우는 버릇 때문).
+
+룰엔진 메모리: **통과.** `--since 2020-03-09 --until 2020-03-11` (ds_005 하루, KST) 을 FATDMA 켠 채 완주 — df 566,642 · events 586,329 · 위반 메시지 61,493 (10.85%), 파이썬 최대 17.8 GB. ds_004 는 같은 조건에서 26 GB 를 넘어 죽었다(Msg 20 선언 펼치기). 17.8 GB 는 enrich 단계의 기존 사용량이라 Msg 20 몫은 사라졌다. ⚠ `--since/--until` 에 공백·콜론이 들어가면 캐시 파일명이 깨져 죽는다 — 날짜만 줄 것. ⚠ 룰엔진이 `src/aisint/data_cache/*.parquet` 를 실행마다 전부 지운다 — 백업에서 되돌려 놓았다.
+
 ## ⓪ 2026-08-26 라벨 수리 (최신)
 
 발표 ③의 진단을 처방으로 옮겼다 — **오탐의 몸통은 위반 코드끼리의 오염**
