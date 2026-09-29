@@ -63,6 +63,14 @@ JOIN ais_messages m ON m.id = t.source_id
 WHERE m.src_file = ANY(%s)
 """
 
+# Msg 2(할당 모드 위치 보고 — Msg 1 과 필드가 같다)는 이 분기 이후에 적재한 DB 에만
+# 테이블이 있다. 구 DB 에서도 돌아가도록 있을 때만 union 에 끼운다.
+MSG2_EXISTS_SQL = "SELECT to_regclass('ais_msg_2')"
+MSG2_BRANCH = """  UNION ALL
+  SELECT source_id, mmsi, 2, recv_time, vsi_hour, vsi_minute,
+         vsi_second, vsi_slot, vsi_rssi, vsi_snr FROM ais_msg_2
+"""
+
 SRC_SQL = "SELECT DISTINCT src_file FROM ais_messages WHERE src_file LIKE %s"
 
 # ── ASM ─────────────────────────────────────────────────────────────
@@ -118,7 +126,7 @@ def load_truth(path: Path) -> tuple[dict, dict]:
             # 옛 manifest 에는 link 가 없다 — 그때는 전부 AIS 였다
             if d.get("link", "AIS") == "ASM":
                 asm[key] = d
-            elif d["msg_type"] in (1, 3):
+            elif d["msg_type"] in (1, 2, 3):
                 ais[key] = d
     return ais, asm
 
@@ -194,21 +202,25 @@ def main() -> int:
 
     print(f"정답지: {man}")
     truth, asm_truth = load_truth(man)
-    print(f"  AIS Msg 1·3 수신분 {len(truth):,}행"
+    print(f"  AIS Msg 1·2·3 수신분 {len(truth):,}행"
           + (f" · ASM 수신분 {len(asm_truth):,}행" if asm_truth else ""))
 
     conn = psycopg2.connect(**dbconf.dsn())
     with conn.cursor() as c0:
         c0.execute(SRC_SQL, (f"%/{a.run_id}_%",))
         files = [r[0] for r in c0.fetchall()]
+        c0.execute(MSG2_EXISTS_SQL)
+        has_msg2 = c0.fetchone()[0] is not None
     if not files:
         print(f"\033[31m✗ DB 에 {a.run_id} 의 파일이 없다\033[0m")
         return 1
     print(f"  대상 파일 {len(files)}개")
 
+    sql = (SQL.replace("FROM ais_msg_3\n", "FROM ais_msg_3\n" + MSG2_BRANCH, 1)
+           if has_msg2 else SQL)
     cur = conn.cursor(name="verify")     # 서버 커서 — 64만 행을 한 번에 안 올린다
     cur.itersize = 50_000
-    cur.execute(SQL, (files,))
+    cur.execute(sql, (files,))
 
     st = Counter()
     for (mmsi, slot, rssi, snr, mtype, sent, ch,

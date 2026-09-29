@@ -109,7 +109,8 @@ def _frame(a: str) -> str:
 
 
 # 위경도는 v_vsi 에 없다. 위치를 싣는 타입만 모아 source_id 로 붙인다.
-# (정보스키마 확인 결과 lon/lat 을 가진 것은 이 여덟 개다)
+# (정보스키마 확인 결과 lon/lat 을 가진 것은 이 여덟 개다. Msg 2 는 테이블이 있는
+#  DB 에서만 _pos_union() 이 뒤에 끼운다 — 구 DB 에는 ais_msg_2 가 없다)
 _POS = """
     SELECT source_id, lon, lat FROM ais_msg_1
     UNION ALL SELECT source_id, lon, lat FROM ais_msg_3
@@ -251,6 +252,27 @@ _RADIO_UNION = """
     UNION ALL
     SELECT source_id, radio FROM ais_msg_18 WHERE recv_time >= :lo AND recv_time < :hi
 """
+
+
+# ── Msg 2(할당 모드 위치 보고) — Msg 1 과 필드·SOTDMA comm state 가 같다 ──────
+# ais_msg_2 는 2026-09-29 분기 이후에 적재한 DB 에만 있다. 구 DB(재적재 전)에서도
+# 뷰어가 열리도록, 테이블이 있을 때만 union 에 끼운다. 판정이 아니라 표시 경로라
+# 없으면 그 열이 비는 것뿐 — 행 자체는 v_vsi 로 이미 보인다.
+@functools.lru_cache(maxsize=1)
+def _has_msg2() -> bool:
+    return bool(read_sql("SELECT to_regclass('ais_msg_2') IS NOT NULL AS b")["b"].iloc[0])
+
+
+def _pos_union() -> str:
+    return _POS + ("    UNION ALL SELECT source_id, lon, lat FROM ais_msg_2\n"
+                   if _has_msg2() else "")
+
+
+def _radio_union() -> str:
+    return _RADIO_UNION + (
+        "    UNION ALL\n"
+        "    SELECT source_id, radio FROM ais_msg_2  WHERE recv_time >= :lo AND recv_time < :hi\n"
+        if _has_msg2() else "")
 
 CS_NONE = "해당 없음"
 CS_RECEIVED = "수신국 수"
@@ -463,8 +485,8 @@ def frame_rows(site_id: int | None, frame, links=LINKS) -> pd.DataFrame:
                    m.ais_raw, m.vsi_raw, rd.radio
             FROM v_vsi v
             JOIN ais_messages m ON m.id = v.source_id
-            LEFT JOIN ({_POS}) p ON p.source_id = v.source_id
-            LEFT JOIN ({_RADIO_UNION}) rd ON rd.source_id = v.source_id
+            LEFT JOIN ({_pos_union()}) p ON p.source_id = v.source_id
+            LEFT JOIN ({_radio_union()}) rd ON rd.source_id = v.source_id
             WHERE {_site_clause('m')} AND v.recv_time >= :lo AND v.recv_time < :hi
               AND v.vsi_slot IS NOT NULL AND {_frame('v')} = :frame
         """, p))
@@ -1164,8 +1186,8 @@ def _window_rows_once(site_id: int | None, start, end, links=LINKS) -> pd.DataFr
                    m.ais_raw, m.vsi_raw, rd.radio
             FROM v_vsi v
             JOIN ais_messages m ON m.id = v.source_id
-            LEFT JOIN ({_POS}) p ON p.source_id = v.source_id
-            LEFT JOIN ({_RADIO_UNION}) rd ON rd.source_id = v.source_id
+            LEFT JOIN ({_pos_union()}) p ON p.source_id = v.source_id
+            LEFT JOIN ({_radio_union()}) rd ON rd.source_id = v.source_id
             WHERE {_site_clause('m')} AND v.recv_time >= :lo AND v.recv_time < :hi
               AND v.vsi_slot IS NOT NULL
         """, p))
