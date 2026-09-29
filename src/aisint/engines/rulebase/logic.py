@@ -7,7 +7,7 @@
 
 검증 대상
   1. 보고주기: ITU-R M.1371-6 Table 1 (Class A). SOG/항해상태/변침여부 → 기대 간격.
-  2. Type 1 SOTDMA 슬롯 체인: 같은 슬롯 반복(timeout-1) / 슬롯 교체 예고(timeout=0).
+  2. Type 1/2 SOTDMA 슬롯 체인: 같은 슬롯 반복(timeout-1) / 슬롯 교체 예고(timeout=0).
   * num_slots(ITDMA) 검증은 이번 버전 제외.
   * 시각은 vsi_time(정밀 UTC 기반) 사용.
 """
@@ -31,7 +31,11 @@ import pandas as pd
 #  12: 시간축을 라인 타임스탬프 기준으로 — 시각 미동기 수신기(여수)가 VSI 에
 #      센티널(24:60:60)을, FSR 에 어긋난 내부 시계(호텔 −10h17m)를 적는다.
 #      vsi_time 은 hour<24 가드로 recv_time 폴백, FSR frame 은 (recv−30초)의 분.
-LOGIC_VERSION = 12
+#  13: Msg 2(할당 모드 위치 보고)를 Msg 1 과 같은 SOTDMA 위치 보고로 취급 —
+#      로드 SQL·슬롯 체인·유실·침범이 msg_type ∈ {1,2} 를 본다. 실해역에는
+#      Msg 2 가 없어 판정 결과는 불변이지만, 생성 데이터 DB 에서 같은 지문으로
+#      다른 결과가 나올 수 있어 캐시를 가른다.
+LOGIC_VERSION = 13
 
 # sentinel
 HEADING_NA = 511
@@ -136,7 +140,7 @@ def _circular_diff(a, b):
 
 # ── enrich (무거움, 오차/배율 무관) ──────────────────────────
 def enrich_vessel(df: pd.DataFrame) -> pd.DataFrame:
-    """한 MMSI(Type1+3, vsi_time 오름차순)에 오차/배율 무관한 계산 컬럼 추가.
+    """한 MMSI(Type1/2/3, vsi_time 오름차순)에 오차/배율 무관한 계산 컬럼 추가.
 
     추가 컬럼:
       changing_course, expected_interval, actual_gap,     (보고주기)
@@ -192,7 +196,7 @@ def _achieved_ratio_floor(df: pd.DataFrame) -> np.ndarray:
 
 
 def _enrich_slot_chain(df: pd.DataFrame):
-    """Type 1 슬롯 체인을 '프레임 인덱스 + 슬롯번호' 이산 검증으로 채운다(제자리 수정).
+    """Type 1/2 슬롯 체인을 '프레임 인덱스 + 슬롯번호' 이산 검증으로 채운다(제자리 수정).
 
     수신시각 60초 근접이 아니라 frame(=UTC분) 단위로 '다음 프레임'을 찾으므로
     서브초 지터에 영향받지 않는다 → 슬롯 검증에 허용오차가 필요 없다.
@@ -221,7 +225,8 @@ def _enrich_slot_chain(df: pd.DataFrame):
 
     # 슬롯 계산은 vsi_slot 이 관측된 행만 — VSI 짝이 없는 행(수신 종료 직전 등)은
     # 슬롯을 모르므로 점유표·체인 판정에서 빼되, present(수신 여부)에는 그대로 쓴다.
-    t1_mask = (df["msg_type"].values == 1) & df["vsi_slot"].notna().values
+    # Msg 2 는 Msg 1 과 같은 SOTDMA comm state 라 같은 체인 검증을 받는다.
+    t1_mask = np.isin(df["msg_type"].values, (1, 2)) & df["vsi_slot"].notna().values
     if not t1_mask.any():
         df["chain_kind"] = kind; df["slot_num_bad"] = num_bad
         df["chain_heard_next"] = heard_next; df["chain_slot_matched"] = slot_matched
@@ -238,7 +243,7 @@ def _enrich_slot_chain(df: pd.DataFrame):
     present = set()
     for i in range(n):
         present.add((ch_all[i], frame[i]))
-    # (채널, 프레임) → {슬롯: timeout}  (Type1 만; 슬롯 점유 확인용)
+    # (채널, 프레임) → {슬롯: timeout}  (Type1/2 만; 슬롯 점유 확인용)
     t1_slots: dict = {}
     for i in np.where(t1_mask)[0]:
         t1_slots.setdefault((ch_all[i], frame[i]), {})[int(df["vsi_slot"].values[i])] = \
@@ -315,7 +320,7 @@ def build_loss_layer(df: pd.DataFrame) -> pd.DataFrame:
     반환 columns: mmsi, channel, slot, frame, est_rssi(양옆 평균), gap_frames
     """
     cols = ["site_id", "mmsi", "channel", "slot", "frame", "est_rssi", "gap_frames"]
-    t1 = df[(df["msg_type"] == 1) & df["slot_timeout"].notna()
+    t1 = df[df["msg_type"].isin((1, 2)) & df["slot_timeout"].notna()
             & df["vsi_slot"].notna() & df["channel"].isin(["A", "B"])]
     if t1.empty:
         return pd.DataFrame(columns=cols)
@@ -375,7 +380,7 @@ def detect_intrusions(df: pd.DataFrame, losses: pd.DataFrame = None) -> pd.DataF
             "res_kind", "victim_slot_prev", "victim_rssi", "victim_dist",
             "intruder", "intruder_rssi", "intruder_dist", "f_returns",
             "victim_rssi_after", "victim_proven"]
-    t1 = df[(df["msg_type"] == 1) & df["slot_timeout"].notna()
+    t1 = df[df["msg_type"].isin((1, 2)) & df["slot_timeout"].notna()
             & df["vsi_slot"].notna() & df["channel"].isin(["A", "B"])]
     if t1.empty:
         return pd.DataFrame(columns=cols)

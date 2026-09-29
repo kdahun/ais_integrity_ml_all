@@ -41,7 +41,7 @@ import psycopg2  # noqa: E402
 
 from aisint.core.enrich import enrich  # noqa: E402
 from aisint.core.features import build_features  # noqa: E402
-from aisint.core.ingest import LOAD_SQL, SITES_SQL  # noqa: E402
+from aisint.core.ingest import SITES_SQL, load_sql  # noqa: E402
 from aisint.engines.threat import rules as threat_rules  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
@@ -123,7 +123,8 @@ def filter_sites(df: pd.DataFrame, sites: pd.DataFrame) -> pd.DataFrame:
 
 def load_db() -> tuple[pd.DataFrame, pd.DataFrame]:
     with psycopg2.connect(**_dsn) as conn:
-        df = pd.read_sql(LOAD_SQL, conn)
+        # load_sql: ais_msg_2 가 있는 DB 에서는 Msg 2(할당 모드)도 함께 읽는다
+        df = pd.read_sql(load_sql(conn), conn)
         sites = pd.read_sql(SITES_SQL, conn)
         df = filter_sites(df, sites)
         if _WIN.since:
@@ -259,7 +260,8 @@ def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
     # test 선박으로 이전되지 않는다 (v2 재학습에서 실측 — valid F1 0.98 인데
     # test 검출 13.8%).
     flood_row = feat["slots_in_frame"] > 50
-    to_stream = (d.msg_type == 1) & d.slot_timeout.notna() & ~flood_row
+    # msg 1·2 — Msg 2(할당 모드)도 같은 SOTDMA comm state 를 싣는다(규칙과 같은 전제)
+    to_stream = d.msg_type.isin((1, 2)) & d.slot_timeout.notna() & ~flood_row
     hi = pd.Series(np.where(to_stream, (d.slot_timeout >= 3).astype(float), np.nan),
                    index=d.index)
     feat["timeout_hi_40"] = hi.groupby(d.mmsi).transform(
@@ -296,7 +298,7 @@ def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
     # 규칙(slot_reselect_out_of_si)과 같은 <b>t0 행만의 스트림</b>에서 창을 굴린다.
     # 전체 행 스트림에서 굴리면 창 16 에 t0 행이 두어 개뿐이라 통계가 무너진다
     # (v2 재학습에서 실측 — valid F1 0.29).
-    zero = (d.slot_timeout == 0) & d.sub_message.notna() & (d.msg_type == 1)
+    zero = (d.slot_timeout == 0) & d.sub_message.notna() & d.msg_type.isin((1, 2))
     spf = d.groupby(["mmsi", "frame"])["vsi_slot"].transform("nunique") \
         .groupby(d.mmsi).transform("median")
     ni = 2250.0 / spf.clip(lower=1)

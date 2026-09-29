@@ -344,11 +344,15 @@ def load_dynamic_positions(mmsis: list[int] | None = None,
         params["sites"] = [int(x) for x in sites]
     where_sql = " AND ".join(where)
 
+    # Msg 2(할당 모드)는 실해역 DB 에 테이블 자체가 없다 — 있는 DB 에서만 합친다.
+    pos_tables = [("ais_msg_1", 1), ("ais_msg_3", 3)]
+    if not run_query("SELECT to_regclass('ais_msg_2') IS NULL AS missing").iloc[0, 0]:
+        pos_tables.insert(1, ("ais_msg_2", 2))
     union = " UNION ALL ".join(
         f"""SELECT source_id, {_VSI_TIME_EXPR} AS vsi_time, recv_time, mmsi,
                    {mt} AS msg_type, lon, lat, vsi_rssi, vsi_snr
             FROM {tbl}"""
-        for tbl, mt in (("ais_msg_1", 1), ("ais_msg_3", 3)))
+        for tbl, mt in pos_tables)
     return run_query(
         f"""
         SELECT t.source_id, t.vsi_time, t.recv_time, t.mmsi, t.msg_type,

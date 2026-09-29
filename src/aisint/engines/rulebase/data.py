@@ -53,11 +53,47 @@ WHERE t.vsi_slot IS NOT NULL
 ORDER BY t.mmsi, vsi_time
 """
 
+# ── Msg 2(할당 모드 위치 보고) — Msg 1 과 필드·comm state 가 같고 ID 만 2 다 ──
+# 실해역 DB(ais_analysis_db)에는 ais_msg_2 테이블이 없다(실측에 Msg 2 가 한 건도
+# 없어 원본 적재기가 만들지 않았다). 그래서 SQL 에 못 박지 않고, 테이블이 있는
+# DB(생성 데이터)에서만 아래 분기를 끼워 넣는다 — 실해역 경로는 문자 그대로
+# 기존과 같은 SQL 이라 v8 판정이 변하지 않는다(골든 테스트 전제).
+_MSG2_EXISTS_SQL = "SELECT to_regclass('ais_msg_2')"
+
+_LOAD_MSG2_BRANCH = """  UNION ALL
+  SELECT source_id, mmsi, 2, recv_time, vsi_hour, vsi_minute, vsi_second,
+         vsi_slot, slot_timeout, sub_message, speed, status, heading, course,
+         vsi_rssi, vsi_snr, lon, lat
+  FROM ais_msg_2
+"""
+
+
+def _has_msg2(conn) -> bool:
+    return conn.execute(text(_MSG2_EXISTS_SQL)).scalar() is not None
+
+
+def _load_sql(conn) -> str:
+    """현재 _LOAD_SQL(run_rules.narrow 가 패치했을 수 있다)에 Msg 2 분기를 끼운다."""
+    sql = _LOAD_SQL
+    if _has_msg2(conn):
+        sql = sql.replace("  FROM ais_msg_1\n", "  FROM ais_msg_1\n" + _LOAD_MSG2_BRANCH, 1)
+    return sql
+
+
 # 데이터가 바뀌면 캐시 키가 달라지도록 하는 지문. ais_fsr 도 잡음층에 쓰이므로 포함한다.
 _FINGERPRINT_SQL = """
 SELECT (SELECT count(*) FROM ais_msg_1) + (SELECT count(*) FROM ais_msg_3)
          + (SELECT count(*) FROM ais_fsr) AS n,
        greatest((SELECT max(recv_time) FROM ais_msg_1),
+                (SELECT max(recv_time) FROM ais_msg_3)) AS t
+"""
+
+# ais_msg_2 가 있는 DB 용 지문 — Msg 2 행이 들어오거나 늘어나면 캐시가 무효화돼야 한다.
+_FINGERPRINT_SQL_MSG2 = """
+SELECT (SELECT count(*) FROM ais_msg_1) + (SELECT count(*) FROM ais_msg_2)
+         + (SELECT count(*) FROM ais_msg_3) + (SELECT count(*) FROM ais_fsr) AS n,
+       greatest((SELECT max(recv_time) FROM ais_msg_1),
+                (SELECT max(recv_time) FROM ais_msg_2),
                 (SELECT max(recv_time) FROM ais_msg_3)) AS t
 """
 
@@ -155,7 +191,8 @@ def segment_summary(df: pd.DataFrame) -> pd.DataFrame:
 def _cache_key() -> str:
     eng = get_engine()
     with eng.connect() as conn:
-        n, t = conn.execute(text(_FINGERPRINT_SQL)).one()
+        fp = _FINGERPRINT_SQL_MSG2 if _has_msg2(conn) else _FINGERPRINT_SQL
+        n, t = conn.execute(text(fp)).one()
     return f"v{logic.LOGIC_VERSION}_{n}_{pd.Timestamp(t):%Y%m%d%H%M%S}"
 
 
@@ -277,7 +314,7 @@ def _precompute(key: str) -> tuple[pd.DataFrame, ...]:
     """SQL 로드 → enrich → 잡음층 → 침범 탐지. parquet 저장 후 반환."""
     eng = get_engine()
     with eng.connect() as conn:
-        df = pd.read_sql(text(_LOAD_SQL), conn)
+        df = pd.read_sql(text(_load_sql(conn)), conn)
         sites = pd.read_sql(text(_SITES_SQL), conn)
         fsr = pd.read_sql(text(_FSR_SQL), conn)
         slots = pd.read_sql(text(_FRAME_SLOTS_SQL), conn)
@@ -419,16 +456,16 @@ def frame_slice(view: dict, frame) -> pd.DataFrame:
 def predict_reservations(enriched: pd.DataFrame) -> pd.DataFrame:
     """우리 슬롯 체인 로직으로 '다음 프레임에 예약된 슬롯'을 예측한다.
 
-    SOTDMA 규칙(Type 1)
+    SOTDMA 규칙(Type 1/2 — Msg 2 는 할당 모드일 뿐 comm state 규칙이 같다)
       timeout ≥ 1 → 다음 프레임에도 **같은 슬롯**을 쓴다
       timeout = 0 → sub_message 가 다음 슬롯까지의 offset. (slot+offset)%2250 을 예약
 
     columns=[site_id, channel, target(예약된 프레임), pred_res]
 
-    한계: Type 1 만 계산한다. Type 3(ITDMA)·4·18 등도 자기 슬롯을 예약하므로
+    한계: Type 1/2 만 계산한다. Type 3(ITDMA)·4·18 등도 자기 슬롯을 예약하므로
     FSR 의 ext_res(모든 타입의 예약 총합)보다 구조적으로 작게 나온다.
     """
-    t1 = enriched[(enriched["msg_type"] == 1)
+    t1 = enriched[enriched["msg_type"].isin((1, 2))
                   & enriched["slot_timeout"].notna()
                   & enriched["vsi_slot"].notna()
                   & enriched["channel"].isin(["A", "B"])].copy()

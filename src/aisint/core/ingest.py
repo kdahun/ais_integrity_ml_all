@@ -47,10 +47,33 @@ ORDER BY t.mmsi, vsi_time
 """
 SITES_SQL = "SELECT id AS site_id, code, name, lat, lon FROM rx_sites ORDER BY id"
 
+# Msg 2(할당 모드 위치 보고) — Msg 1 과 필드·SOTDMA comm state 가 같고 ID 만 2 다.
+# 실해역 DB(ais_analysis_db)에는 ais_msg_2 테이블이 없다(실측에 Msg 2 가 없어 원본
+# 적재기가 만들지 않았다). 그래서 LOAD_SQL 에 못 박지 않고, 테이블이 있는 DB
+# (생성 데이터)에서만 load_sql() 이 아래 분기를 끼운다 — 실해역 경로는 기존과
+# 문자 그대로 같은 SQL 이라 골든 테스트 기준이 유지된다.
+MSG2_EXISTS_SQL = "SELECT to_regclass('ais_msg_2')"
+LOAD_MSG2_BRANCH = """  UNION ALL
+  SELECT source_id, mmsi, 2, recv_time, vsi_hour, vsi_minute, vsi_second,
+         vsi_slot, slot_timeout, sub_message, speed, status, heading, course,
+         vsi_rssi, vsi_snr, lon, lat
+  FROM ais_msg_2
+"""
+
+
+def load_sql(conn) -> str:
+    """접속한 DB 에 맞는 로드 SQL — ais_msg_2 가 있으면 Msg 2 분기를 포함한다."""
+    with conn.cursor() as cur:
+        cur.execute(MSG2_EXISTS_SQL)
+        has2 = cur.fetchone()[0] is not None
+    if not has2:
+        return LOAD_SQL
+    return LOAD_SQL.replace("  FROM ais_msg_1\n", "  FROM ais_msg_1\n" + LOAD_MSG2_BRANCH, 1)
+
 
 def load_db() -> tuple[pd.DataFrame, pd.DataFrame]:
     with psycopg2.connect(**config.db_dsn()) as conn:
-        df = pd.read_sql(LOAD_SQL, conn)
+        df = pd.read_sql(load_sql(conn), conn)
         sites = pd.read_sql(SITES_SQL, conn)
     df["vsi_time"] = pd.to_datetime(df["vsi_time"])
     return df, sites

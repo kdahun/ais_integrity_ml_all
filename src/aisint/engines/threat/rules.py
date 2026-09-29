@@ -26,6 +26,13 @@ fix_v5 측정으로 이 제외가 리콜을 깎지 않음을 확인했다(홍수
 나머지는 문턱이 필요하다. 문턱은 `THRESHOLDS` 에 모아 두고 정답지로 잰다
 (측정 스크립트: scripts/datagen/score_threat.py).
 
+## Msg 2 (2026-09-29)
+
+Msg 2(할당 모드 위치 보고)는 Msg 1 과 필드·SOTDMA comm state 가 같고 ID 만 2 다.
+위치 보고 선택은 (1, 2, 3), SOTDMA comm state 규칙(slot_timeout·sub_message)은
+(1, 2) 를 본다. 라벨 코드 목록(CODES)은 그대로다 — 정답지가 메시지 종류가 아니라
+행동으로 라벨하므로 Msg 2 행도 같은 코드로 떨어진다.
+
 ## 왜 TIMEOUT_DIST_BAD · RI_DIST_BAD 를 새로 만드나
 
 룰베이스(동결 v8)의 같은 계열 규칙은 실측 전제(같은 슬롯 연속 두 프레임 등)가
@@ -101,7 +108,7 @@ def _empty(df: pd.DataFrame) -> pd.Series:
     return pd.Series(False, index=df.index)
 
 
-def _by_vessel(df: pd.DataFrame, mmsis, types=(1, 3)) -> pd.Series:
+def _by_vessel(df: pd.DataFrame, mmsis, types=(1, 2, 3)) -> pd.Series:
     """이 MMSI 들의 해당 타입 메시지 전부를 양성으로 친다.
 
     선박의 <b>성격</b>을 판정하는 규칙(가짜 선박·고정 송신기·위치 조작)은 그 배의
@@ -201,7 +208,7 @@ def ghost_fleet(df: pd.DataFrame, thr: dict) -> pd.Series:
     전부가 '신규'로 보인다 — 그 프레임을 무리 출현으로 치면 우연히 재적이 짧았던
     정상 배가 유령이 된다(fix_v5 오탐 3척 전부가 이 경우였다).
     """
-    ship = df[(df.mmsi >= SHIP_MMSI_MIN) & df.msg_type.isin((1, 3))]
+    ship = df[(df.mmsi >= SHIP_MMSI_MIN) & df.msg_type.isin((1, 2, 3))]
     if ship.empty:
         return _empty(df)
     span = ship.groupby("mmsi")["frame"].agg(["min", "max"])
@@ -235,7 +242,7 @@ def spoof_position(df: pd.DataFrame, thr: dict,
     유령 판정 선박은 뺀다 — 가짜 궤적의 운동학 불일치는 좌표 조작이 아니라
     가짜 선박의 성질이고, 정답지도 GHOST_FLEET 로만 라벨한다.
     """
-    d = df[df.msg_type.isin((1, 3)) & df.lat.notna() & df.lon.notna()]
+    d = df[df.msg_type.isin((1, 2, 3)) & df.lat.notna() & df.lon.notna()]
     if exclude_mmsi:
         d = d[~d.mmsi.isin(exclude_mmsi)]
     d = d.sort_values(["mmsi", "vsi_time"]).drop_duplicates(subset=["mmsi", "frame"])
@@ -271,7 +278,7 @@ def spoof_static_tx(df: pd.DataFrame, thr: dict) -> pd.Series:
     보인다(fix_v5 오탐의 99.8% 가 홍수 행이었다). 프레임당 한 점을 뽑아 20프레임
     (20분) 창의 표준편차를 보고, 평평한 창에 든 프레임의 행 전부를 양성으로 친다.
     """
-    d = df[df.vsi_rssi.notna() & df.msg_type.isin((1, 3))]
+    d = df[df.vsi_rssi.notna() & df.msg_type.isin((1, 2, 3))]
     if d.empty:
         return _empty(df)
     w = thr["static_window"]
@@ -287,7 +294,7 @@ def spoof_static_tx(df: pd.DataFrame, thr: dict) -> pd.Series:
         flat |= flat_end.shift(-k, fill_value=False) & (same == same.shift(-k))
     bad_pairs = set(map(tuple, fr.loc[flat, ["mmsi", "frame"]].values))
     pair = pd.Series(list(zip(df.mmsi, df.frame)), index=df.index)
-    return pair.isin(bad_pairs) & df.vsi_rssi.notna() & df.msg_type.isin((1, 3))
+    return pair.isin(bad_pairs) & df.vsi_rssi.notna() & df.msg_type.isin((1, 2, 3))
 
 
 def on_land_rule(df: pd.DataFrame, thr: dict,
@@ -303,7 +310,7 @@ def on_land_rule(df: pd.DataFrame, thr: dict,
     송신이 아니고, 정답지도 ON_LAND 로 라벨하지 않는다.
     """
     m = df.lat.notna() & df.lon.notna() & (df.mmsi >= SHIP_MMSI_MIN) \
-        & df.msg_type.isin((1, 3))
+        & df.msg_type.isin((1, 2, 3))
     out = _empty(df)
     if not m.any():
         return out
@@ -333,11 +340,11 @@ def slot_reselect_out_of_si(df: pd.DataFrame, thr: dict) -> pd.Series:
 
     NI 는 그 배의 프레임당 점유 슬롯 수로 추정한다(NI = 2250/Rr).
     """
-    d = df[(df.msg_type == 1) & df.vsi_slot.notna() & df.sub_message.notna()
+    d = df[df.msg_type.isin((1, 2)) & df.vsi_slot.notna() & df.sub_message.notna()
            & (df.slot_timeout == 0)].sort_values(["mmsi", "vsi_time"])
     if d.empty:
         return _empty(df)
-    spf = df[df.msg_type.isin((1, 3))].groupby(["mmsi", "frame"])["vsi_slot"] \
+    spf = df[df.msg_type.isin((1, 2, 3))].groupby(["mmsi", "frame"])["vsi_slot"] \
         .nunique().groupby("mmsi").median()
     ni = 2250.0 / d.mmsi.map(spf).clip(lower=1)
     dev = (d.sub_message.astype(int) - 2250).abs()
@@ -365,7 +372,7 @@ def slot_sync_offset_dist(df: pd.DataFrame, thr: dict,
     양성은 그 배의 전 메시지지만 <b>홍수 프레임 행은 뺀다</b> — 정답지가 그 행을
     SLOT_FLOOD 로만 라벨하기 때문이다(fix_v5 오탐의 95%).
     """
-    d = df[(df.msg_type == 1) & df.slot_timeout.isin((2, 4, 6))
+    d = df[df.msg_type.isin((1, 2)) & df.slot_timeout.isin((2, 4, 6))
            & df.sub_message.notna() & df.vsi_slot.notna()]
     if d.empty:
         return _empty(df)
@@ -400,7 +407,7 @@ def timeout_dist_bad(df: pd.DataFrame, thr: dict,
     실으므로(피기백) 위반 구간 행의 일부에만 정답 라벨이 있다. 선박·구간 단위로는
     fix_v5 에서 정밀 100%/검출 85% 를 확인했다.
     """
-    d = df[(df.msg_type == 1) & df.slot_timeout.notna()]
+    d = df[df.msg_type.isin((1, 2)) & df.slot_timeout.notna()]
     if drop is not None:
         d = d[~drop.reindex(d.index, fill_value=False)]
     d = d.sort_values(["mmsi", "vsi_time"])
@@ -429,7 +436,7 @@ def ri_dist_bad(df: pd.DataFrame, thr: dict,
     방식과 어긋나 검출률 2.7% 에 그친다 — 그래서 분포 기반 코드를 새로 만든다
     (TIMEOUT_DIST_BAD 와 같은 정례). 홍수 프레임·유령 선박은 뺀다.
     """
-    d = df[df.msg_type.isin((1, 3))]
+    d = df[df.msg_type.isin((1, 2, 3))]
     if exclude_mmsi:
         d = d[~d.mmsi.isin(exclude_mmsi)]
     if drop is not None:

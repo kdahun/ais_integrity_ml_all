@@ -29,13 +29,13 @@ VESSEL_MMSI_MIN = 100_000_000     # 9자리 = 선박국. 그 미만은 기지국
 
 @st.cache_resource(show_spinner="슬롯 점유 테이블 준비 중...")
 def _occupancy() -> pd.DataFrame:
-    """Type1 슬롯 점유: [site_id, channel, slot, frame, mmsi, timeout, run_start].
+    """Type1/2 슬롯 점유: [site_id, channel, slot, frame, mmsi, timeout, run_start].
 
     run_start = 같은 (site,ch,slot,mmsi)의 연속 프레임 체인이 시작된 프레임.
     R1-3 선착순('먼저 예약한 사람이 임자') 판정의 기준 시각이다.
     """
     df = d1.get_bundle()["enriched"]
-    t1 = df[(df["msg_type"] == 1) & df["slot_timeout"].notna()
+    t1 = df[df["msg_type"].isin((1, 2)) & df["slot_timeout"].notna()
             & df["vsi_slot"].notna() & df["channel"].isin(AB)]
     occ = pd.DataFrame({
         "site_id": t1["site_id"].values, "channel": t1["channel"].values,
