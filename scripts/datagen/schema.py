@@ -15,7 +15,7 @@ A = S.ASM_TABLE          # "asm_messages" — ASM(!ABADM) 원문 층
 # ── ais_messages: 원문 한 줄(또는 VDM+VSI 한 쌍) = 한 행 ──────────────
 CREATE_TABLE = f"""
 CREATE TABLE IF NOT EXISTS {T} (
-    -- 대리 키. ais_msg_* 20개가 source_id 로 이 값을 참조한다.
+    -- 대리 키. ais_msg_* 21개가 source_id 로 이 값을 참조한다.
     -- 재적재하면 새로 발급되므로 타입별 테이블도 함께 다시 만들어야 한다.
     id        BIGSERIAL PRIMARY KEY,
 

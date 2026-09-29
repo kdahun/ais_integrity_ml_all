@@ -4,8 +4,8 @@ ais_parse_by_type.ipynb 의 로직을 그대로 옮긴 것으로, load_ais_raw.p
 같은 트랜잭션 안에서 호출한다. 적재와 파싱이 갈라져 있으면 한쪽만 돌린 채로
 분석에 들어가는 사고가 나기 때문이다.
 
-- 대상 19종 (1,3,4,5,6,7,8,9,10,11,12,13,14,15,18,19,20,21 + 24는 Part A/B 로 분리)
-- radio 필드: sync_state 는 공통 분해. SOTDMA 상세(slot_timeout/sub_message)는 type 1,
+- 대상 20종 (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,18,19,20,21 + 24는 Part A/B 로 분리)
+- radio 필드: sync_state 는 공통 분해. SOTDMA 상세(slot_timeout/sub_message)는 type 1·2,
   ITDMA 상세(slot_increment/num_slots/keep_flag)는 type 3 에서만 분해한다.
 - 각 테이블은 source_id 로 ais_messages.id 를 참조한다.
 
@@ -57,8 +57,15 @@ _MMSI4 = [  # type 7 / 13 공통 (binary/safety ack)
     ("mmsi3", "INTEGER"), ("mmsiseq3", "SMALLINT"), ("mmsi4", "INTEGER"), ("mmsiseq4", "SMALLINT"),
 ]
 
+# Msg 1 과 Msg 2 가 공유하는 SOTDMA 위치 보고 스키마. Msg 2(할당 모드 위치 보고)는
+# 필드가 Msg 1 과 완전히 같고 Message ID 만 2 다 (ITU-R M.1371-5 §3.3.6: 할당 모드의
+# Class A 는 Msg 1 대신 2 를 쓴다). comm state 도 같은 SOTDMA 19비트다.
+_SOTDMA_POS = _POS_A + [("sync_state", "SMALLINT"), ("slot_timeout", "SMALLINT"),
+                        ("sub_message", "INTEGER")]
+
 TYPE_SCHEMAS = {
-    1: _POS_A + [("sync_state", "SMALLINT"), ("slot_timeout", "SMALLINT"), ("sub_message", "INTEGER")],
+    1: _SOTDMA_POS,
+    2: _SOTDMA_POS,
     3: _POS_A + [("sync_state", "SMALLINT"), ("slot_increment", "INTEGER"), ("num_slots", "SMALLINT"), ("keep_flag", "BOOLEAN")],
     4: _BASE_TIME + [("sync_state", "SMALLINT")],
     5: [
@@ -254,7 +261,7 @@ def parse_vsi_fields(vsi):
 def parse_comm_state(radio, msg_type):
     r = int(radio)
     sync_state = (r >> 17) & 0x3
-    if msg_type == 1:
+    if msg_type in (1, 2):                 # Msg 2 는 Msg 1 과 같은 SOTDMA comm state
         return {"sync_state": sync_state, "slot_timeout": (r >> 14) & 0x7, "sub_message": r & 0x3FFF}
     if msg_type == 3:
         return {"sync_state": sync_state, "slot_increment": (r >> 5) & 0x1FFF,
@@ -289,7 +296,7 @@ def parse_row(source_id, recv_time, ais_raw, vsi_raw):
     row.update(parse_vsi_fields(vsi_raw) if vsi_raw else {k: None for k in _VSI_KEYS})
     for col, _ in schema:
         row[col] = decoded.get(col)
-    if msg_type in (1, 3, 4, 9, 11, 18) and "radio" in decoded:
+    if msg_type in (1, 2, 3, 4, 9, 11, 18) and "radio" in decoded:
         row.update(parse_comm_state(decoded["radio"], msg_type))
     return table_key, row
 

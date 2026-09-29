@@ -339,7 +339,7 @@ def load(sites: list[str] | None = None, rebuild: bool = False,
             _prepare(cur, rebuild)               # 비우기/스키마 정리 (모드에 따라 갈림)
             cur.execute(Q.CREATE_FSR)            # 업데이트 모드에서 ais_fsr 이 처음 생기는 경우
             cur.execute(Q.CREATE_ASM)            # 〃 asm_messages
-            P.create_tables(cur)                 # 타입 테이블 20개 (있으면 그대로 둔다)
+            P.create_tables(cur)                 # 타입 테이블 21개 (있으면 그대로 둔다)
             P.create_asm_tables(cur)             # asm_msg_1·3·5·7
             P.create_view(cur)                   # 타입 테이블에 의존하는 v_vsi 되살리기
 
