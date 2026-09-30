@@ -64,6 +64,20 @@ def apply_window(df, since, until, col="vsi_time"):
               f"{n0:,} → {len(df):,}행")
     return df
 
+def load_context(since, until) -> dict:
+    """판정 표 밖의 자료(2026-09-30 사칭·무허가 룰) — 같은 판정 구간으로 자른다.
+
+    msg20 은 기지국 재원 불일치(예약 배치), msg5 는 정적 정보 사칭, sites 는 RSSI
+    거리 모델의 기준점(site 1)이다. 없는 것은 None — 그 근거만 꺼진다.
+    """
+    ctx = {"sites": data.load_sites()}
+    m20 = data.load_msg20_blocks()
+    ctx["msg20"] = apply_window(m20, since, until) if m20 is not None else None
+    m5 = data.load_msg5()
+    ctx["msg5"] = apply_window(m5, since, until) if m5 is not None else None
+    return ctx
+
+
 def main() -> int:
     print(f"DB   {_dsn['user']}@{_dsn['host']}/{_dsn['dbname']}")
     a = add_window_args(argparse.ArgumentParser(
@@ -72,7 +86,7 @@ def main() -> int:
     df = apply_window(df, a.since, a.until)
     print(f"조회 {len(df):,}행 · 타입 {sorted(df.msg_type.unique())}")
 
-    flags = rules.detect_all(df)
+    flags = rules.detect_all(df, ctx=load_context(a.since, a.until))
     out = pd.concat([df[META], flags], axis=1)
     OUT.mkdir(parents=True, exist_ok=True)
     out.to_parquet(OUT / "threat_df.parquet", index=False)

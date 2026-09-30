@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -43,6 +44,11 @@ CODE_TO_CRITERION = {
     "SLOT_SYNC_OFFSET_DIST":     "SLOT_SYNC_OFFSET",
     "TIMEOUT_DIST_BAD":          "TIMEOUT_OUT_OF_RANGE",
     "RI_DIST_BAD":               "RI_TOO_FAST",
+    # 2026-09-30 신설
+    "SPOOF_BASE_STATION:FOREIGN": "SPOOF_BASE_STATION:FOREIGN",
+    "UNAUTH_ASSIGNMENT":         "UNAUTH_ASSIGNMENT",
+    "UNAUTH_CHANNEL_MGMT":       "UNAUTH_CHANNEL_MGMT",
+    "UNAUTH_RESERVATION":        "UNAUTH_RESERVATION",
 }
 
 # 조인 키. VDO 는 VSI 가 없어 slot 이 비므로 슬롯을 뺀 키를 쓴다.
@@ -92,8 +98,10 @@ def main() -> int:
     rows = []
     for code, crit in CODE_TO_CRITERION.items():
         pred = m[code].fillna(False).to_numpy()
-        # 정답지의 라벨 목록에 이 기준이 들어 있는가 (SPOOF_POSITION:* 세부는 상위로 접는다)
-        act = lab.str.contains(rf"(?:^|\|){crit}(?::|\||$)", regex=True).to_numpy()
+        # 정답지의 라벨 목록에 이 기준이 <b>정확히</b> 들어 있는가. 옛 벌의 세부 라벨
+        # (SPOOF_POSITION:*)은 load_truth 의 별칭이 이미 새 이름으로 옮겼으므로 접지
+        # 않는다 — 접으면 SPOOF_BASE_STATION 이 :FOREIGN 까지 집어 두 라벨이 섞인다.
+        act = lab.str.contains(rf"(?:^|\|){re.escape(crit)}(?:\||$)", regex=True).to_numpy()
         tp = int((pred & act).sum()); fp = int((pred & ~act).sum())
         fn = int((~pred & act).sum())
         rows.append({
@@ -102,15 +110,18 @@ def main() -> int:
             "tp": tp, "fp": fp, "fn": fn,
             "recall": tp / act.sum() if act.sum() else None,
             "precision": tp / pred.sum() if pred.sum() else None,
+            "f1": 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None,
         })
 
-    print(f"  {'코드':28s} {'정답':>9s} {'판정':>9s} {'검출률':>7s} {'정밀도':>7s}")
+    print(f"  {'코드':28s} {'정답':>9s} {'판정':>9s} {'검출률':>7s} {'정밀도':>7s} {'F1':>7s}")
     for r in rows:
         rc = f"{r['recall']*100:6.1f}%" if r["recall"] is not None else "     —"
         pr = f"{r['precision']*100:6.1f}%" if r["precision"] is not None else "     —"
-        ok = (r["recall"] or 0) >= 0.7 and (r["precision"] or 0) >= 0.5
+        f1 = f"{r['f1']*100:6.1f}%" if r["f1"] is not None else "     —"
+        # 합격선: 라벨별 F1 ≥ 85% (사용자 결정 2026-09-30)
+        ok = (r["f1"] or 0) >= 0.85
         print(f"{'✓ ' if ok else '✗ '}{r['code']:26s} {r['actual']:>9,} "
-              f"{r['pred']:>9,} {rc} {pr}")
+              f"{r['pred']:>9,} {rc} {pr} {f1}")
 
     a.out.write_text(json.dumps(rows, ensure_ascii=False, indent=2))
     print(f"\n저장: {a.out}")

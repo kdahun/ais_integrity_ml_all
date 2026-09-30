@@ -77,6 +77,21 @@ THRESHOLDS = {
     "ri_fast_factor": 0.5,           # 보고 간격이 공칭의 이 비율보다 짧으면 과속
     "ri_window": 60,                 # 과속 비율을 보는 이동창(건)
     "ri_rate": 0.5,                  # 창 안 과속 비율이 이 이상이면 위반
+    # ── 2026-09-30 사칭·무허가 (지시서 §2 (b)~(d)) ──
+    # VDO 짝 허용오차(초). 진짜 송신의 VDM↔VDO 시각 차는 ds_006 최대 4 ms, 사칭 행은
+    # 최소 24 ms 였다 — 옛 0.5 초는 사칭 행 31.5% 를 남의 VDO 에 짝지었다.
+    "vdo_tol_s": 0.01,
+    "station_pos_km": 2.0,           # Msg 4 좌표가 화이트리스트 좌표에서 이만큼 벗어나면 재원 불일치
+    "m20_rare_share": 0.01,          # 그 국 Msg 20 중 이 비율 미만으로만 나온 예약 배치 = 재원 불일치
+    "rssi_resid_db": 4.0,            # 평균 잔차가 이만큼 벗어나고
+    "rssi_resid_se": 2.5,            # …표준오차의 이 배 이상일 때만 (행 σ≈10 dB)
+    # 기지국 RSSI 근거(②)는 기본 꺼짐 — 실해역 3일치에서 문턱 4/6/8/10 dB 에 1,065/631/109/94행
+    # 오탐(실제 기지국 세기가 1시간 평균으로도 출렁임), ds_006 에서 정답 0건. VDO 대조가 생성
+    # 데이터의 사칭을 전부 잡는다. ds_007 에서 VDO 가 놓치는 사칭이 있으면 다시 잰다.
+    "station_rssi_enabled": False,
+    "station_rssi_min_n": 25,        # 기지국 RSSI 창의 최소 행 수
+    "station_rssi_window": "60min",  # 기지국 RSSI 이동창
+    "reservation_min_frames": 3,     # Msg 4 없는 Msg 20 이 이 프레임 수 이상 반복되면 예약 점거
 }
 
 # 2026-09-30 사칭·무허가 개명(지시서 §1): CONTROL_UNAUTHORIZED_MMSI→UNAUTH_BASE_STATION,
@@ -95,16 +110,35 @@ CODES = [
     "SLOT_SYNC_OFFSET_DIST",
     "TIMEOUT_DIST_BAD",
     "RI_DIST_BAD",
+    # 2026-09-30 신설 (지시서 §2 (b)(c))
+    "SPOOF_BASE_STATION:FOREIGN",
+    "UNAUTH_ASSIGNMENT",
+    "UNAUTH_CHANNEL_MGMT",
+    "UNAUTH_RESERVATION",
 ]
 
-# 기지국 전용 메시지. 선박이 쏘면 권한 없는 송신이다
-BASE_ONLY_MSG = (4, 20, 22, 23)
+# 기지국 전용 메시지. 선박이 쏘면 권한 없는 송신이다 (16 = 할당 명령, 2026-09-30 추가)
+BASE_ONLY_MSG = (4, 16, 20, 22, 23)
+# 선박 형식 MMSI 의 기지국 메시지 → 라벨 세분 (msg_type 로 가른다, 지시서 §2-6)
+UNAUTH_LABEL_BY_MSG = {4: "UNAUTH_BASE_STATION", 20: "UNAUTH_BASE_STATION",
+                       16: "UNAUTH_ASSIGNMENT",
+                       22: "UNAUTH_CHANNEL_MGMT", 23: "UNAUTH_CHANNEL_MGMT"}
 # 질의 계열 — 상대의 응답 슬롯을 태우는 것이 목적인 공격에 쓰인다
 QUERY_MSG = (6, 10, 12, 15)
 # 그 질의에 대한 응답. 공격이 태우는 자원은 이쪽이다
 RESPONSE_MSG = (7, 11, 13)
 # 기지국 MMSI 는 00MID**** — 앞 두 자리가 0 이라 정수로는 8자리 이하가 된다
 SHIP_MMSI_MIN = 10_000_000
+
+
+def is_base_format(mmsi: pd.Series) -> pd.Series:
+    """해안국 형식 MMSI(00 + MID 201~775 + 4자리)인가.
+
+    `mmsi < SHIP_MMSI_MIN` 만으로는 MMSI 0(무효·미설정)까지 들어온다 — 실해역에서
+    0 이 1,642행이나 "관할 밖 기지국"으로 걸렸다. MID 범위(ITU MID 표)로 좁힌다.
+    """
+    mid = mmsi // 10_000
+    return (mmsi < SHIP_MMSI_MIN) & mid.between(201, 775)
 
 
 def _empty(df: pd.DataFrame) -> pd.Series:
@@ -129,40 +163,252 @@ def _flood_frame(df: pd.DataFrame, thr: dict) -> pd.Series:
 
 # ── 위협 1 · 비인가 제어 ────────────────────────────────────────────
 def control_unauthorized_mmsi(df: pd.DataFrame) -> pd.Series:
-    """기지국 전용 메시지를 선박 대역 MMSI 가 쐈다. 결정적."""
-    return df.msg_type.isin(BASE_ONLY_MSG) & (df.mmsi >= SHIP_MMSI_MIN)
+    """기지국 전용 메시지(4/16/20/22/23)를 선박 대역 MMSI 가 쐈다. 결정적.
+
+    라벨 세분은 `unauth_by_msg` 가 한다 — 이 함수는 그 합집합(판정 근거)이다.
+    """
+    return (df.msg_type.isin(BASE_ONLY_MSG) & (df.mmsi >= SHIP_MMSI_MIN)
+            & _vdm(df))
 
 
-def control_spoof_station(df: pd.DataFrame) -> pd.Series:
-    """해안국 VDM 은 있는데 유선 사본(VDO)이 없다. 결정적.
+def _vdm(df: pd.DataFrame) -> pd.Series:
+    """무선 수신본만. VDO 는 유선 사본이라 "무선으로 관측된 송신"이 아니다."""
+    if "sentence_type" not in df.columns:
+        return pd.Series(True, index=df.index)
+    return df.sentence_type.fillna("VDM") == "VDM"
+
+
+def unauth_by_msg(df: pd.DataFrame, thr: dict) -> dict[str, pd.Series]:
+    """선박 형식 MMSI 의 기지국 메시지 → 라벨 넷으로 가른다 (서로소).
+
+        Msg 4 / 20   UNAUTH_BASE_STATION   가짜 기지국 (U1)
+        Msg 16       UNAUTH_ASSIGNMENT     가짜 할당 명령 (U2)
+        Msg 22 / 23  UNAUTH_CHANNEL_MGMT   가짜 채널 관리 (U3)
+        Msg 20 (Msg 4 없이 ≥3 프레임)  UNAUTH_RESERVATION  예약 점거 (U4)
+
+    U4 는 "Msg 4 없는 Msg 20" 이다 — 정상 기지국은 Msg 4(자기 위치·시각)를 늘
+    함께 방송하므로, Msg 20 만 되풀이하는 선박 MMSI 는 자원 점거 말고 할 일이 없다.
+    그 MMSI 의 Msg 20 행은 UNAUTH_BASE_STATION 대신 UNAUTH_RESERVATION 으로 간다.
+    """
+    hit = control_unauthorized_mmsi(df)
+    out = {c: _empty(df) for c in ("UNAUTH_BASE_STATION", "UNAUTH_ASSIGNMENT",
+                                   "UNAUTH_CHANNEL_MGMT", "UNAUTH_RESERVATION")}
+    if not hit.any():
+        return out
+    for mt, code in UNAUTH_LABEL_BY_MSG.items():
+        out[code] |= hit & (df.msg_type == mt)
+
+    # 예약 점거: 이 MMSI 가 Msg 4 를 한 번도 안 냈고 Msg 20 을 ≥ N 프레임 냈다
+    ship = df[hit]
+    n4 = ship[ship.msg_type == 4].groupby("mmsi").size()
+    f20 = ship[ship.msg_type == 20].groupby("mmsi")["frame"].nunique()
+    squat = set(f20.index[(f20 >= thr["reservation_min_frames"])
+                          & (n4.reindex(f20.index).fillna(0) == 0)])
+    if squat:
+        r = hit & (df.msg_type == 20) & df.mmsi.isin(squat)
+        out["UNAUTH_RESERVATION"] |= r
+        out["UNAUTH_BASE_STATION"] &= ~r
+    return out
+
+
+def spoof_base_station_foreign(df: pd.DataFrame, wl: pd.DataFrame | None) -> pd.Series:
+    """기지국 형식 MMSI 인데 화이트리스트에 없거나 adjacent=0 — 관할 밖 국의 송신.
+
+    관할 밖 국의 전파는 이 수신소에 물리적으로 닿지 않으므로, 그 MMSI 가 <b>들리는
+    것 자체</b>가 사칭 증거다(사용자 결정 B, 2026-09-30). 화이트리스트가 없으면 끈다.
+    """
+    if wl is None:
+        return _empty(df)
+    ok = set(wl.mmsi[wl.adjacent == 1])
+    return is_base_format(df.mmsi) & ~df.mmsi.isin(ok) & _vdm(df)
+
+
+def _vdo_unmatched(df: pd.DataFrame, thr: dict) -> pd.Series:
+    """해안국 VDM 인데 같은 국의 유선 사본(VDO)에 짝이 없다.
 
     진짜 해안국은 무선(VDM)과 상위 운영국으로 올라간 사본(VDO)이 1:1 로 남는다.
     사칭 송신기는 VDM 만 남긴다 — 그 국이 실제로 쏜 적이 없기 때문이다.
 
+    <b>VDO 가 한 건이라도 있는 국만 본다.</b> 실해역 수집에는 VDO 가 아예 없다 —
+    예전 코드는 "VDO 가 비면 VDM 전부 양성"이라 실해역 기지국 송신을 통째로
+    사칭으로 몰았다. VDO 로그가 없는 국은 이 근거를 쓸 수 없는 것이지 사칭이 아니다.
+
     <b>슬롯으로는 못 맞춘다.</b> VDO 는 유선이라 짝이 되는 VSI 가 없어 `vsi_slot` 이
-    비고, 시각도 VSI(1/100초)가 아니라 수신 시각이라 밀리초 단위로 어긋난다. 그래서
-    (mmsi, msg_type) 별로 시각이 가장 가까운 것을 찾아 허용오차 안이면 짝으로 본다.
+    비고, 시각도 VSI(1/100초)가 아니라 수신 시각이다. (mmsi, msg_type) 별로 시각이
+    가장 가까운 것을 찾아 허용오차(`vdo_tol_s`) 안이면 짝으로 본다.
     """
-    if "sentence_type" not in df.columns:
-        return _empty(df)
-    base = df[df.msg_type.isin(BASE_ONLY_MSG) & (df.mmsi < SHIP_MMSI_MIN)]
-    vdm = base[base.sentence_type == "VDM"]
-    vdo = base[base.sentence_type == "VDO"]
     out = _empty(df)
+    if "sentence_type" not in df.columns:
+        return out
+    base = df[(df.mmsi < SHIP_MMSI_MIN) & df.msg_type.isin(BASE_ONLY_MSG)]
+    vdo = base[base.sentence_type == "VDO"]
+    if vdo.empty:
+        return out
+    vdm = base[(base.sentence_type == "VDM") & base.mmsi.isin(set(vdo.mmsi))]
     if vdm.empty:
         return out
-    if vdo.empty:
-        out.loc[vdm.index] = True
-        return out
-
     left = vdm[["mmsi", "msg_type", "vsi_time"]].reset_index().sort_values("vsi_time")
     right = vdo[["mmsi", "msg_type", "vsi_time"]].sort_values("vsi_time")
     right = right.assign(vdo_time=right.vsi_time)
     hit = pd.merge_asof(left, right[["mmsi", "msg_type", "vsi_time", "vdo_time"]],
                         on="vsi_time", by=["mmsi", "msg_type"],
-                        tolerance=pd.Timedelta("0.5s"), direction="nearest")
+                        tolerance=pd.Timedelta(seconds=thr["vdo_tol_s"]),
+                        direction="nearest")
     out.loc[hit.loc[hit.vdo_time.isna(), "index"]] = True
     return out
+
+
+def _station_pos_mismatch(df: pd.DataFrame, wl: pd.DataFrame, thr: dict) -> pd.Series:
+    """Msg 4 가 방송한 국 좌표가 화이트리스트 좌표에서 `station_pos_km` 이상 벗어났다."""
+    from .rssi import haversine_km
+    ref = wl.dropna(subset=["lat", "lon"]).set_index("mmsi")[["lat", "lon"]]
+    m = ((df.msg_type == 4) & df.mmsi.isin(ref.index) & _vdm(df)
+         & df.lat.between(-90, 90) & df.lon.between(-180, 180))
+    out = _empty(df)
+    if not m.any():
+        return out
+    d = df[m]
+    r = ref.reindex(d.mmsi)
+    km = haversine_km(d.lat.values, d.lon.values, r.lat.values, r.lon.values)
+    out.loc[d.index[km >= thr["station_pos_km"]]] = True
+    return out
+
+
+def _m20_layout_key(m20: pd.DataFrame) -> pd.Series:
+    """Msg 20 한 건의 예약 배치 = 예약된 <b>절대 슬롯 집합</b>(펼친 것).
+
+    offset 은 이 문장의 슬롯 기준 상대값이라 절대 슬롯(vsi_slot + offset)으로 옮기고,
+    increment 가 있으면 한 프레임 안의 반복(start + k·increment)까지 펼친다.
+    (시작, 개수, 간격) 그대로 비교하면 같은 예약의 다른 표기가 다른 배치로 보인다 —
+    실해역 4310704 의 "슬롯 379·1129·1879 에서 increment 750" 세 표기는 모두
+    {379, 1129, 1879} 인데 따로 세어 75행이 드문 배치로 걸렸다. timeout 은 국별
+    순환값이라 뺀다.
+    """
+    cols = [f"{c}{i}" for i in (1, 2, 3, 4) for c in ("offset", "number", "increment")]
+    vals = m20[["vsi_slot"] + cols].to_numpy(dtype=float)
+
+    def one(row):
+        slot = row[0]
+        if np.isnan(slot):
+            return ""
+        got = set()
+        for i in range(4):
+            o, n, inc = row[1 + 3 * i: 4 + 3 * i]
+            if np.isnan(o) or np.isnan(n) or n <= 0:
+                continue
+            start = int(slot + o) % 2250
+            inc = 0 if np.isnan(inc) else int(inc)
+            reps = range(0, 2250, inc) if inc > 0 else (0,)
+            for k in reps:
+                for j in range(int(n)):
+                    got.add((start + k + j) % 2250)
+        return ",".join(map(str, sorted(got)))
+
+    return pd.Series([one(r) for r in vals], index=m20.index)
+
+
+def _m20_layout_mismatch(df: pd.DataFrame, m20: pd.DataFrame | None,
+                         wl: pd.DataFrame, thr: dict) -> pd.Series:
+    """이 국의 Msg 20 예약 배치가 그 국의 다른 Msg 20 과 다르다 (드문 배치).
+
+    실해역 기지국은 예약 배치를 여럿 돌려 쓴다(4310704 는 하루 18가지, 각 5% 안팎)
+    — "최빈 배치와 다르면 사칭"으로 하면 실해역이 통째로 걸린다. 그래서 그 국 Msg 20
+    중 `m20_rare_share`(1%) 미만으로만 나온 배치를 불일치로 본다.
+    """
+    out = _empty(df)
+    if m20 is None or m20.empty:
+        return out
+    ok_mmsi = set(wl.mmsi[wl.adjacent == 1])
+    m = m20[m20.mmsi.isin(ok_mmsi)].copy()
+    if m.empty:
+        return out
+    m["key"] = _m20_layout_key(m)
+    share = m.groupby(["mmsi", "key"])["key"].transform("size") \
+        / m.groupby("mmsi")["key"].transform("size")
+    rare = m[share < thr["m20_rare_share"]]
+    if rare.empty:
+        return out
+    # 판정 표의 행과는 (mmsi, frame, vsi_slot, channel) 로 잇는다
+    key = ["mmsi", "frame", "vsi_slot", "channel"]
+    bad = set(map(tuple, rare[key].astype(object).values))
+    rows = df[(df.msg_type == 20) & df.mmsi.isin(set(rare.mmsi))]
+    tup = pd.Series(list(map(tuple, rows[key].astype(object).values)), index=rows.index)
+    out.loc[tup.index[tup.isin(bad)]] = True
+    return out
+
+
+def _station_rssi_offset(df: pd.DataFrame, wl: pd.DataFrame, ctx: dict,
+                         thr: dict) -> pd.Series:
+    """국 위치 대비 RSSI 잔차 — 1시간 이동창 평균이 그 국의 평소 잔차에서 4 dB·2.5 SE 이상 어긋난다.
+
+    행 하나의 잔차는 σ≈10 dB 라 가를 수 없다(`rssi.NOISE_STD_DB`). 국마다 시간순
+    이동창 평균을 내고 표준오차로 유의성을 본다. 기대 세기는 선박 위치 보고로 잰
+    "그 거리에서 해독된 메시지의 보통 세기"(rssi.expected_rssi)라 먼 국도 절단 편향 없이
+    비교된다. site 1 행만 본다(거리 모델이 성립하는 수신소).
+    """
+    from .rssi import NOISE_STD_DB, expected_rssi, haversine_km
+    out = _empty(df)
+    model, site = ctx.get("rssi_model"), ctx.get("site1")
+    if model is None or site is None:
+        return out
+    ref = wl[(wl.adjacent == 1)].dropna(subset=["lat", "lon"]).set_index("mmsi")
+    exp_by = pd.Series(expected_rssi(haversine_km(ref.lat, ref.lon, site[0], site[1]),
+                                     model), index=ref.index)
+    m = (df.mmsi.isin(exp_by.index) & (df.site_id == 1) & df.vsi_rssi.notna() & _vdm(df))
+    if not m.any():
+        return out
+    d = df[m].sort_values("vsi_time")
+    r = d.vsi_rssi.astype(float) - d.mmsi.map(exp_by)
+    # 그 국 자신의 평소 잔차를 뺀다. 실제 해안국은 안테나 높이·출력이 선박과 달라
+    # 선박으로 잰 거리 모델보다 체계적으로 세다 — 절대 잔차로 보면 실해역 기지국
+    # 6,027행(4310704·4403102 등)이 통째로 걸렸다. 사칭 송신은 그 국 송신의 일부라
+    # 중앙값은 진짜 송신이 정하고, 사칭 구간만 그 기준에서 벗어난다.
+    r = r - r.groupby(d.mmsi).transform("median")
+    w = thr["station_rssi_window"]
+    res = []
+    for mm, g in r.groupby(d.mmsi):
+        t = d.loc[g.index, "vsi_time"]
+        s = pd.Series(g.values, index=t.values)
+        mean = s.rolling(w).mean()
+        n = s.rolling(w).count()
+        se = NOISE_STD_DB / np.sqrt(n)
+        bad = ((mean.abs() >= thr["rssi_resid_db"]) & (mean.abs() >= thr["rssi_resid_se"] * se)
+               & (n >= thr["station_rssi_min_n"]))
+        res.append(pd.Series(bad.values, index=g.index))
+    if res:
+        hit = pd.concat(res)
+        out.loc[hit.index[hit]] = True
+    return out
+
+
+def spoof_base_station(df: pd.DataFrame, thr: dict, wl: pd.DataFrame | None,
+                       ctx: dict) -> tuple[pd.Series, dict]:
+    """진짜 인접 국 MMSI 로 사칭 송신 — 세 근거 중 하나면 위반 (지시서 §2-5).
+
+        ① VDO 대조   같은 국의 VDO 에 짝이 없는 VDM (VDO 로그가 있는 국만)
+        ② RSSI 잔차  국 위치(화이트리스트) 기준 기대 세기와 이동창 평균이 어긋남
+        ③ 재원 불일치 Msg 4 좌표가 화이트리스트에서 ≥ 2 km, 또는 Msg 20 배치가
+                     그 국의 다른 Msg 20 과 다름(드문 배치)
+
+    옛 "예약 밖 슬롯" 근거는 뺐다 — 사칭자는 아무 빈 슬롯에 쏜다(사용자 9/30).
+    화이트리스트가 없으면 ①만 돈다(②③은 국 좌표가 필요하다).
+    대상은 기지국 형식 MMSI 의 VDM 이고, 화이트리스트 밖 국은 FOREIGN 이 맡는다.
+
+    반환: (판정, 근거별 판정 dict) — 근거별 기여를 CHANGES 에 적으려고 같이 준다.
+    """
+    parts = {"vdo": _vdo_unmatched(df, thr)}
+    if wl is not None:
+        parts["pos"] = _station_pos_mismatch(df, wl, thr)
+        parts["m20"] = _m20_layout_mismatch(df, ctx.get("msg20"), wl, thr)
+        if thr["station_rssi_enabled"]:
+            parts["rssi"] = _station_rssi_offset(df, wl, ctx, thr)
+    hit = _empty(df)
+    for p in parts.values():
+        hit |= p
+    hit &= is_base_format(df.mmsi) & _vdm(df)
+    if wl is not None:
+        hit &= df.mmsi.isin(set(wl.mmsi[wl.adjacent == 1]))
+    return hit, parts
 
 
 # ── 위협 2 · DOS ────────────────────────────────────────────────────
@@ -460,23 +706,67 @@ def ri_dist_bad(df: pd.DataFrame, thr: dict,
 
 
 # ── 전체 실행 ───────────────────────────────────────────────────────
-def detect_all(df: pd.DataFrame, thr: dict | None = None) -> pd.DataFrame:
+def build_rssi_context(df: pd.DataFrame, ctx: dict | None,
+                       exclude_mmsi: set | None = None) -> dict:
+    """site 1 거리 모델을 이 데이터의 선박 위치 보고로 적합해 ctx 에 얹는다.
+
+    ctx["sites"] 에 rx_sites(site_id·lat·lon)가 있어야 한다. 없거나 표본이 부족하면
+    모델 없이 돌려준다 — RSSI 기반 근거만 꺼지고 나머지 룰은 그대로 돈다.
+    """
+    from .rssi import fit_distance_model
+    ctx = dict(ctx or {})
+    sites = ctx.get("sites")
+    if sites is None or "rssi_model" in ctx:
+        return ctx
+    s1 = sites[sites.site_id == 1]
+    if s1.empty:
+        return ctx
+    lat0, lon0 = float(s1.lat.iloc[0]), float(s1.lon.iloc[0])
+    ship = df[(df.site_id == 1) & df.msg_type.isin((1, 2, 3)) & (df.mmsi >= SHIP_MMSI_MIN)
+              & df.vsi_rssi.notna() & df.lat.between(-90, 90) & df.lon.between(-180, 180)]
+    if "sentence_type" in ship.columns:
+        ship = ship[ship.sentence_type.fillna("VDM") == "VDM"]
+    if exclude_mmsi:
+        ship = ship[~ship.mmsi.isin(exclude_mmsi)]
+    model = fit_distance_model(ship.lat.values, ship.lon.values,
+                               ship.vsi_rssi.values, lat0, lon0)
+    ctx["site1"] = (lat0, lon0)
+    ctx["rssi_model"] = model
+    return ctx
+
+
+def detect_all(df: pd.DataFrame, thr: dict | None = None,
+               ctx: dict | None = None, detail: dict | None = None) -> pd.DataFrame:
     """모든 규칙을 돌려 코드별 bool 컬럼 한 장으로 돌려준다.
 
     순서가 곧 오염 제거다 — 유령·홍수를 먼저 확정하고, 이력 기반 규칙은 그
     선박·프레임을 빼고 본다. 육지 규칙은 스푸핑 판정까지 빼야 한다(조작 좌표의
     격자 밖 이탈은 육지 송신이 아니다).
+
+    ctx (선택, 2026-09-30) — 판정 표 밖의 자료. 없으면 그 자료가 필요한 근거만 꺼진다.
+        sites   rx_sites (site_id·lat·lon) — RSSI 거리 모델의 기준점
+        msg20   Msg 20 예약 블록 (data.load_msg20_blocks)
+        msg5    Msg 5 정적 정보 (data.load_msg5)
+    detail (선택) — 넘기면 근거별 판정을 채워 준다(측정·문서용).
     """
+    from .whitelist import load_whitelist
     t = {**THRESHOLDS, **(thr or {})}
+    wl = load_whitelist()
     ghost = ghost_fleet(df, t)
     flood = slot_flood(df, t)
     flood_rows = _flood_frame(df, t)
     ghost_mmsi = set(df.mmsi[ghost])
+    ctx = build_rssi_context(df, ctx, exclude_mmsi=ghost_mmsi)
     spoof = spoof_position(df, t, exclude_mmsi=ghost_mmsi)
     spoof_mmsi = set(df.mmsi[spoof])
+    unauth = unauth_by_msg(df, t)
+    sbs, sbs_parts = spoof_base_station(df, t, wl, ctx)
+    if detail is not None:
+        detail["SPOOF_BASE_STATION"] = sbs_parts
+        detail["rssi_model"] = ctx.get("rssi_model")
     return pd.DataFrame({
-        "UNAUTH_BASE_STATION":       control_unauthorized_mmsi(df),
-        "SPOOF_BASE_STATION":        control_spoof_station(df),
+        "UNAUTH_BASE_STATION":       unauth["UNAUTH_BASE_STATION"],
+        "SPOOF_BASE_STATION":        sbs,
         "SLOT_FLOOD":                flood,
         "GHOST_FLEET":               ghost,
         "INTERROGATION_FLOOD":       interrogation_flood(df, t),
@@ -488,4 +778,8 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None) -> pd.DataFrame:
         "TIMEOUT_DIST_BAD":          timeout_dist_bad(df, t, drop=flood_rows),
         "RI_DIST_BAD":               ri_dist_bad(df, t, exclude_mmsi=ghost_mmsi,
                                                  drop=flood_rows),
+        "SPOOF_BASE_STATION:FOREIGN": spoof_base_station_foreign(df, wl),
+        "UNAUTH_ASSIGNMENT":         unauth["UNAUTH_ASSIGNMENT"],
+        "UNAUTH_CHANNEL_MGMT":       unauth["UNAUTH_CHANNEL_MGMT"],
+        "UNAUTH_RESERVATION":        unauth["UNAUTH_RESERVATION"],
     }, index=df.index)
