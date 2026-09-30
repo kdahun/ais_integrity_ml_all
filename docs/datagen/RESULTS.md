@@ -866,3 +866,34 @@ tune_ml(운영 임계 0.85)로 재학습했다.
 남은 캐비앗: SPOOF_POSITION 의 정답지 기준 검출은 낮다(라벨 리콜 45% 의 상속).
 FABRICATED 를 라벨로 잡으려면 생성기 쪽 근거(위조 송신기의 물리)를 관측 가능하게
 만들거나 Unknown 군집 경로(§7)로 다뤄야 한다.
+
+## 14. 사칭·무허가 11라벨 — ds_007 채점 (2026-09-30)
+
+지시서 `2026-09-30-spoof-rules-spec-A.md`, 변경 정리 `2026-09-30-spoof-rules-CHANGES.md`.
+ds_007(생성기 972c858·a6f2fff, EPOCH 2020-03-12, 1,624,140행) → `ais_datagen_s1` 03-12 09:00~03-13 09:00 KST 적재,
+verify_load **100%**(AIS 549,089 · ASM 266,025). 유실 668,377행 사유: WEAK 629,622(94.2%) · DESTROYED 22,537(3.4%) ·
+CAPTURED 16,218(2.4%).
+
+메시지 단위, 수신(VDM·ADM) 행 기준, 정답지 조인 100%. 합격선 F1 ≥ 85%(사용자 결정 9/30).
+
+| 라벨 | 정답 | 판정 | 재현율 | 정밀도 | F1 | 엔진 |
+|---|---|---|---|---|---|---|
+| `SPOOF_POSITION_RSSI` | 748 | 648 | 79.9% | 92.3% | **85.7%** | threat |
+| `SPOOF_STATIC_DATA` | 2,623 | 2,623 | 100.0% | 100.0% | **100.0%** | threat |
+| `SPOOF_ASM_RSSI` | 725 | 771 | 91.9% | 86.4% | **89.0%** | asm |
+| `SPOOF_CLONE` | 1,819 | 1,819 | 100.0% | 100.0% | **100.0%** | threat |
+| `SPOOF_TELEPORT` | 580 | 577 | 92.1% | 92.5% | **92.3%** | threat |
+| `SPOOF_BASE_STATION` | 1,389 | 1,389 | 100.0% | 100.0% | **100.0%** | threat |
+| `SPOOF_BASE_STATION:FOREIGN` | 671 | 671 | 100.0% | 100.0% | **100.0%** | threat |
+| `UNAUTH_BASE_STATION` | 773 | 773 | 100.0% | 100.0% | **100.0%** | threat |
+| `UNAUTH_ASSIGNMENT` | 683 | 683 | 100.0% | 100.0% | **100.0%** | threat |
+| `UNAUTH_CHANNEL_MGMT` | 835 | 835 | 100.0% | 100.0% | **100.0%** | threat |
+| `UNAUTH_RESERVATION` | 1,365 | 1,365 | 100.0% | 100.0% | **100.0%** | threat |
+| (참고) `CH_ALTERNATION_FAIL` | 13,067 | 12,087 | 92.0% | 99.5% | 95.6% | threat |
+
+⚠ **세기 계열 둘은 생성 데이터에서만 합격이다.** 실해역 3일치(정상으로 가정)에서 `SPOOF_POSITION_RSSI` 는 site 1 선박
+534척 중 344척(458,612행)을 잡는다 — 실제 배는 안테나·출력·설치 차이로 배마다 평소 세기가 7.6 dB(배 사이 표준편차)나
+다르고 생성기는 이 편차를 모델링하지 않는다. `SPOOF_ASM_RSSI` 는 실해역에 ASM 이 없어 재지 못했다. 원인 조사는 CHANGES §5.
+
+같은 날 기존 코드(ds_007): SLOT_FLOOD 82.8 · GHOST 100 · INTERROGATION 90.8 · ON_LAND 98.3 · RESELECT 92.2 ·
+SYNC_OFFSET 97.5 · TIMEOUT_DIST_BAD 48.7 · RI_DIST_BAD 91.5 (F1 %). ASM 기존 6코드는 이번 변경과 무관.
