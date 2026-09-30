@@ -20,8 +20,8 @@ fix_v5 측정으로 이 제외가 리콜을 깎지 않음을 확인했다(홍수
 
 ## 결정적 규칙과 문턱 규칙
 
-    CONTROL_UNAUTHORIZED_MMSI   기지국 전용 메시지를 선박 대역 MMSI 가 쐈다 (결정적)
-    CONTROL_SPOOF_STATION       해안국 VDM 은 있는데 VDO(유선 사본)가 없다 (결정적)
+    UNAUTH_BASE_STATION         기지국 전용 메시지를 선박 대역 MMSI 가 쐈다 (결정적)
+    SPOOF_BASE_STATION          해안국 VDM 은 있는데 VDO(유선 사본)가 없다 (결정적)
 
 나머지는 문턱이 필요하다. 문턱은 `THRESHOLDS` 에 모아 두고 정답지로 잰다
 (측정 스크립트: scripts/datagen/score_threat.py).
@@ -79,14 +79,17 @@ THRESHOLDS = {
     "ri_rate": 0.5,                  # 창 안 과속 비율이 이 이상이면 위반
 }
 
+# 2026-09-30 사칭·무허가 개명(지시서 §1): CONTROL_UNAUTHORIZED_MMSI→UNAUTH_BASE_STATION,
+# CONTROL_SPOOF_STATION→SPOOF_BASE_STATION, SPOOF_POSITION→SPOOF_POSITION_RSSI,
+# SPOOF_STATIC_TX→SPOOF_STATIC_DATA. 옛 벌 정답지는 scripts/datagen/label_alias.py 가 옮긴다.
 CODES = [
-    "CONTROL_UNAUTHORIZED_MMSI",
-    "CONTROL_SPOOF_STATION",
+    "UNAUTH_BASE_STATION",
+    "SPOOF_BASE_STATION",
     "SLOT_FLOOD",
     "GHOST_FLEET",
     "INTERROGATION_FLOOD",
-    "SPOOF_POSITION",
-    "SPOOF_STATIC_TX",
+    "SPOOF_POSITION_RSSI",
+    "SPOOF_STATIC_DATA",
     "ON_LAND",
     "SLOT_RESELECT_OUT_OF_SI",
     "SLOT_SYNC_OFFSET_DIST",
@@ -472,13 +475,13 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None) -> pd.DataFrame:
     spoof = spoof_position(df, t, exclude_mmsi=ghost_mmsi)
     spoof_mmsi = set(df.mmsi[spoof])
     return pd.DataFrame({
-        "CONTROL_UNAUTHORIZED_MMSI": control_unauthorized_mmsi(df),
-        "CONTROL_SPOOF_STATION":     control_spoof_station(df),
+        "UNAUTH_BASE_STATION":       control_unauthorized_mmsi(df),
+        "SPOOF_BASE_STATION":        control_spoof_station(df),
         "SLOT_FLOOD":                flood,
         "GHOST_FLEET":               ghost,
         "INTERROGATION_FLOOD":       interrogation_flood(df, t),
-        "SPOOF_POSITION":            spoof,
-        "SPOOF_STATIC_TX":           spoof_static_tx(df, t),
+        "SPOOF_POSITION_RSSI":       spoof,
+        "SPOOF_STATIC_DATA":         spoof_static_tx(df, t),
         "ON_LAND":                   on_land_rule(df, t, exclude_mmsi=ghost_mmsi | spoof_mmsi),
         "SLOT_RESELECT_OUT_OF_SI":   slot_reselect_out_of_si(df, t),
         "SLOT_SYNC_OFFSET_DIST":     slot_sync_offset_dist(df, t, drop=flood_rows),

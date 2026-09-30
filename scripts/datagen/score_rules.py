@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from label_alias import canon_str
+
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "output" / "datagen"
 TRUTH_DIR = OUT / "truth"
@@ -42,13 +44,14 @@ CRITERION_TO_CODES = {
     "SLOT_INTRUSION_VESSEL":   ["INTRUSION_OFFENSE", "INTRUSION_HABITUAL"],
     "SLOT_INTRUSION_FATDMA":   ["FATDMA_INTRUSION"],
     # 아래는 룰베이스에 대응 코드가 없다 — threat 엔진이 맡는다 (Phase 6)
-    "CONTROL_SPOOF_STATION":   [],
-    "CONTROL_UNAUTHORIZED_MMSI": [],
+    # (이름은 2026-09-30 §1 개명 후 기준. 옛 정답지는 load_truth 가 별칭으로 옮긴다)
+    "SPOOF_BASE_STATION":      [],
+    "UNAUTH_BASE_STATION":     [],
     "SLOT_FLOOD":              [],
     "GHOST_FLEET":             [],
     "INTERROGATION_FLOOD":     [],
-    "SPOOF_POSITION":          [],
-    "SPOOF_STATIC_TX":         [],
+    "SPOOF_POSITION_RSSI":     [],
+    "SPOOF_STATIC_DATA":       [],
     "ON_LAND":                 [],
     "SLOT_RESELECT_OUT_OF_SI": [],
 }
@@ -64,7 +67,11 @@ def load_truth(runs: list[str] | None = None) -> pd.DataFrame:
     if not files:
         sys.exit(f"정답지가 없다: {TRUTH_DIR}\n  to_txt.py 를 먼저 돌릴 것")
     print(f"정답지 {len(files)}벌: {', '.join(f.stem for f in files)}")
-    return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    t = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    # 옛 벌의 라벨을 새 이름으로 (label_alias.py — 별칭 표 하나)
+    t["anomaly_types"] = t["anomaly_types"].map(canon_str)
+    t["vessel_labels"] = t["vessel_labels"].map(canon_str)
+    return t
 
 
 def main() -> int:

@@ -122,6 +122,7 @@ COLUMN_DOCS = {
     "sentence_type": ("문장 종류", "VDM 무선 수신본 · VDO 기지국 자기 송신 사본 · ADM ASM", "manifest"),
     "msg_type":      ("메시지 종류", "AIS 1~27 또는 ASM 1/3/5/7 (link 로 구분)", "manifest"),
     "received":      ("수신소가 실제로 들었는가", "TRUE 수신 / FALSE 유실. 유실 행은 학습에 안 쓰지만 송신 진실로 남긴다", "manifest"),
+    "lost_reason":   ("유실 사유 (received=FALSE 행에만 값)", "빈칸 수신 / WEAK 커버리지 공백(세기 부족) / CAPTURED 같은 슬롯 충돌에서 상대가 10 dB 이상 세서 밀림 / DESTROYED 세기 차 10 dB 미만 충돌로 양쪽 다 파괴. ds_007 부터", "manifest (정답지)"),
     "slot_timeout":  ("comm state 의 slot time-out (생성기가 적은 값)", "0~7. SOTDMA 는 프레임마다 1 감소, 0 이면 다음 프레임에 자리 반납·재선택", "manifest"),
     "sub_message":   ("comm state 의 sub message (생성기가 적은 값)", "뜻은 timeout 에 따라 다름 — ais_cs_sub_kind 참조. Msg 3(ITDMA)은 slot increment", "manifest"),
     # AIS comm state (nmea 디코드)
@@ -163,7 +164,7 @@ COLUMN_DOCS = {
     "scenario_id":   ("시나리오 이름", "A_NORMAL_CLEAN 등", "manifest"),
     "is_anomaly":    ("이 메시지가 위반인가", "1 / 0. anomaly_types 가 비어 있지 않으면 1", "manifest (정답지)"),
     "vessel_labels": ("이 선박이 전체적으로 위반하는 기준", "간헐 위반 선박의 정상 구간 메시지는 anomaly_types 가 비어도 이 값은 채워진다 (선박 단위 정답)", "manifest (정답지)"),
-    "vessel_profile": ("선박 유형", "NORMAL 정상 / SINGLE 한 기준 위반 / MULTI 여러 기준 / INTERMITTENT 간헐 / SHIP·BASE(제어·질의 행)", "manifest"),
+    "vessel_profile": ("선박 유형", "NORMAL 정상 / SINGLE 한 기준 위반 / MULTI 여러 기준 / INTERMITTENT 간헐 / SHIP·BASE(제어·질의 행) / FAKE 사칭·무허가 주체(roster 에 없는 가짜 MMSI, ds_007 부터, split=n/a)", "manifest"),
     "split":         ("학습 분할", "train / valid / test (MMSI 단위) / n/a(기지국·제어 행)", "manifest"),
     # 항법
     "speed":         ("대지속도 SOG", "노트, 소수 1자리. 102.3 = 없음(기지국·제어 메시지)", "manifest"),

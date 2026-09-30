@@ -35,6 +35,12 @@ KO = {
     "SLOT_FLOOD": "슬롯 점거", "GHOST_FLEET": "유령 선단",
     "INTERROGATION_FLOOD": "인터로게이션 폭주", "SPOOF_POSITION": "위치 위조",
     "SPOOF_STATIC_TX": "정지선박 송신", "ON_LAND": "육상 위치",
+    # 2026-09-30 개명·신설 (옛 이름은 옛 산출물 표시용으로 남긴다)
+    "SPOOF_POSITION_RSSI": "위치 사칭(세기)", "SPOOF_STATIC_DATA": "정적정보 사칭",
+    "SPOOF_ASM_RSSI": "ASM 사칭(세기)", "SPOOF_CLONE": "복제 송신", "SPOOF_TELEPORT": "순간이동",
+    "SPOOF_BASE_STATION": "기지국 사칭", "SPOOF_BASE_STATION:FOREIGN": "관할 밖 기지국",
+    "UNAUTH_BASE_STATION": "무허가 기지국", "UNAUTH_ASSIGNMENT": "무허가 할당",
+    "UNAUTH_CHANNEL_MGMT": "무허가 채널관리", "UNAUTH_RESERVATION": "무허가 예약",
     "SLOT_RESELECT_OUT_OF_SI": "슬롯 재선택 이탈",
     "SLOT_SYNC_OFFSET_DIST": "동기 오프셋 이상", "TIMEOUT_DIST_BAD": "타임아웃 분포 이상",
     "ASM_INCREMENT_BAD": "증분값 위반", "ASM_PREDICT_MISMATCH": "예고 불일치",

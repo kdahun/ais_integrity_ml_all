@@ -211,6 +211,10 @@ def attach_truth(X: pd.DataFrame) -> pd.DataFrame:
     X["truth_matched"] = X["truth_msg"].notna()
     X["truth_msg"] = X["truth_msg"].fillna("")
     X["truth_vessel"] = X["truth_vessel"].fillna("")
+    # 옛 벌 정답지의 라벨을 새 이름(2026-09-30 §1)으로 — 별칭 표 하나(label_alias.py)
+    from label_alias import canon_str
+    X["truth_msg"] = X["truth_msg"].map(canon_str)
+    X["truth_vessel"] = X["truth_vessel"].map(canon_str)
     return X
 
 

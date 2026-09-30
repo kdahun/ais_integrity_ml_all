@@ -22,19 +22,22 @@ from pathlib import Path
 
 import pandas as pd
 
+from label_alias import canon_str
+
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "output" / "datagen"
 TRUTH_DIR = OUT / "truth"
 
-# threat 코드 → 정답지 기준 이름
+# threat 코드 → 정답지 기준 이름. 정답지는 load_truth 에서 label_alias 로
+# 새 이름(2026-09-30 §1)으로 옮겨 두므로 여기 값도 전부 새 이름이다.
 CODE_TO_CRITERION = {
-    "CONTROL_UNAUTHORIZED_MMSI": "CONTROL_UNAUTHORIZED_MMSI",
-    "CONTROL_SPOOF_STATION":     "CONTROL_SPOOF_STATION",
+    "UNAUTH_BASE_STATION":       "UNAUTH_BASE_STATION",
+    "SPOOF_BASE_STATION":        "SPOOF_BASE_STATION",
     "SLOT_FLOOD":                "SLOT_FLOOD",
     "GHOST_FLEET":               "GHOST_FLEET",
     "INTERROGATION_FLOOD":       "INTERROGATION_FLOOD",
-    "SPOOF_POSITION":            "SPOOF_POSITION",
-    "SPOOF_STATIC_TX":           "SPOOF_STATIC_TX",
+    "SPOOF_POSITION_RSSI":       "SPOOF_POSITION_RSSI",
+    "SPOOF_STATIC_DATA":         "SPOOF_STATIC_DATA",
     "ON_LAND":                   "ON_LAND",
     "SLOT_RESELECT_OUT_OF_SI":   "SLOT_RESELECT_OUT_OF_SI",
     "SLOT_SYNC_OFFSET_DIST":     "SLOT_SYNC_OFFSET",
@@ -53,6 +56,9 @@ def load_truth(runs: list[str] | None = None) -> pd.DataFrame:
     if not files:
         sys.exit(f"정답지가 없다: {TRUTH_DIR}")
     t = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    # 옛 벌(ds_006 이하)의 라벨을 새 이름으로 — 별칭 표 하나(label_alias.py)
+    t["anomaly_types"] = t["anomaly_types"].map(canon_str)
+    t["vessel_labels"] = t["vessel_labels"].map(canon_str)
     print(f"정답지 {len(files)}벌 · {len(t):,}행")
     return t
 

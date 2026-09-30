@@ -108,18 +108,26 @@ ASM_SRC_SQL = "SELECT DISTINCT src_file FROM asm_messages WHERE src_file LIKE %s
 ASM_EXISTS_SQL = "SELECT to_regclass('asm_msg_1')"
 
 
-def load_truth(path: Path) -> tuple[dict, dict]:
-    """manifest → (AIS 정답지, ASM 정답지). 둘 다 조인 키로 색인한 dict.
+def load_truth(path: Path) -> tuple[dict, dict, Counter]:
+    """manifest → (AIS 정답지, ASM 정답지, 유실 사유 분포).
 
     link 로 먼저 가른다. ASM 의 Msg 1·3 은 AIS 의 1·3 과 <b>번호만 같고 다른
     메시지</b>라, 한 사전에 섞으면 엉뚱한 행끼리 붙는다.
+
+    received=false 행은 지금처럼 <b>DB 에 없는 것이 정답</b>이다 — 정답지 사전에
+    안 넣으므로, 유실 행이 실수로 적재되면 "정답지에 없음"으로 잡힌다. 대신
+    `lost_reason`(ds_007 부터: WEAK 커버리지 공백 · CAPTURED 세기 차 ≥10 dB 로
+    센 쪽만 수신 · DESTROYED 상호 파괴) 분포를 세어 보고에 찍는다.
     """
     op = gzip.open if path.suffix == ".gz" else open
     ais, asm = {}, {}
+    lost: Counter = Counter()
     with op(path, "rt", encoding="utf-8") as f:
         for line in f:
             d = json.loads(line)
             if not d.get("received"):
+                # 옛 manifest(ds_006 이하)에는 lost_reason 이 없다
+                lost[d.get("lost_reason") or "(옛 벌 — 사유 없음)"] += 1
                 continue
             key = (d["mmsi"], d["frame"], d["vsi_slot"],
                    d["channel"], d["sentence_type"])
@@ -128,7 +136,7 @@ def load_truth(path: Path) -> tuple[dict, dict]:
                 asm[key] = d
             elif d["msg_type"] in (1, 2, 3):
                 ais[key] = d
-    return ais, asm
+    return ais, asm, lost
 
 
 def _vsi_frame(recv, h, mi, se) -> str:
@@ -201,9 +209,14 @@ def main() -> int:
         sys.exit(f"manifest 가 없다: {man}")
 
     print(f"정답지: {man}")
-    truth, asm_truth = load_truth(man)
+    truth, asm_truth, lost = load_truth(man)
     print(f"  AIS Msg 1·2·3 수신분 {len(truth):,}행"
           + (f" · ASM 수신분 {len(asm_truth):,}행" if asm_truth else ""))
+    if lost:
+        total_lost = sum(lost.values())
+        print(f"  유실(received=false) {total_lost:,}행 — DB 에 없는 것이 정답. 사유 분포:")
+        for k, v in lost.most_common():
+            print(f"    {k:24s} {v:>9,}  ({v / total_lost * 100:5.1f}%)")
 
     conn = psycopg2.connect(**dbconf.dsn())
     with conn.cursor() as c0:
