@@ -43,3 +43,20 @@ def canon_str(joined: str) -> str:
     if not joined:
         return joined
     return "|".join(canon_list(joined.split("|")))
+
+
+# 피해·당사자 표시(지시서 B §1 "vessel_labels 표시") — ds_007 부터 진짜 배의 정상 행에
+# vessel_labels 로만 붙는다. <b>위반이 아니다</b>: 복제당한 배(CLONE_VICTIM), 순간이동
+# 사칭에 이름을 도용당한 배 자신(TELEPORT_SELF), ASM 을 도용당한 배(ASM_RSSI_VICTIM),
+# 가짜 Msg 16 에 반응한 배(ASSIGNED_BY_UNAUTH). 선박 단위로 "위반 기준이 있는 배"를
+# 셀 때(score_rules) 이 표시가 기준으로 잡히면 피해 배가 정상 선박 모수에서 빠진다.
+VICTIM_MARKERS = frozenset({"CLONE_VICTIM", "TELEPORT_SELF", "ASM_RSSI_VICTIM",
+                            "ASSIGNED_BY_UNAUTH"})
+
+
+def violations_only(joined: str) -> str:
+    """새 이름으로 옮긴 뒤 피해·당사자 표시를 뺀 위반 라벨만."""
+    if not joined:
+        return joined
+    return "|".join(x for x in canon_list(joined.split("|")) if x not in VICTIM_MARKERS)
+

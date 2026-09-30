@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from label_alias import canon_str
+from label_alias import canon_str, violations_only
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "output" / "datagen"
@@ -70,7 +70,8 @@ def load_truth(runs: list[str] | None = None) -> pd.DataFrame:
     t = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
     # 옛 벌의 라벨을 새 이름으로 (label_alias.py — 별칭 표 하나)
     t["anomaly_types"] = t["anomaly_types"].map(canon_str)
-    t["vessel_labels"] = t["vessel_labels"].map(canon_str)
+    # 선박 단위 분류(기준 1개 선박·정상 선박)에 쓰므로 피해·당사자 표시는 뺀다 — 위반이 아니다
+    t["vessel_labels"] = t["vessel_labels"].map(violations_only)
     return t
 
 
@@ -147,7 +148,7 @@ def main() -> int:
         "rows": rows,
         "false_positive": {"vessels": len(fp_mmsis), "flagged": fp},
         "message_violation_rate": float(msg_rate),
-    }, ensure_ascii=False, indent=2))
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n저장: {a.out}")
     return 0
 

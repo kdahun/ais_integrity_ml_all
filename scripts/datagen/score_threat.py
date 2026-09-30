@@ -126,7 +126,7 @@ def main() -> int:
         print(f"{'✓ ' if ok else '✗ '}{r['code']:26s} {r['actual']:>9,} "
               f"{r['pred']:>9,} {rc} {pr} {f1}")
 
-    a.out.write_text(json.dumps(rows, ensure_ascii=False, indent=2))
+    a.out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n저장: {a.out}")
     return 0
 
