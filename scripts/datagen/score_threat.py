@@ -49,6 +49,9 @@ CODE_TO_CRITERION = {
     "UNAUTH_ASSIGNMENT":         "UNAUTH_ASSIGNMENT",
     "UNAUTH_CHANNEL_MGMT":       "UNAUTH_CHANNEL_MGMT",
     "UNAUTH_RESERVATION":        "UNAUTH_RESERVATION",
+    "SPOOF_CLONE":               "SPOOF_CLONE",
+    "SPOOF_TELEPORT":            "SPOOF_TELEPORT",
+    "CH_ALTERNATION_FAIL":       "CH_ALTERNATION_FAIL",
 }
 
 # 조인 키. VDO 는 VSI 가 없어 slot 이 비므로 슬롯을 뺀 키를 쓴다.

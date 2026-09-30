@@ -41,8 +41,12 @@ META = ["mmsi", "msg_type", "vsi_time", "frame", "vsi_slot", "channel",
 
 
 def main() -> int:
+    import argparse
+    from run_threat import add_window_args, apply_window
+    a = add_window_args(argparse.ArgumentParser(
+        description=__doc__.splitlines()[0])).parse_args()
     print(f"DB   {_dsn['user']}@{_dsn['host']}/{_dsn['dbname']}")
-    df = data.load()
+    df = apply_window(data.load(), a.since, a.until)
     if df.empty:
         print("ASM 행이 없다 — ASM 을 켜고 생성한 벌이 적재돼 있는지 확인할 것")
         return 0
@@ -52,7 +56,12 @@ def main() -> int:
     ais_slots = data.load_ais_slots()
     print(f"AIS 슬롯맵 {len(ais_slots):,}칸")
 
-    flags = rules.detect_all(df, ais_slots=ais_slots)
+    # AIS↔ASM 세기 불일치(SPOOF_ASM_RSSI) — AIS 위치 보고와 수신소 좌표가 필요하다
+    from aisint.engines.threat import data as tdata
+    ais = apply_window(tdata.load(), a.since, a.until)
+    ctx = {"sites": tdata.load_sites()}
+    print(f"AIS 위치 표 {len(ais):,}행 (ASM 세기 대조용)")
+    flags = rules.detect_all(df, ais_slots=ais_slots, ais=ais, ctx=ctx)
     out = pd.concat([df[META], flags], axis=1)
     OUT.mkdir(parents=True, exist_ok=True)
     out.to_parquet(OUT / "asm_df.parquet", index=False)

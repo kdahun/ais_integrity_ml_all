@@ -46,6 +46,9 @@ CODES = [
     "ASM_BUDGET_EXCEEDED",
     "ASM_QUIET_TIME_BAD",
     "ASM_SLOT_INTRUSION_AIS",
+    # 2026-09-30 — AIS↔ASM 세기 불일치(S4). 판정은 threat.rules.spoof_asm_rssi
+    # (거리 모델을 AIS 쪽과 공유한다). AIS 위치 표를 넘길 때만 돈다.
+    "SPOOF_ASM_RSSI",
 ]
 
 # 체인을 만드는 메시지. Msg 5(ACK)·7(기지국 예약 선언)은 comm state 가 없다
@@ -339,10 +342,21 @@ def slot_intrusion_ais(df: pd.DataFrame, ais_slots: pd.DataFrame | None) -> pd.S
 
 # ── 전체 실행 ───────────────────────────────────────────────────────
 def detect_all(df: pd.DataFrame, thr: dict | None = None,
-               ais_slots: pd.DataFrame | None = None) -> pd.DataFrame:
-    """여섯 규칙을 돌려 코드별 bool 컬럼 한 장으로 돌려준다."""
+               ais_slots: pd.DataFrame | None = None,
+               ais: pd.DataFrame | None = None,
+               ctx: dict | None = None) -> pd.DataFrame:
+    """일곱 규칙을 돌려 코드별 bool 컬럼 한 장으로 돌려준다.
+
+    ais·ctx(선택) — threat 판정 표와 rx_sites. 있으면 SPOOF_ASM_RSSI 를 판정한다.
+    """
     t = {**THRESHOLDS, **(thr or {})}
+    if ais is not None:
+        from ..threat.rules import spoof_asm_rssi
+        asm_rssi = spoof_asm_rssi(df, ais, ctx or {})
+    else:
+        asm_rssi = _empty(df)
     return pd.DataFrame({
+        "SPOOF_ASM_RSSI":         asm_rssi,
         "ASM_INCREMENT_BAD":      increment_bad(df),
         "ASM_PREDICT_MISMATCH":   predict_mismatch(df),
         "ASM_CHAIN_OVERSIZE":     chain_oversize(df),

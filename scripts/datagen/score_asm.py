@@ -84,15 +84,18 @@ def main() -> int:
             "tp": tp, "fp": fp, "fn": fn,
             "recall": tp / act.sum() if act.sum() else None,
             "precision": tp / pred.sum() if pred.sum() else None,
+            "f1": 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None,
         })
 
-    print(f"  {'코드':30s} {'정답':>8s} {'판정':>8s} {'검출률':>7s} {'정밀도':>7s}")
+    print(f"  {'코드':30s} {'정답':>8s} {'판정':>8s} {'검출률':>7s} {'정밀도':>7s} {'F1':>7s}")
     for r in rows:
         rc = f"{r['recall']*100:6.1f}%" if r["recall"] is not None else "     —"
         pr = f"{r['precision']*100:6.1f}%" if r["precision"] is not None else "     —"
-        ok = (r["recall"] or 0) >= 0.7 and (r["precision"] or 0) >= 0.5
+        f1 = f"{r['f1']*100:6.1f}%" if r["f1"] is not None else "     —"
+        # 합격선: 라벨별 F1 ≥ 85% (사용자 결정 2026-09-30)
+        ok = (r["f1"] or 0) >= 0.85
         print(f"{'✓ ' if ok else '✗ '}{r['code']:28s} {r['actual']:>8,} "
-              f"{r['pred']:>8,} {rc} {pr}")
+              f"{r['pred']:>8,} {rc} {pr} {f1}")
 
     a.out.write_text(json.dumps(rows, ensure_ascii=False, indent=2))
     print(f"\n저장: {a.out}")

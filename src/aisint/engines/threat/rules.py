@@ -92,6 +92,23 @@ THRESHOLDS = {
     "station_rssi_min_n": 25,        # 기지국 RSSI 창의 최소 행 수
     "station_rssi_window": "60min",  # 기지국 RSSI 이동창
     "reservation_min_frames": 3,     # Msg 4 없는 Msg 20 이 이 프레임 수 이상 반복되면 예약 점거
+    # (d) 선박 사칭
+    "clone_km": 20.0,                # 같은 프레임 두 극이 이만큼 떨어지면 복제
+    "clone_min_frames": 3,           # …그런 프레임이 이 수 이상 (순간이동 출발·복귀 2프레임과 가른다)
+    "teleport_km": 30.0,             # 이 거리를
+    "teleport_window_s": 300,        # …이 시간 안에 뛰면 순간이동 (≈194 kn)
+    "pos_rssi_window": "60min",      # 위치 사칭 — 잔차 평균을 보는 중심 이동창
+    "pos_rssi_min_n": 25,            # …창 안 최소 행 수
+    "static_callsign_min": 1,        # 국적이 다른 호출부호 Msg 5 가 이 건수 이상
+    "static_change_window": "24h",   # Msg 5 내용 가짓수를 세는 칸
+    "static_distinct_min": 4,        # …한 필드가 이 가짓수 이상이면 모순 (실해역 최대 3)
+    "ch_fail_frames": 6,             # 이 프레임 수 연속 한 채널만이면 교대 실패 (ds_006 F1 최대, 4 는 실해역 240척)
+    "ch_fail_min_reports": 1,        # …프레임마다 최소 들린 보고 수 (적으면 우연히 한 채널)
+    "asm_rssi_window": "60min",      # ASM 사칭 — AIS·ASM 잔차 평균을 보는 창
+    "asm_rssi_db": 4.0,              # |r_ASM − r_AIS| 문턱
+    "asm_rssi_se": 2.5,              # …SE 의 이 배 이상
+    "asm_rssi_min_n": 25,            # …창 안 ASM 행 최소
+    "asm_pos_tol": "2min",           # ASM 행에 붙일 AIS 좌표의 최대 시각 차 (10분이면 이동 거리 오차)
 }
 
 # 2026-09-30 사칭·무허가 개명(지시서 §1): CONTROL_UNAUTHORIZED_MMSI→UNAUTH_BASE_STATION,
@@ -115,6 +132,10 @@ CODES = [
     "UNAUTH_ASSIGNMENT",
     "UNAUTH_CHANNEL_MGMT",
     "UNAUTH_RESERVATION",
+    # 2026-09-30 신설 (지시서 §2 (d)). SPOOF_ASM_RSSI 는 ASM 행에 붙어 asm 엔진에 있다
+    "SPOOF_CLONE",
+    "SPOOF_TELEPORT",
+    "CH_ALTERNATION_FAIL",
 ]
 
 # 기지국 전용 메시지. 선박이 쏘면 권한 없는 송신이다 (16 = 할당 명령, 2026-09-30 추가)
@@ -516,34 +537,351 @@ def spoof_position(df: pd.DataFrame, thr: dict,
     return _by_vessel(df, bad)
 
 
-def spoof_static_tx(df: pd.DataFrame, thr: dict) -> pd.Series:
-    """배는 움직인다는데 수신 세기가 <b>미동도 없다</b>.
+# ── 위협 3 · 스푸핑 (2026-09-30 지시서 §2 (d)) ─────────────────────
+def _pos_rows(df: pd.DataFrame) -> pd.Series:
+    """선박 위치 보고(1/2/3) 중 좌표가 있는 VDM 행."""
+    return (df.msg_type.isin((1, 2, 3)) & df.lat.between(-90, 90) & df.lon.between(-180, 180)
+            & _vdm(df))
 
-    실제 수신 세기는 거리 변화와 전파 잡음으로 늘 흔들린다 — 정상 선박의 재적 전체
-    표준편차가 10 dB 남짓이다. 육상 고정 송신기가 항적을 흉내 내면 그 값이 고정된다.
 
-    <b>프레임 단위 이동창으로 본다.</b> 주입이 간헐적이라 재적 전체로 평균 내면
-    정상과 겹치고, 행 단위 창은 홍수 선박에서 몇 초로 좁아져 정상 잡음까지 평평하게
-    보인다(fix_v5 오탐의 99.8% 가 홍수 행이었다). 프레임당 한 점을 뽑아 20프레임
-    (20분) 창의 표준편차를 보고, 평평한 창에 든 프레임의 행 전부를 양성으로 친다.
+def spoof_clone(df: pd.DataFrame, thr: dict,
+                exclude_mmsi: set | None = None) -> pd.Series:
+    """같은 MMSI 가 같은 프레임에 ≥ 20 km 떨어진 두 자리에서 보고한다 — 복제 송신기.
+
+    두 송신기는 각자 SOTDMA 로 자리를 잡으므로 한 프레임 안에 두 슬롯 계열이 섞여
+    들린다. 한 프레임의 행들을 "그 프레임 첫 행"과 "거기서 가장 먼 행"을 두 극으로
+    나누고 두 극이 `clone_km` 이상 떨어지면 갈라진 프레임이다.
+
+    <b>라벨은 두 번째 송신기 쪽에만.</b> 원래 배는 복제 전부터 있던 궤적을 이어 간다 —
+    직전 갈라지지 않은 프레임의 위치(앵커)에 가까운 극이 원래 배, 먼 극이 복제다.
+    앵커는 프레임마다 원래 배 쪽 중앙으로 갱신한다.
+
+    순간이동(C2)은 출발·복귀 프레임 두 번만 갈라져 보이므로 갈라진 프레임이
+    `clone_min_frames`(3) 이상인 MMSI 만 복제로 본다.
     """
-    d = df[df.vsi_rssi.notna() & df.msg_type.isin((1, 2, 3))]
+    from .rssi import haversine_km
+    out = _empty(df)
+    d = df[_pos_rows(df) & (df.mmsi >= SHIP_MMSI_MIN)]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
     if d.empty:
-        return _empty(df)
-    w = thr["static_window"]
-    fr = (d.groupby(["mmsi", "frame"])["vsi_rssi"].first().rename("rssi")
-          .reset_index().sort_values(["mmsi", "frame"]))
-    std = fr.groupby("mmsi")["rssi"].transform(
-        lambda s: s.astype(float).rolling(w, min_periods=max(5, w // 2)).std())
-    flat_end = std.notna() & (std < thr["static_rssi_std"])
-    # 창이 평평하면 그 창에 든 프레임 전부가 평평한 구간이다 — 뒤로 w-1 프레임 확장
-    flat = flat_end.copy()
-    same = fr.mmsi
-    for k in range(1, w):
-        flat |= flat_end.shift(-k, fill_value=False) & (same == same.shift(-k))
-    bad_pairs = set(map(tuple, fr.loc[flat, ["mmsi", "frame"]].values))
-    pair = pd.Series(list(zip(df.mmsi, df.frame)), index=df.index)
-    return pair.isin(bad_pairs) & df.vsi_rssi.notna() & df.msg_type.isin((1, 2, 3))
+        return out
+    d = d.sort_values(["mmsi", "vsi_time"])
+    # 먼저 싸게 — 프레임 안 위경도 폭이 clone_km 에 못 미치는 MMSI 는 볼 필요가 없다
+    span = d.groupby(["mmsi", "frame"]).agg(la0=("lat", "min"), la1=("lat", "max"),
+                                            lo0=("lon", "min"), lo1=("lon", "max"))
+    wide = span[haversine_km(span.la0, span.lo0, span.la1, span.lo1) >= thr["clone_km"]]
+    cand = wide.index.get_level_values(0).value_counts()
+    cand = set(cand.index[cand >= thr["clone_min_frames"]])
+    hits = []
+    for mm, g in d[d.mmsi.isin(cand)].groupby("mmsi", sort=False):
+        anchor = None
+        split_rows, n_split = [], 0
+        for fr, f in g.groupby("frame", sort=True):
+            la, lo = f.lat.to_numpy(), f.lon.to_numpy()
+            d0 = haversine_km(la, lo, la[0], lo[0])
+            far = int(np.argmax(d0))
+            if d0[far] < thr["clone_km"]:
+                anchor = (float(np.median(la)), float(np.median(lo)))
+                continue
+            da = d0
+            db = haversine_km(la, lo, la[far], lo[far])
+            in_a = da <= db
+            ca = (float(np.median(la[in_a])), float(np.median(lo[in_a])))
+            cb = (float(np.median(la[~in_a])), float(np.median(lo[~in_a])))
+            if anchor is None:       # 복제가 첫 프레임부터 — 행이 많은 쪽을 원래 배로
+                a_is_orig = in_a.sum() >= (~in_a).sum()
+            else:
+                a_is_orig = (haversine_km(*ca, *anchor) <= haversine_km(*cb, *anchor))
+            orig = in_a if a_is_orig else ~in_a
+            anchor = ca if a_is_orig else cb
+            split_rows.extend(f.index[~orig])
+            n_split += 1
+        if n_split >= thr["clone_min_frames"]:
+            hits.extend(split_rows)
+    if hits:
+        out.loc[hits] = True
+    return out
+
+
+def spoof_teleport(df: pd.DataFrame, thr: dict,
+                   exclude_mmsi: set | None = None,
+                   drop: pd.Series | None = None) -> pd.Series:
+    """신고 위치가 5분 안에 ≥ 30 km 튀었다가 돌아온다 — 순간이동.
+
+    `ri_dist_bad`·옛 `spoof_position` 의 속도 문턱(60 kn)은 좌표 잡음·홍수 연사까지
+    섞였다. 여기서는 <b>거리</b>로 자른다 — 5분(`teleport_window_s`)에 30 km
+    (`teleport_km`)는 어떤 선박도 못 가는 거리(≈ 194 kn)라 잡음이 들어올 틈이 없다.
+
+    나간 점프 행부터 돌아온 점프 행까지를 한 구간으로 모두 라벨한다(정답지 C2 는
+    Q 에서 낸 행 + 복귀 점프 행). 돌아오지 않고 끝나면 그 MMSI 의 마지막 행까지.
+    복제 송신기 행은 먼저 빼고 본다(`drop`) — 두 자리를 오가는 것은 복제의 성질이다.
+    """
+    from .rssi import haversine_km
+    out = _empty(df)
+    m = _pos_rows(df) & (df.mmsi >= SHIP_MMSI_MIN)
+    if drop is not None:
+        m &= ~drop.reindex(df.index, fill_value=False)
+    d = df[m]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+    if d.empty:
+        return out
+    d = d.sort_values(["mmsi", "vsi_time"])
+    same = d.mmsi.eq(d.mmsi.shift())
+    dt = d.vsi_time.diff().dt.total_seconds()
+    km = pd.Series(haversine_km(d.lat, d.lon, d.lat.shift(), d.lon.shift()), index=d.index)
+    jump = same & (dt > 0) & (dt <= thr["teleport_window_s"]) & (km >= thr["teleport_km"])
+    if not jump.any():
+        return out
+    idx = d.index.to_numpy()
+    pos = {k: i for i, k in enumerate(idx)}
+    mm = d.mmsi.to_numpy()
+    j_idx = [pos[k] for k in d.index[jump]]
+    # 점프를 MMSI 별로 짝짓는다: 홀수 번째 = 나감, 짝수 번째 = 돌아옴
+    by_mmsi: dict = {}
+    for i in j_idx:
+        by_mmsi.setdefault(mm[i], []).append(i)
+    lab = np.zeros(len(d), dtype=bool)
+    last_of = d.groupby("mmsi").cumcount(ascending=False).to_numpy() == 0
+    last_pos = {mm[i]: i for i in np.where(last_of)[0]}
+    for v, js in by_mmsi.items():
+        for k in range(0, len(js), 2):
+            a = js[k]
+            b = js[k + 1] if k + 1 < len(js) else last_pos[v]
+            lab[a:b + 1] = True
+    # 위치 보고 아닌 같은 MMSI 행(Msg 5 등)은 건드리지 않는다
+    out.loc[d.index[lab]] = True
+    return out
+
+
+def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict,
+                        exclude_mmsi: set | None = None,
+                        drop: pd.Series | None = None) -> pd.Series:
+    """신고 위치로 계산한 기대 세기와 관측 세기가 체계적으로 어긋난다 — 위치 사칭(S1).
+
+    잔차 = 관측 RSSI − 기대 RSSI(신고 위치, site 1 거리 모델 `rssi.expected_rssi`).
+    행 하나는 σ≈10 dB 라 못 가른다. MMSI 마다 1시간(`pos_rssi_window`) 중심 이동창의
+    평균 잔차가 `rssi_resid_db` 이상 · `rssi_resid_se`×SE 이상 · 행 수 `pos_rssi_min_n`
+    이상인 창에 든 행을 양성으로 친다. site 1 행만 본다(거리 모델이 성립하는 수신소).
+
+    순간이동·복제 행(`drop`)과 유령 선박은 뺀다 — 그 잔차는 다른 라벨의 몫이다.
+    """
+    from .rssi import NOISE_STD_DB, residual
+    out = _empty(df)
+    model, site = ctx.get("rssi_model"), ctx.get("site1")
+    if model is None or site is None:
+        return out
+    m = _pos_rows(df) & (df.mmsi >= SHIP_MMSI_MIN) & (df.site_id == 1) & df.vsi_rssi.notna()
+    if drop is not None:
+        m &= ~drop.reindex(df.index, fill_value=False)
+    d = df[m]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+    if d.empty:
+        return out
+    d = d.sort_values(["mmsi", "vsi_time"])
+    r = pd.Series(residual(d.lat, d.lon, d.vsi_rssi, site[0], site[1], model), index=d.index)
+    hit = _window_offset(r, d.mmsi, d.vsi_time, thr["pos_rssi_window"],
+                         thr["pos_rssi_min_n"], thr, NOISE_STD_DB)
+    out.loc[hit.index[hit]] = True
+    return out
+
+
+def _window_offset(r: pd.Series, key: pd.Series, t: pd.Series, window: str,
+                   min_n: int, thr: dict, sigma: float) -> pd.Series:
+    """키(MMSI)별 시간 중심 이동창의 평균 잔차가 문턱·유의성을 넘는 행."""
+    res = []
+    for _, g in r.groupby(key, sort=False):
+        s = pd.Series(g.to_numpy(), index=pd.DatetimeIndex(t.loc[g.index].to_numpy()))
+        roll = s.rolling(window, center=True)
+        mean, n = roll.mean(), roll.count()
+        se = sigma / np.sqrt(n)
+        bad = ((mean.abs() >= thr["rssi_resid_db"]) & (mean.abs() >= thr["rssi_resid_se"] * se)
+               & (n >= min_n))
+        res.append(pd.Series(bad.to_numpy(), index=g.index))
+    return pd.concat(res) if res else pd.Series(dtype=bool)
+
+
+# 한국(MID 440·441) 선박인데 호출부호가 <b>다른 나라의 ITU 접두</b>로 시작한다 — 국적 모순.
+#
+# "한국 접두(D7–D9·DS·DT·HL·6K–6N)가 아니면 위반"으로 하면 실해역이 대거 걸린다 —
+# 실해역 한국 소형선 93척이 "300KORE"·"SSD"·"B210024" 같은 비정규 문자열을 호출부호
+# 칸에 넣는다(Msg 5 3,217행). 그래서 주요 선적국의 배정 접두(ITU 호출부호 배정표)로
+# 시작하는 정규 형식만 본다 — 실해역 3일치에서 0건.
+FOREIGN_CALLSIGN_PREFIX = {
+    "일본":     tuple(f"J{c}" for c in "ABCDEFGHIJKLMNOPQRS") + ("7J", "7K", "7L", "7M", "7N",
+                                                             "8J", "8K", "8L", "8M", "8N"),
+    "파나마":   ("H3", "H8", "H9", "HO", "HP", "3E", "3F"),
+    "라이베리아": ("A8", "D5", "EL", "5L", "5M", "6Z"),
+    "마셜제도": ("V7",),
+    "싱가포르": ("9V", "S6"),
+    "홍콩":     ("VR",),
+    "몰타":     ("9H",),
+    "바하마":   ("C6",),
+    "그리스":   ("SV", "SW", "SX", "SY", "SZ", "J4"),
+    "러시아":   tuple(f"U{c}" for c in "ABCDEFGHI"),
+    "중국":     tuple(f"B{c}" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+}
+KOREA_MID = (440, 441)
+
+
+def _norm_text(s: pd.Series) -> pd.Series:
+    return (s.fillna("").astype(str).str.upper().str.replace("@", "", regex=False)
+            .str.replace(" ", "", regex=False))
+
+
+def spoof_static_data(df: pd.DataFrame, thr: dict, ctx: dict) -> pd.Series:
+    """정적 정보(Msg 5)가 모순된다 — 정적 정보 사칭(S2).
+
+        (i)  한국 MID(440·441) 선박의 호출부호가 다른 나라 ITU 접두로 시작한다
+             (`FOREIGN_CALLSIGN_PREFIX`, 정규 형식 4~7자만)
+        (ii) 선명·목적지·치수 중 하나가 24시간 안에 `static_distinct_min`(4)가지 이상의
+             값을 가진다. 정상 선박은 항차가 바뀔 때 목적지를 고치거나 트랜스폰더 두 대가
+             두 값을 오갈 뿐이다 — 실해역 3일치 최대 3가지(목적지). 변동 <b>횟수</b>로
+             세면 두 값을 수백 번 오가는 배(273378130 410회)가 걸려 가짓수로 센다.
+             빈 값·치수 0/미상은 "정보 없음"이라 가짓수에서 뺀다.
+
+    양성은 그 MMSI 의 위치 보고·Msg 5 전부다(배 단위 성격 판정 — `_by_vessel` 정례).
+    """
+    out = _empty(df)
+    m5 = ctx.get("msg5")
+    if m5 is None or m5.empty:
+        return out
+    m5 = m5[m5.mmsi >= SHIP_MMSI_MIN].sort_values(["mmsi", "vsi_time"])
+    bad = set()
+
+    cs = _norm_text(m5.callsign)
+    form = cs.str.match(r"^[A-Z0-9]{4,7}$") & cs.str.match(r"^([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])")
+    prefixes = tuple(p for v in FOREIGN_CALLSIGN_PREFIX.values() for p in v)
+    wrong = form & (m5.mmsi // 1_000_000).isin(KOREA_MID) & cs.str.startswith(prefixes)
+    cnt = wrong.groupby(m5.mmsi).sum()
+    bad |= set(cnt.index[cnt >= thr["static_callsign_min"]])
+
+    # 24시간 칸 — 그 MMSI 의 첫 Msg 5 부터 24시간 단위로 자른다
+    first = m5.groupby("mmsi")["vsi_time"].transform("min")
+    day = ((m5.vsi_time - first) // pd.Timedelta(thr["static_change_window"])).astype(int)
+    dims = m5[["to_bow", "to_stern", "to_port", "to_starboard"]].fillna(0).astype(int)
+    fields = {
+        "name": _norm_text(m5.shipname),
+        "dest": _norm_text(m5.destination),
+        "dims": dims.astype(str).agg(",".join, axis=1).where(dims.sum(axis=1) > 0, ""),
+    }
+    for sig in fields.values():
+        v = sig.where(sig != "")
+        nd = v.groupby([m5.mmsi, day]).nunique()
+        bad |= set(nd.index.get_level_values(0)[nd >= thr["static_distinct_min"]])
+    if not bad:
+        return out
+    return df.mmsi.isin(bad) & df.msg_type.isin((1, 2, 3, 5)) & _vdm(df)
+
+
+def ch_alternation_fail(df: pd.DataFrame, thr: dict,
+                        exclude_mmsi: set | None = None,
+                        drop: pd.Series | None = None) -> pd.Series:
+    """연속 운용 중인 배가 `ch_fail_frames`(4) 프레임 연속 한 채널로만 보고한다.
+
+    SOTDMA 는 송신마다 A·B 를 번갈아 쓴다(§A2-3.1.4) — 한 프레임에 두 번 이상
+    보고하면 두 채널이 다 보여야 하고, 프레임에 한 번이면 프레임마다 바뀌어야 한다.
+    <b>프레임이 비지 않고 이어진 구간</b>만 본다 — 수신 공백을 사이에 둔 두 프레임은
+    교대 여부를 알 수 없다. 룰베이스 R5(CH_NO_ALTERNATION)는 선박 단위 비율이라
+    생성 데이터의 구간 주입과 입도가 달라 이 코드를 따로 둔다.
+    """
+    out = _empty(df)
+    m = (df.msg_type.isin((1, 2, 3)) & (df.mmsi >= SHIP_MMSI_MIN) & _vdm(df)
+         & df.channel.isin(("A", "B")))
+    if drop is not None:
+        m &= ~drop.reindex(df.index, fill_value=False)
+    d = df[m]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+    if d.empty:
+        return out
+    g = d.groupby(["mmsi", "frame"])["channel"]
+    fr = pd.DataFrame({"nch": g.nunique(), "n": g.size(), "first": g.first()}).reset_index()
+    fr["ch"] = np.where(fr.nch == 1, fr["first"], "AB")
+    # 들린 보고가 적은 프레임은 증거가 못 된다 — 6번 중 2번만 들려도 둘이 같은 채널일
+    # 확률이 40% 다. `ch_fail_min_reports` 미만인 프레임은 구간을 끊는다.
+    fr.loc[fr.n < thr["ch_fail_min_reports"], "ch"] = "?"
+    fr = fr.sort_values(["mmsi", "frame"])
+    new_run = ((fr.mmsi != fr.mmsi.shift()) | (fr.ch != fr.ch.shift())
+               | (fr.frame - fr.frame.shift() != pd.Timedelta(minutes=1))
+               | fr.ch.isin(("AB", "?")))
+    run = new_run.cumsum()
+    size = fr.groupby(run)["ch"].transform("size")
+    bad = fr[fr.ch.isin(("A", "B")) & (size >= thr["ch_fail_frames"])]
+    if bad.empty:
+        return out
+    pair = pd.MultiIndex.from_frame(bad[["mmsi", "frame"]])
+    key = pd.MultiIndex.from_arrays([d.mmsi, d.frame])
+    out.loc[d.index[key.isin(pair)]] = True
+    return out
+
+
+def spoof_asm_rssi(asm: pd.DataFrame, ais: pd.DataFrame, ctx: dict,
+                   thr: dict | None = None) -> pd.Series:
+    """같은 MMSI 의 ASM 세기와 AIS 세기가 서로 다른 자리에서 왔다 — ASM 사칭(S4).
+
+    행 하나로는 못 가른다(관측 잡음 σ≈10 dB). <b>평균 잔차의 차</b>로 판정한다.
+        잔차 = 관측 RSSI − 거리 모델 기대 RSSI(신고 위치, site 1)
+        ASM 행에는 좌표가 없어 같은 MMSI 의 가장 가까운 AIS 위치 보고 좌표를 쓴다
+        (그 배가 "여기 있다"고 신고한 자리 — 사칭 ASM 은 이 자리에서 오지 않는다).
+        MMSI 별 1시간 창(`asm_rssi_window`)마다 r_AIS·r_ASM 평균,
+        SE = 10·√(1/n_AIS + 1/n_ASM).
+        위반: |r_ASM − r_AIS| ≥ `asm_rssi_db`(4) 이고 ≥ `asm_rssi_se`(2.5)·SE,
+        n_ASM ≥ `asm_rssi_min_n`(25). 그 창의 ASM 행에 라벨.
+
+    asm: ASM 판정 표(asm/data.load — mmsi·vsi_time·vsi_rssi·site_id)
+    ais: threat 판정 표(위치 보고 행을 쓴다). 반환은 asm 인덱스의 bool.
+    """
+    from .rssi import NOISE_STD_DB, expected_rssi, haversine_km
+    t = {**THRESHOLDS, **(thr or {})}
+    out = pd.Series(False, index=asm.index)
+    ctx = build_rssi_context(ais, ctx)
+    model, site = ctx.get("rssi_model"), ctx.get("site1")
+    if model is None or site is None or asm.empty:
+        return out
+    p = ais[_pos_rows(ais) & (ais.site_id == 1) & ais.vsi_rssi.notna()
+            & (ais.mmsi >= SHIP_MMSI_MIN)]
+    p = p[["mmsi", "vsi_time", "lat", "lon", "vsi_rssi"]].sort_values("vsi_time")
+    a = asm[(asm.site_id == 1) & asm.vsi_rssi.notna() & asm.mmsi.isin(set(p.mmsi))]
+    if a.empty or p.empty:
+        return out
+    a = a[["mmsi", "vsi_time", "vsi_rssi"]].reset_index().sort_values("vsi_time")
+    near = pd.merge_asof(a, p[["mmsi", "vsi_time", "lat", "lon"]], on="vsi_time",
+                         by="mmsi", direction="nearest",
+                         tolerance=pd.Timedelta(t["asm_pos_tol"]))
+    near = near.dropna(subset=["lat", "lon"])
+    r_asm = near.vsi_rssi.astype(float) - expected_rssi(
+        haversine_km(near.lat, near.lon, *site), model)
+    r_ais = p.vsi_rssi.astype(float) - expected_rssi(
+        haversine_km(p.lat, p.lon, *site), model)
+    w = t["asm_rssi_window"]
+    hits = []
+    for mm, ga in near.assign(r=r_asm.to_numpy()).groupby("mmsi", sort=False):
+        gp = p[p.mmsi == mm].assign(r=r_ais[p.mmsi == mm].to_numpy())
+        # 두 스트림을 한 시간축에 두고 ASM 행 시각마다 창 통계를 낸다
+        sa = pd.Series(ga.r.to_numpy(), index=pd.DatetimeIndex(ga.vsi_time))
+        sp = pd.Series(gp.r.to_numpy(), index=pd.DatetimeIndex(gp.vsi_time))
+        ra = sa.rolling(w, center=True)
+        ma, na = ra.mean(), ra.count()
+        # AIS 창 평균을 ASM 시각에 맞춘다 — 누적합 차로 [t−w/2, t+w/2] 구간 평균
+        half = pd.Timedelta(w) / 2
+        tp = sp.index.to_numpy()
+        cs = np.concatenate([[0.0], np.cumsum(sp.to_numpy())])
+        lo = np.searchsorted(tp, (sa.index - half).to_numpy(), side="left")
+        hi = np.searchsorted(tp, (sa.index + half).to_numpy(), side="right")
+        npa = hi - lo
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mp = (cs[hi] - cs[lo]) / npa
+            se = NOISE_STD_DB * np.sqrt(1.0 / na.to_numpy() + 1.0 / npa)
+            diff = np.abs(ma.to_numpy() - mp)
+        bad = ((diff >= t["asm_rssi_db"]) & (diff >= t["asm_rssi_se"] * se)
+               & (na.to_numpy() >= t["asm_rssi_min_n"]) & (npa > 0))
+        hits.extend(ga["index"].to_numpy()[bad])
+    if hits:
+        out.loc[hits] = True
+    return out
 
 
 def on_land_rule(df: pd.DataFrame, thr: dict,
@@ -757,8 +1095,17 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
     flood_rows = _flood_frame(df, t)
     ghost_mmsi = set(df.mmsi[ghost])
     ctx = build_rssi_context(df, ctx, exclude_mmsi=ghost_mmsi)
-    spoof = spoof_position(df, t, exclude_mmsi=ghost_mmsi)
-    spoof_mmsi = set(df.mmsi[spoof])
+    # 선박 사칭 — 복제 → 순간이동 → 세기 순. 앞 것의 행은 뒤 것에서 뺀다(오염 제거).
+    # 홍수 프레임 행도 뺀다 — 정답지가 그 행을 SLOT_FLOOD 로만 라벨하고, 연사의 좌표·세기는
+    # 그 배의 궤적이 아니다(ds_006 순간이동 오탐 2,700행·위치 사칭 오탐 16,801행이 홍수 행).
+    clone = spoof_clone(df, t, exclude_mmsi=ghost_mmsi)
+    teleport = spoof_teleport(df, t, exclude_mmsi=ghost_mmsi, drop=clone | flood_rows)
+    pos_rssi = spoof_position_rssi(df, t, ctx, exclude_mmsi=ghost_mmsi,
+                                   drop=clone | teleport | flood_rows)
+    # 옛 운동학 판정(점프·속도 불일치)은 라벨이 아니라 ON_LAND 의 제외 집합으로만 남긴다 —
+    # 조작 좌표의 격자 밖 이탈은 육지 송신이 아니다(2026-08-26 오염 제거 정례)
+    kin = spoof_position(df, t, exclude_mmsi=ghost_mmsi)
+    spoof_mmsi = set(df.mmsi[kin | clone | teleport | pos_rssi])
     unauth = unauth_by_msg(df, t)
     sbs, sbs_parts = spoof_base_station(df, t, wl, ctx)
     if detail is not None:
@@ -770,8 +1117,8 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
         "SLOT_FLOOD":                flood,
         "GHOST_FLEET":               ghost,
         "INTERROGATION_FLOOD":       interrogation_flood(df, t),
-        "SPOOF_POSITION_RSSI":       spoof,
-        "SPOOF_STATIC_DATA":         spoof_static_tx(df, t),
+        "SPOOF_POSITION_RSSI":       pos_rssi,
+        "SPOOF_STATIC_DATA":         spoof_static_data(df, t, ctx),
         "ON_LAND":                   on_land_rule(df, t, exclude_mmsi=ghost_mmsi | spoof_mmsi),
         "SLOT_RESELECT_OUT_OF_SI":   slot_reselect_out_of_si(df, t),
         "SLOT_SYNC_OFFSET_DIST":     slot_sync_offset_dist(df, t, drop=flood_rows),
@@ -782,4 +1129,8 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
         "UNAUTH_ASSIGNMENT":         unauth["UNAUTH_ASSIGNMENT"],
         "UNAUTH_CHANNEL_MGMT":       unauth["UNAUTH_CHANNEL_MGMT"],
         "UNAUTH_RESERVATION":        unauth["UNAUTH_RESERVATION"],
+        "SPOOF_CLONE":               clone,
+        "SPOOF_TELEPORT":            teleport,
+        "CH_ALTERNATION_FAIL":       ch_alternation_fail(df, t, exclude_mmsi=ghost_mmsi,
+                                                         drop=flood_rows),
     }, index=df.index)

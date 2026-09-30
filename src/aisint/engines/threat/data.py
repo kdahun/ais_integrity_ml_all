@@ -6,6 +6,7 @@
 
 조회 대상
     1 · 2 · 3        선박 동적 (슬롯·comm state·좌표 — 2 는 할당 모드, comm state 는 1 과 같다)
+    5                선박 정적 (정적 정보 사칭 라벨을 Msg 5 행에도 달려고 — 2026-09-30 추가)
     4 · 16 · 20 · 22 · 23 기지국 제어 (권한·사칭. 16 은 할당 명령 — 2026-09-30 추가)
     6 · 7 · 10 · 11 · 12 · 13   질의와 응답 (질의 폭주)
 
@@ -56,7 +57,7 @@ _BRANCH_MIN = ("SELECT source_id, mmsi, {n} AS msg_type, recv_time, vsi_hour, vs
 # (msg_type, 분기 모양). 열 구성은 2026-09-29 까지의 조회와 같다(Msg 16 만 추가).
 _TABLES = [
     (1, _BRANCH_FULL), (2, _BRANCH_FULL), (3, _BRANCH_ITDMA),
-    (4, _BRANCH_POS), (16, _BRANCH_MIN), (20, _BRANCH_MIN),
+    (4, _BRANCH_POS), (5, _BRANCH_MIN), (16, _BRANCH_MIN), (20, _BRANCH_MIN),
     (22, _BRANCH_MIN), (23, _BRANCH_MIN),
     (6, _BRANCH_MIN), (7, _BRANCH_MIN), (10, _BRANCH_MIN),
     (11, _BRANCH_POS), (12, _BRANCH_MIN), (13, _BRANCH_MIN),
