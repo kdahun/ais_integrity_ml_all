@@ -11,12 +11,21 @@
 
 ## 지금 어디까지 와 있나
 
-현재 구현된 9코드는 **전부 위협 5번(오작동 장비·잘못된 설정, 영향 Low)**
+룰베이스 9코드는 **전부 위협 5번(오작동 장비·잘못된 설정, 영향 Low)**
 하나에 속한다. 위배 기준 문서가 "영향 Low인 5번을 왜 먼저 구현했나"에
 직접 답하고 있다 — 발생확률이 가장 높고 라벨 확보가 쉬워서, 라벨링·검증·
 판정 파이프라인이라는 **기반**을 여기서 만들었고 그 위에 1~4번이 꽂힌다.
 
-Tier 1 에 해당하는 위협(제어·DOS)은 아직 탐지기가 없다. 새 탐지기는
+2026-09-30 — threat·asm 엔진의 사칭·무허가 11라벨을 위협 1·2·3 에 매핑했다
+(지시서 `docs/datagen/2026-09-30-spoof-rules-spec-A.md` §2-13, 생성기 설계 §6).
+**표만** 갱신한 것이다 — 이 코드들의 §3 점수 구현은 별도 일감(`score.py`).
+
+    위협 1 제어  U1 UNAUTH_BASE_STATION · U2 UNAUTH_ASSIGNMENT · U3 UNAUTH_CHANNEL_MGMT
+    위협 2 DOS   U4 UNAUTH_RESERVATION
+    위협 3 스푸핑 S1 SPOOF_POSITION_RSSI · S2 SPOOF_STATIC_DATA · S4 SPOOF_ASM_RSSI ·
+                C1 SPOOF_CLONE · C2 SPOOF_TELEPORT · U0 SPOOF_BASE_STATION(:FOREIGN)
+
+새 탐지기는
 `aisint.contract.Detector` 를 구현하고 `aisint.engines.register()` 로
 등록하면 이 층과 뷰는 손대지 않아도 된다.
 """
@@ -53,23 +62,33 @@ THREATS: tuple[Threat, ...] = (
     Threat(
         key="UNAUTH_CONTROL", rank=1, title="비인가 시그널링·제어",
         impact="H", likelihood="L", difficulty="M", detector="rulebase",
+        implemented=True,
+        codes=("UNAUTH_BASE_STATION", "UNAUTH_ASSIGNMENT", "UNAUTH_CHANNEL_MGMT"),
         note="권한·절차 위반은 예/아니오가 명확한 결정적 규칙이라 ML 보다 "
              "규칙이 정확하고 설명 가능하다. 대상 AIS 4/15/16/20/22/23 · "
-             "VDES #4/#90 (G1181 §6.2). 필요 데이터: 해안국 간 수신 공유 · "
-             "VDO 로그 · 기지국 등록부 — 현재 없음.",
+             "VDES #4/#90 (G1181 §6.2). 선박 형식 MMSI 의 기지국 메시지를 "
+             "종류별로 가른다(threat 엔진, 2026-09-30).",
     ),
     Threat(
         key="DOS", rank=2, title="DOS 공격",
         impact="H", likelihood="L", difficulty="H", detector="rulebase",
+        implemented=True,
+        codes=("UNAUTH_RESERVATION",),
         note="⚑사전 대응 계획. 선박×시간창 요청 빈도 카운터, 슬롯 점유 절대량, "
-             "신규 MMSI 출현률, 채널 load 감시(G1181 §6.1).",
+             "신규 MMSI 출현률, 채널 load 감시(G1181 §6.1). 2026-09-30 매핑은 "
+             "예약 점거(Msg 4 없는 Msg 20) 하나 — SLOT_FLOOD·GHOST_FLEET·"
+             "INTERROGATION_FLOOD 의 위협 배정은 이번 범위 밖(지시서 §2-13 에 없음).",
     ),
     Threat(
         key="SPOOFING", rank=3, title="스푸핑",
         impact="M", likelihood="L", difficulty="H", detector="ml+physics",
+        implemented=True,
+        codes=("SPOOF_POSITION_RSSI", "SPOOF_STATIC_DATA", "SPOOF_ASM_RSSI",
+               "SPOOF_CLONE", "SPOOF_TELEPORT",
+               "SPOOF_BASE_STATION", "SPOOF_BASE_STATION:FOREIGN"),
         note="⚑사전 대응 계획. 이동 물리량 검사(속도·거리 정합)와 RSSI-거리 "
-             "정합 검사가 1호 기구현 후보. 좌표는 움직이는데 RSSI 가 그대로면 "
-             "송신기는 안 움직였다는 뜻.",
+             "정합 검사. ⚠ 실해역 3일치에서 SPOOF_POSITION_RSSI 는 정상 선박 "
+             "396척을 잡는다(배별 세기 편차) — 등급 산정 전 재검토 필요.",
     ),
     Threat(
         key="RF_INTERFERENCE", rank=4, title="무선 간섭",
