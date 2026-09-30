@@ -94,18 +94,23 @@ THRESHOLDS = {
     "reservation_min_frames": 3,     # Msg 4 없는 Msg 20 이 이 프레임 수 이상 반복되면 예약 점거
     # (d) 선박 사칭
     "clone_km": 20.0,                # 같은 프레임 두 극이 이만큼 떨어지면 복제
-    "clone_min_frames": 3,           # …그런 프레임이 이 수 이상 (순간이동 출발·복귀 2프레임과 가른다)
+    "clone_min_frames": 3,           # …그런 프레임이 이 수 이상 연속 (순간이동 출발·복귀는 떨어져 있다)
     "teleport_km": 30.0,             # 이 거리를
-    "teleport_window_s": 300,        # …이 시간 안에 뛰면 순간이동 (≈194 kn)
-    "pos_rssi_window": "60min",      # 위치 사칭 — 잔차 평균을 보는 중심 이동창
+    "teleport_window_s": 300,        # (참고값 — 판정은 거리 + teleport_knots 속도로 한다)
+    # 위치 사칭 — 잔차 평균을 보는 중심 이동창. S1 은 가짜 배의 생애 전체가 사칭이라 배 단위
+    # 평균이 맞는 입도다. ds_007 F1: 60분 75.9% · 2시간 78.2% · 4시간 83.0% · 24시간 85.7%
+    "pos_rssi_window": "24h",
     "pos_rssi_min_n": 25,            # …창 안 최소 행 수
     "static_callsign_min": 1,        # 국적이 다른 호출부호 Msg 5 가 이 건수 이상
     "static_change_window": "24h",   # Msg 5 내용 가짓수를 세는 칸
     "static_distinct_min": 4,        # …한 필드가 이 가짓수 이상이면 모순 (실해역 최대 3)
     "ch_fail_frames": 6,             # 이 프레임 수 연속 한 채널만이면 교대 실패 (ds_006 F1 최대, 4 는 실해역 240척)
     "ch_fail_min_reports": 1,        # …프레임마다 최소 들린 보고 수 (적으면 우연히 한 채널)
-    "asm_rssi_window": "60min",      # ASM 사칭 — AIS·ASM 잔차 평균을 보는 창
-    "asm_rssi_db": 4.0,              # |r_ASM − r_AIS| 문턱
+    # ASM 사칭 — AIS·ASM 잔차 평균을 보는 창. 사칭 대상 배 X 는 ASM 을 스스로 안 내므로 그 MMSI
+    # 의 ASM 전부가 가짜다 → 배 단위(24시간). ds_007 F1: 1시간·4 dB 55.8% · 24시간·4 dB 73.0% ·
+    # 24시간·6 dB 89.0% · 24시간·8 dB 85.4%. 생성기 보장(잡음 없는 차이 ≥ 8 dB) 안쪽인 6 dB.
+    "asm_rssi_window": "24h",
+    "asm_rssi_db": 6.0,              # |r_ASM − r_AIS| 문턱
     "asm_rssi_se": 2.5,              # …SE 의 이 배 이상
     "asm_rssi_min_n": 25,            # …창 안 ASM 행 최소
     "asm_pos_tol": "2min",           # ASM 행에 붙일 AIS 좌표의 최대 시각 차 (10분이면 이동 거리 오차)
@@ -544,61 +549,105 @@ def _pos_rows(df: pd.DataFrame) -> pd.Series:
             & _vdm(df))
 
 
+def _anchor_track(lat: np.ndarray, lon: np.ndarray, t: np.ndarray, km_thr: float,
+                  kmh_thr: float, episodic: bool) -> tuple[np.ndarray, np.ndarray]:
+    """원래 궤적을 따라가는 앵커에서 `km_thr` 이상 떨어진 행을 가른다.
+
+    앵커 = 마지막으로 "원래 배"로 판정한 행의 위치. 가까운 행만 앵커를 옮긴다 — 먼 행
+    (복제 송신기·순간이동 좌표)이 앵커를 끌고 가지 못하게. 첫 행은 원래 배로 본다
+    (복제·순간이동은 정상 운항 중인 진짜 배의 항적 중간에 끼어든다 — 생성기 설계 §3).
+
+    episodic=False (복제): 먼 행 = 복제. 원래 배 행과 섞여 와도 행마다 따로 판정한다.
+    episodic=True  (순간이동): 앵커에서 `kmh_thr` 보다 빠르게 멀어진 첫 행부터 가까운
+        행이 다시 나올 때까지가 한 구간, 그 가까운 첫 행은 "복귀 점프" 행으로 따로 표시.
+    반환: (먼 행 bool, 복귀 행 bool)
+    """
+    from .rssi import haversine_km
+    n = len(lat)
+    far = np.zeros(n, dtype=bool)
+    ret = np.zeros(n, dtype=bool)
+    if n == 0:
+        return far, ret
+    a_lat, a_lon, a_t = lat[0], lon[0], t[0]
+    f_lat = f_lon = None                                    # 구간 안 마지막 먼 위치
+    out = False
+    for i in range(1, n):
+        d = float(haversine_km(lat[i], lon[i], a_lat, a_lon))
+        if not episodic:
+            if d >= km_thr:
+                far[i] = True
+            else:
+                a_lat, a_lon, a_t = lat[i], lon[i], t[i]
+            continue
+        if not out:
+            hours = max((t[i] - a_t) / 3.6e12, 1e-9)       # ns → h
+            if d >= km_thr and d / hours >= kmh_thr:
+                out = True
+                far[i] = True
+            else:
+                a_lat, a_lon, a_t = lat[i], lon[i], t[i]
+        else:
+            # 복귀 = 앵커 근처로 돌아왔거나, 마지막 먼 위치에서 다시 km_thr 이상 튀었다
+            # (구간이 길어 진짜 배가 앵커에서 멀어졌어도 복귀 점프는 알아본다)
+            back = d < km_thr or float(haversine_km(lat[i], lon[i], f_lat, f_lon)) >= km_thr
+            if back:
+                out = False
+                ret[i] = True
+                a_lat, a_lon, a_t = lat[i], lon[i], t[i]
+            else:
+                far[i] = True
+        if far[i]:
+            f_lat, f_lon = lat[i], lon[i]
+    return far, ret
+
+
+def _split_frames(d: pd.DataFrame, km: float) -> pd.Series:
+    """MMSI 별 "같은 프레임에 km 이상 떨어진 두 자리" 프레임이 <b>연속</b>으로 이어진 최장 길이.
+
+    복제는 두 송신기가 동시에 계속 들려 갈라진 프레임이 이어진다. 순간이동도 출발·복귀
+    프레임은 두 자리가 섞여 갈라져 보이지만 한 구간에 둘뿐이고 서로 떨어져 있다 — 여러 번
+    순간이동한 배를 "갈라진 프레임 수"로 세면 복제로 잘못 간다(ds_007 에서 실제로 그랬다).
+    """
+    from .rssi import haversine_km
+    span = d.groupby(["mmsi", "frame"]).agg(la0=("lat", "min"), la1=("lat", "max"),
+                                            lo0=("lon", "min"), lo1=("lon", "max")).reset_index()
+    span["split"] = haversine_km(span.la0, span.lo0, span.la1, span.lo1) >= km
+    w = span[span.split].sort_values(["mmsi", "frame"])
+    if w.empty:
+        return pd.Series(dtype=int)
+    brk = (w.mmsi != w.mmsi.shift()) | (w.frame - w.frame.shift() != pd.Timedelta(minutes=1))
+    run = brk.cumsum()
+    size = w.groupby(run)["frame"].transform("size")
+    return size.groupby(w.mmsi).max()
+
+
 def spoof_clone(df: pd.DataFrame, thr: dict,
                 exclude_mmsi: set | None = None) -> pd.Series:
     """같은 MMSI 가 같은 프레임에 ≥ 20 km 떨어진 두 자리에서 보고한다 — 복제 송신기.
 
-    두 송신기는 각자 SOTDMA 로 자리를 잡으므로 한 프레임 안에 두 슬롯 계열이 섞여
-    들린다. 한 프레임의 행들을 "그 프레임 첫 행"과 "거기서 가장 먼 행"을 두 극으로
-    나누고 두 극이 `clone_km` 이상 떨어지면 갈라진 프레임이다.
+    두 송신기는 각자 SOTDMA 로 자리를 잡으므로 한 프레임 안에 두 궤적이 섞여 들린다.
+    그런 "갈라진 프레임"이 `clone_min_frames`(3) 이상 <b>연속</b>된 MMSI 만 복제로 본다 —
+    순간이동은 출발·복귀 프레임만 하나씩 떨어져 갈라져 보인다.
 
-    <b>라벨은 두 번째 송신기 쪽에만.</b> 원래 배는 복제 전부터 있던 궤적을 이어 간다 —
-    직전 갈라지지 않은 프레임의 위치(앵커)에 가까운 극이 원래 배, 먼 극이 복제다.
-    앵커는 프레임마다 원래 배 쪽 중앙으로 갱신한다.
-
-    순간이동(C2)은 출발·복귀 프레임 두 번만 갈라져 보이므로 갈라진 프레임이
-    `clone_min_frames`(3) 이상인 MMSI 만 복제로 본다.
+    <b>라벨은 두 번째 송신기 쪽에만.</b> 원래 배의 궤적을 따라가는 앵커(`_anchor_track`)
+    에서 `clone_km` 이상 떨어진 행이 복제다. 원래 배가 안 들리고 복제만 들리는 프레임도
+    이 방식이면 복제로 간다 — 프레임 단위로 두 극을 나누던 첫 구현은 그런 프레임에서
+    앵커가 복제 쪽으로 옮겨 가 방향이 뒤집혔다(ds_007 8척 중 3척).
     """
-    from .rssi import haversine_km
     out = _empty(df)
     d = df[_pos_rows(df) & (df.mmsi >= SHIP_MMSI_MIN)]
     if exclude_mmsi:
         d = d[~d.mmsi.isin(exclude_mmsi)]
     if d.empty:
         return out
-    d = d.sort_values(["mmsi", "vsi_time"])
-    # 먼저 싸게 — 프레임 안 위경도 폭이 clone_km 에 못 미치는 MMSI 는 볼 필요가 없다
-    span = d.groupby(["mmsi", "frame"]).agg(la0=("lat", "min"), la1=("lat", "max"),
-                                            lo0=("lon", "min"), lo1=("lon", "max"))
-    wide = span[haversine_km(span.la0, span.lo0, span.la1, span.lo1) >= thr["clone_km"]]
-    cand = wide.index.get_level_values(0).value_counts()
-    cand = set(cand.index[cand >= thr["clone_min_frames"]])
+    cnt = _split_frames(d, thr["clone_km"])
+    cand = set(cnt.index[cnt >= thr["clone_min_frames"]])
     hits = []
-    for mm, g in d[d.mmsi.isin(cand)].groupby("mmsi", sort=False):
-        anchor = None
-        split_rows, n_split = [], 0
-        for fr, f in g.groupby("frame", sort=True):
-            la, lo = f.lat.to_numpy(), f.lon.to_numpy()
-            d0 = haversine_km(la, lo, la[0], lo[0])
-            far = int(np.argmax(d0))
-            if d0[far] < thr["clone_km"]:
-                anchor = (float(np.median(la)), float(np.median(lo)))
-                continue
-            da = d0
-            db = haversine_km(la, lo, la[far], lo[far])
-            in_a = da <= db
-            ca = (float(np.median(la[in_a])), float(np.median(lo[in_a])))
-            cb = (float(np.median(la[~in_a])), float(np.median(lo[~in_a])))
-            if anchor is None:       # 복제가 첫 프레임부터 — 행이 많은 쪽을 원래 배로
-                a_is_orig = in_a.sum() >= (~in_a).sum()
-            else:
-                a_is_orig = (haversine_km(*ca, *anchor) <= haversine_km(*cb, *anchor))
-            orig = in_a if a_is_orig else ~in_a
-            anchor = ca if a_is_orig else cb
-            split_rows.extend(f.index[~orig])
-            n_split += 1
-        if n_split >= thr["clone_min_frames"]:
-            hits.extend(split_rows)
+    for _, g in d[d.mmsi.isin(cand)].sort_values(["mmsi", "vsi_time"]).groupby("mmsi", sort=False):
+        far, _ = _anchor_track(g.lat.to_numpy(float), g.lon.to_numpy(float),
+                               g.vsi_time.to_numpy("datetime64[ns]").astype("int64"),
+                               thr["clone_km"], 0.0, episodic=False)
+        hits.extend(g.index[far])
     if hits:
         out.loc[hits] = True
     return out
@@ -607,17 +656,17 @@ def spoof_clone(df: pd.DataFrame, thr: dict,
 def spoof_teleport(df: pd.DataFrame, thr: dict,
                    exclude_mmsi: set | None = None,
                    drop: pd.Series | None = None) -> pd.Series:
-    """신고 위치가 5분 안에 ≥ 30 km 튀었다가 돌아온다 — 순간이동.
+    """신고 위치가 원래 궤적에서 ≥ 30 km 로 불가능하게 빨리 튀었다가 돌아온다 — 순간이동.
 
     `ri_dist_bad`·옛 `spoof_position` 의 속도 문턱(60 kn)은 좌표 잡음·홍수 연사까지
-    섞였다. 여기서는 <b>거리</b>로 자른다 — 5분(`teleport_window_s`)에 30 km
-    (`teleport_km`)는 어떤 선박도 못 가는 거리(≈ 194 kn)라 잡음이 들어올 틈이 없다.
+    섞였다. 여기서는 <b>거리와 속도를 함께</b> 본다 — 앵커(마지막 원래 위치)에서
+    `teleport_km`(30 km) 이상을 배가 낼 수 없는 속도(`teleport_knots` 60 kn) 이상으로
+    멀어지면 순간이동 구간이 시작된다. 가까운 행이 다시 나오면
+    구간이 끝나고 그 첫 행(복귀 점프)도 라벨한다(정답지 C2: Q 에서 낸 행 + 복귀 점프 행).
 
-    나간 점프 행부터 돌아온 점프 행까지를 한 구간으로 모두 라벨한다(정답지 C2 는
-    Q 에서 낸 행 + 복귀 점프 행). 돌아오지 않고 끝나면 그 MMSI 의 마지막 행까지.
-    복제 송신기 행은 먼저 빼고 본다(`drop`) — 두 자리를 오가는 것은 복제의 성질이다.
+    점프 둘을 "나감·돌아옴"으로 짝짓던 첫 구현은 점프 하나를 놓치면 짝이 어긋나 정상
+    구간을 통째로 칠했다(ds_007 오탐 2,106행). 복제 MMSI 와 홍수 프레임 행은 뺀다.
     """
-    from .rssi import haversine_km
     out = _empty(df)
     m = _pos_rows(df) & (df.mmsi >= SHIP_MMSI_MIN)
     if drop is not None:
@@ -628,30 +677,24 @@ def spoof_teleport(df: pd.DataFrame, thr: dict,
     if d.empty:
         return out
     d = d.sort_values(["mmsi", "vsi_time"])
+    # 먼저 싸게 — 연속 두 행이 teleport_km 이상 떨어진 적이 있는 MMSI 만 추적한다
+    from .rssi import haversine_km
     same = d.mmsi.eq(d.mmsi.shift())
-    dt = d.vsi_time.diff().dt.total_seconds()
-    km = pd.Series(haversine_km(d.lat, d.lon, d.lat.shift(), d.lon.shift()), index=d.index)
-    jump = same & (dt > 0) & (dt <= thr["teleport_window_s"]) & (km >= thr["teleport_km"])
-    if not jump.any():
-        return out
-    idx = d.index.to_numpy()
-    pos = {k: i for i, k in enumerate(idx)}
-    mm = d.mmsi.to_numpy()
-    j_idx = [pos[k] for k in d.index[jump]]
-    # 점프를 MMSI 별로 짝짓는다: 홀수 번째 = 나감, 짝수 번째 = 돌아옴
-    by_mmsi: dict = {}
-    for i in j_idx:
-        by_mmsi.setdefault(mm[i], []).append(i)
-    lab = np.zeros(len(d), dtype=bool)
-    last_of = d.groupby("mmsi").cumcount(ascending=False).to_numpy() == 0
-    last_pos = {mm[i]: i for i in np.where(last_of)[0]}
-    for v, js in by_mmsi.items():
-        for k in range(0, len(js), 2):
-            a = js[k]
-            b = js[k + 1] if k + 1 < len(js) else last_pos[v]
-            lab[a:b + 1] = True
-    # 위치 보고 아닌 같은 MMSI 행(Msg 5 등)은 건드리지 않는다
-    out.loc[d.index[lab]] = True
+    step = pd.Series(haversine_km(d.lat, d.lon, d.lat.shift(), d.lon.shift()), index=d.index)
+    cand = set(d.mmsi[same & (step >= thr["teleport_km"])])
+    # 속도 문턱 = 배가 낼 수 없는 속도(teleport_knots 60 kn ≈ 111 km/h). "30 km/5분"(360 km/h)
+    # 을 그대로 쓰면 배가 몇 분 안 들리다 먼 곳에서 나타난 순간이동을 놓치고, 그 가짜
+    # 위치로 앵커가 옮겨 가 진짜 위치로의 복귀를 순간이동으로 오인한다(ds_007 에서 한
+    # 배의 정상 행 2,000여 행이 그렇게 칠해졌다).
+    kmh = thr["teleport_knots"] * 1.852
+    hits = []
+    for _, g in d[d.mmsi.isin(cand)].groupby("mmsi", sort=False):
+        far, ret = _anchor_track(g.lat.to_numpy(float), g.lon.to_numpy(float),
+                                 g.vsi_time.to_numpy("datetime64[ns]").astype("int64"),
+                                 thr["teleport_km"], kmh, episodic=True)
+        hits.extend(g.index[far | ret])
+    if hits:
+        out.loc[hits] = True
     return out
 
 
@@ -826,9 +869,9 @@ def spoof_asm_rssi(asm: pd.DataFrame, ais: pd.DataFrame, ctx: dict,
         잔차 = 관측 RSSI − 거리 모델 기대 RSSI(신고 위치, site 1)
         ASM 행에는 좌표가 없어 같은 MMSI 의 가장 가까운 AIS 위치 보고 좌표를 쓴다
         (그 배가 "여기 있다"고 신고한 자리 — 사칭 ASM 은 이 자리에서 오지 않는다).
-        MMSI 별 1시간 창(`asm_rssi_window`)마다 r_AIS·r_ASM 평균,
+        MMSI 별 창(`asm_rssi_window` 24시간 — 배 단위)마다 r_AIS·r_ASM 평균,
         SE = 10·√(1/n_AIS + 1/n_ASM).
-        위반: |r_ASM − r_AIS| ≥ `asm_rssi_db`(4) 이고 ≥ `asm_rssi_se`(2.5)·SE,
+        위반: |r_ASM − r_AIS| ≥ `asm_rssi_db`(6) 이고 ≥ `asm_rssi_se`(2.5)·SE,
         n_ASM ≥ `asm_rssi_min_n`(25). 그 창의 ASM 행에 라벨.
 
     asm: ASM 판정 표(asm/data.load — mmsi·vsi_time·vsi_rssi·site_id)
@@ -837,6 +880,16 @@ def spoof_asm_rssi(asm: pd.DataFrame, ais: pd.DataFrame, ctx: dict,
     from .rssi import NOISE_STD_DB, expected_rssi, haversine_km
     t = {**THRESHOLDS, **(thr or {})}
     out = pd.Series(False, index=asm.index)
+    # AIS 쪽 기준을 깨끗이 — 유령·홍수 선박은 통째로, 복제·순간이동·홍수 프레임 행은 뺀다.
+    # 그 좌표·세기는 그 배가 실제로 있던 자리가 아니다(ds_007 오탐의 절반이 홍수 선박 세 척·
+    # 순간이동 배 한 척이었다).
+    ghost = ghost_fleet(ais, t)
+    bad_mmsi = set(ais.mmsi[ghost]) | set(ais.mmsi[slot_flood(ais, t)])
+    fl = _flood_frame(ais, t)
+    clone = spoof_clone(ais, t, exclude_mmsi=bad_mmsi)
+    tele = spoof_teleport(ais, t, exclude_mmsi=bad_mmsi | set(ais.mmsi[clone]), drop=fl)
+    ais = ais[~(clone | tele | fl) & ~ais.mmsi.isin(bad_mmsi)]
+    asm = asm[~asm.mmsi.isin(bad_mmsi)]
     ctx = build_rssi_context(ais, ctx)
     model, site = ctx.get("rssi_model"), ctx.get("site1")
     if model is None or site is None or asm.empty:
@@ -1099,8 +1152,12 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
     # 홍수 프레임 행도 뺀다 — 정답지가 그 행을 SLOT_FLOOD 로만 라벨하고, 연사의 좌표·세기는
     # 그 배의 궤적이 아니다(ds_006 순간이동 오탐 2,700행·위치 사칭 오탐 16,801행이 홍수 행).
     clone = spoof_clone(df, t, exclude_mmsi=ghost_mmsi)
-    teleport = spoof_teleport(df, t, exclude_mmsi=ghost_mmsi, drop=clone | flood_rows)
-    pos_rssi = spoof_position_rssi(df, t, ctx, exclude_mmsi=ghost_mmsi,
+    teleport = spoof_teleport(df, t, exclude_mmsi=ghost_mmsi | set(df.mmsi[clone]),
+                              drop=flood_rows)
+    # 홍수 선박은 통째로 뺀다 — 홍수 프레임 밖 행도 세기 흐름이 주입으로 뒤틀려 있다
+    # (ds_007 위치 사칭 오탐 1,039행 중 879행이 홍수 선박 두 척의 비홍수 행).
+    flood_mmsi = set(df.mmsi[flood])
+    pos_rssi = spoof_position_rssi(df, t, ctx, exclude_mmsi=ghost_mmsi | flood_mmsi,
                                    drop=clone | teleport | flood_rows)
     # 옛 운동학 판정(점프·속도 불일치)은 라벨이 아니라 ON_LAND 의 제외 집합으로만 남긴다 —
     # 조작 좌표의 격자 밖 이탈은 육지 송신이 아니다(2026-08-26 오염 제거 정례)
@@ -1108,6 +1165,10 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
     spoof_mmsi = set(df.mmsi[kin | clone | teleport | pos_rssi])
     unauth = unauth_by_msg(df, t)
     sbs, sbs_parts = spoof_base_station(df, t, wl, ctx)
+    # 라벨 계층 — 정답지는 관할 밖 국 행에 상위 SPOOF_BASE_STATION 과 하위 :FOREIGN 을 함께
+    # 단다(ds_007: 671행 전부 "SPOOF_BASE_STATION|SPOOF_BASE_STATION:FOREIGN"). 판정도 같게.
+    foreign = spoof_base_station_foreign(df, wl)
+    sbs = sbs | foreign
     if detail is not None:
         detail["SPOOF_BASE_STATION"] = sbs_parts
         detail["rssi_model"] = ctx.get("rssi_model")
@@ -1125,7 +1186,7 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
         "TIMEOUT_DIST_BAD":          timeout_dist_bad(df, t, drop=flood_rows),
         "RI_DIST_BAD":               ri_dist_bad(df, t, exclude_mmsi=ghost_mmsi,
                                                  drop=flood_rows),
-        "SPOOF_BASE_STATION:FOREIGN": spoof_base_station_foreign(df, wl),
+        "SPOOF_BASE_STATION:FOREIGN": foreign,
         "UNAUTH_ASSIGNMENT":         unauth["UNAUTH_ASSIGNMENT"],
         "UNAUTH_CHANNEL_MGMT":       unauth["UNAUTH_CHANNEL_MGMT"],
         "UNAUTH_RESERVATION":        unauth["UNAUTH_RESERVATION"],
