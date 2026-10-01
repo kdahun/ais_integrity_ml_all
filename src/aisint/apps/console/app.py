@@ -59,6 +59,44 @@ def dossiers() -> dict:
     return json.load(open(config.DATA / "dossiers" / "dossiers.json"))
 
 
+# ── 모델 성능 탭 (2026-10-01) — 생성 데이터 두 버전(G·R)의 kNN 홈과 채점 결과 ─────────
+# 실해역 홈(AISINT_KNN_HOME)과 무관하게 output/knn/homes/ 아래 두 홈만 연다. 이름을 고정해
+# 두는 것은 경로 조작(../)으로 다른 홈·원장을 읽지 못하게 하려는 것이다.
+DATAGEN_HOMES = ("datagen_G", "datagen_R")
+COMPARE_JSON = config.OUTPUT / "datagen" / "model_compare.json"
+# 학습·평가 전이면 화면에 그대로 보여 줄 명령 — docs/datagen/2026-10-01-model-compare-RUN.md 와 같다
+RUN_COMMANDS = [
+    "$env:AIS_DB_HOST='192.168.50.9'; $env:AIS_DB_NAME='ais_datagen_s1'",
+    "$env:AISINT_SECRETS='C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml'",
+    "$env:AISINT_SEA_MASK='C:/Develop/integrity_program/integrity_msg_generator/seeds/sea_mask.json'",
+    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds007 --truth ds_007 "
+    "--role train --since '2020-03-12 09:00' --until '2020-03-13 09:00'",
+    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds008 --truth ds_008 "
+    "--role eval --since '2020-03-13 09:00' --until '2020-03-14 09:00'",
+    "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target truth",
+    "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target rule",
+    "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target truth "
+    "--eval-table output/datagen/ml_table_ds008.parquet",
+    "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target rule "
+    "--eval-table output/datagen/ml_table_ds008.parquet",
+    "./venv/Scripts/python.exe scripts/datagen/compare_models.py",
+]
+
+
+def _datagen_home(home: str):
+    if home not in DATAGEN_HOMES:
+        raise HTTPException(422, f"홈은 {list(DATAGEN_HOMES)} 중 하나 — 받은 값 '{home}'")
+    return config.OUTPUT / "knn" / "homes" / home
+
+
+def _home_dossiers(home: str) -> dict:
+    f = _datagen_home(home) / "data" / "dossiers" / "dossiers.json"
+    if not f.exists():
+        raise HTTPException(404, f"{home} 지도 데이터 없음 — 아직 학습·평가 전입니다 "
+                                 f"(scripts/datagen/train_knn.py --eval-table … 실행)")
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
@@ -87,14 +125,17 @@ def state():
 
 
 @app.get("/api/map")
-def cluster_map(method: str = "pca"):
+def cluster_map(method: str = "pca", home: str | None = None):
     """군집 조감도 — 참조 구름·Unknown 군집·중심점의 3D 투영.
 
     method 로 투영 방식을 고른다: pca(선형, 기본) · kpca · isomap · tsne(비선형).
     run_cluster 가 네 방식을 미리 계산해 두므로 여기서는 고르기만 한다. 예전
     dossiers.json(pca 뿐)도 그대로 읽힌다.
+
+    home(선택, 2026-10-01) — datagen_G · datagen_R 이면 그 생성 데이터 홈의 지도를 연다
+    (모델 성능 탭). 안 주면 예전과 같이 이 콘솔의 홈이다.
     """
-    d = dossiers()
+    d = dossiers() if home is None else _home_dossiers(home)
     base = d.get("map")
     if not base:
         raise HTTPException(404, "지도 데이터 없음 — scripts/knn/run_cluster.py 를 "
@@ -112,6 +153,25 @@ def cluster_map(method: str = "pca"):
             raise HTTPException(422, f"'{method}' 투영이 실패했습니다: {block['error']}")
     return {"map": block, "method": method, "methods": methods,
             "eps": d["eps"], "noise_rate": d["noise_rate"]}
+
+
+@app.get("/api/compare")
+def compare(version: str = "G"):
+    """모델 성능 — 한 버전의 19코드 × (룰·XGBoost·kNN) × 지표 (compare_models.py 산출물)."""
+    if version not in ("G", "R"):
+        raise HTTPException(422, "version 은 G 또는 R")
+    home = f"datagen_{version}"
+    map_ready = (_datagen_home(home) / "data" / "dossiers" / "dossiers.json").exists()
+    if not COMPARE_JSON.exists():
+        return {"ready": False, "version": version, "map_ready": map_ready, "home": home,
+                "message": "아직 학습·평가 전 — 아래 명령을 실행하세요",
+                "commands": RUN_COMMANDS}
+    doc = json.loads(COMPARE_JSON.read_text(encoding="utf-8"))
+    return {"ready": True, "version": version, "home": home, "map_ready": map_ready,
+            "meta": doc.get("meta", {}),
+            "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
+            "fidelity": [r for r in doc.get("fidelity", []) if r.get("version") == version],
+            "known_bad": doc.get("known_bad"), "commands": RUN_COMMANDS}
 
 
 @app.get("/api/dossier/{did}")

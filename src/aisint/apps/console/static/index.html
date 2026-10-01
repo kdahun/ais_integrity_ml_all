@@ -102,6 +102,13 @@ button.mapbtn{background:var(--card2);color:var(--ink2);border:1px solid var(--l
 .lchip.ctl{color:var(--accent);font-weight:600}
 .nearrow{font-size:13px;margin:4px 0}
 .nearrow b{font-family:ui-monospace,monospace;font-size:12px}
+/* 모델 성능 탭 (2026-10-01) */
+.vtab{border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:13px;padding:7px 14px;border-radius:8px;margin-right:6px;cursor:pointer}
+.vtab.on{background:var(--accent);color:#fff;font-weight:700;border-color:var(--accent)}
+table.cmp{min-width:0}
+table.cmp td.untrained{color:var(--ink3);text-align:center;font-style:italic}
+table.cmp td.f1{font-weight:600}
+pre.cmds{font-size:12px;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-x:auto;white-space:pre}
 </style>
 </head>
 <body>
@@ -115,6 +122,7 @@ button.mapbtn{background:var(--card2);color:var(--ink2);border:1px solid var(--l
 <div class="topbar">
   <button class="retrain" id="btnRetrain">재학습 실행</button>
   <button class="mapbtn" onclick="showMap()">🗺 군집 지도</button>
+  <button class="mapbtn" onclick="showCompare()">📊 모델 성능</button>
   <span class="info">승격/기각 판정 후 누르면 참조 지도가 재구축되고 신규 카테고리가 자동 분류되기 시작합니다 (모델 버전 +1)</span>
 </div>
 <main>
@@ -242,6 +250,7 @@ function nearSection(d){
 const PAL=['#e34948','#2a78d6','#2f9e63','#c78f2f','#8a5fd0','#d0568f','#3fa9b8','#97a832','#b3672f','#6b7dd6','#4f9e8f','#c05fd0'];
 let MAPD=null, MAPVIEW='all', _mapRender=null, CATON=null, SPOKES=true;
 let MAPMETHOD='pca', MAPFOCUS=null;   // 투영 방식(pca·kpca·isomap·tsne) · 강조 중인 서류철
+let CATON_SRC='real';                 // CATON 이 어느 지도의 범례인가 (모델 성능 탭과 공유)
 
 function toggleCat(c){
   CATON[c]=CATON[c]===false;
@@ -258,6 +267,7 @@ const catColor=c=>PAL[Object.keys(MAPD.map.centroids).indexOf(c)%PAL.length];
 
 async function showMap(focusId,method){
   if(method)MAPMETHOD=method;
+  if(CATON_SRC!=='real'){CATON=null;CATON_SRC='real';}   // 모델 성능 탭의 범례 상태를 끌고 오지 않는다
   MAPFOCUS=focusId||null;
   const r=await fetch('/api/map?method='+encodeURIComponent(MAPMETHOD));
   if(!r.ok){
@@ -456,6 +466,103 @@ function drawMap(m,focusId){
   cv.onclick=e=>{if(moved||MAPVIEW==='knn')return;const[px,py]=pos(e);
     for(const[did,p]of Object.entries(m.cluster_centroids))
       if(Math.hypot(X(p)-px,Y(p)-py)<14){openDossier(did);return;}};
+}
+
+// ── 모델 성능 탭 (2026-10-01) — 룰·XGBoost·kNN 두 버전(G 생성기 정답 / R 룰 판정) ─────────
+// 지도는 위 drawMap 을 그대로 쓴다 — 그 버전 kNN 홈(datagen_G|R)의 지도를 /api/map?home= 으로 받는다.
+let CMPVER='G', CMPMETHOD='pca';
+const VERDESC={G:'생성기 정답(정답지)으로 학습',R:'위협 엔진(룰) 판정으로 학습'};
+const MODELS=[['rule','룰'],['xgb','XGBoost'],['knn','kNN']];
+const pct=v=>v==null?'–':(v*100).toFixed(1);
+
+async function showCompare(version,method){
+  if(version)CMPVER=version;
+  if(method)CMPMETHOD=method;
+  const r=await fetch('/api/compare?version='+CMPVER);
+  const C=await r.json();
+  const vbtn=["G","R"].map(v=>`<button class="vtab ${v===CMPVER?"on":""}" onclick="showCompare('${v}')">버전 ${v} — ${VERDESC[v]}</button>`).join('');
+  let html=`<h2>📊 모델 성능 — 룰 · XGBoost · kNN</h2>
+    <div style="margin:6px 0 4px">${vbtn}</div>
+    <p class="hint">두 버전은 <b>같은 feature·같은 학습 데이터(ds_007)</b>를 쓰고 정답 종류만 다릅니다. 채점은 두 버전 모두 <b>평가 데이터(ds_008)의 생성기 정답</b> — 메시지 단위·수신 행 기준. 룰은 학습하지 않으므로 두 버전에 같은 값입니다.</p>`;
+  if(!C.ready){
+    html+=`<div class="sum"><b>${C.message}</b><br><span class="hint">PowerShell 에서 저장소 폴더 기준으로 위에서부터 차례로 — 자세한 설명은 docs/datagen/2026-10-01-model-compare-RUN.md</span>
+      <pre class="cmds">${C.commands.join('\n')}</pre></div>`;
+  }else{
+    const m=C.meta, vm=(m.versions||{})[CMPVER]||{};
+    html+=`<div class="sum">학습 <b>${m.train.table}</b> (${m.train.since||'?'} ~ ${m.train.until||'?'}, 무리 ${(m.train.groups||[]).join('+')||'?'}) ·
+      평가 <b>${m.eval.table}</b> ${fmt(m.eval.rows)}행 (${m.eval.since||'?'} ~ ${m.eval.until||'?'}, 무리 ${(m.eval.groups||[]).join('+')||'?'})<br>
+      채점 기준: ${m.criterion} · kNN Unknown 비율 ${vm.knn_unknown_rate!=null?(vm.knn_unknown_rate*100).toFixed(1)+'%':'–'} ·
+      커밋 ${m.commit}${m.dirty?' (작업 중 변경 있음)':''} · 생성 ${m.created}</div>`;
+  }
+  html+=`<h2>🗺 버전 ${CMPVER} kNN 지도 <span class="hint">(홈 ${C.home} — ○ 점 색 = 이 버전 kNN 의 평가 데이터 판정)</span></h2><div id="cmpMap">`
+    +(C.map_ready?'<p class="hint">지도를 불러오는 중…</p>':`<p class="hint">아직 학습·평가 전 — 지도가 없습니다 (<code>train_knn.py --eval-table …</code> 실행 후 새로고침).</p>`)+`</div>`;
+  if(C.ready)html+=compareTable(C)+fidelityTable(C)+knownBad(C);
+  $('#detail').innerHTML=html;
+  if(C.map_ready)drawCompareMap(C.home);
+}
+
+function compareTable(C){
+  const by={};C.rows.forEach(r=>{(by[r.code]=by[r.code]||{})[r.model]=r;});
+  const codes=[...new Set(C.rows.map(r=>r.code))];
+  const head=`<tr><th rowspan="2" style="text-align:left">코드</th><th rowspan="2">정답 행</th>`
+    +MODELS.map(([k,l])=>`<th colspan="4">${l}</th>`).join('')+`</tr><tr>`
+    +MODELS.map(()=>`<th title="참고용 — 위반이 드물어 늘 높다">정확도*</th><th>정밀도</th><th>재현율</th><th>F1</th>`).join('')+`</tr>`;
+  const body=codes.map(c=>{
+    const row=by[c], f1s=MODELS.map(([k])=>row[k]&&row[k].trained&&row[k].f1!=null?row[k].f1:-1);
+    const best=Math.max(...f1s);
+    const n=(row.rule||{}).n_true;
+    return `<tr><td style="text-align:left"><b>${c}</b></td><td>${n!=null?fmt(n):'–'}</td>`+MODELS.map(([k],i)=>{
+      const r=row[k];
+      if(!r||!r.trained)return `<td colspan="4" class="untrained" title="${(r&&r.reason)||''}">학습 불가${r&&r.reason?' — '+r.reason:''}</td>`;
+      const hl=best>0&&f1s[i]===best?' hl':'';
+      return `<td>${pct(r.accuracy)}</td><td>${pct(r.precision)}</td><td>${pct(r.recall)}</td><td class="f1${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}">${pct(r.f1)}</td>`;}).join('')+`</tr>`;}).join('');
+  return `<h2>코드별 지표 (버전 ${CMPVER}, %)</h2>
+    <p class="hint">칸 색 = 그 코드에서 F1 이 가장 높은 모델. F1 칸에 마우스를 올리면 TP·FP·FN. <b>*정확도는 참고용</b> — 위반 행이 드물어 "전부 정상"이라고만 해도 99% 가 넘습니다. 비교는 F1 로 하세요(합격선 F1 ≥ 85%). "학습 불가" = 학습 데이터에 그 코드 양성이 너무 적어 모델을 만들지 않음.</p>
+    <div style="overflow-x:auto"><table class="cmp"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+function fidelityTable(C){
+  if(CMPVER!=='R'||!C.fidelity||!C.fidelity.length)return'';
+  const by={};C.fidelity.forEach(f=>{(by[f.code]=by[f.code]||{})[f.model]=f;});
+  const rows=Object.entries(by).map(([c,v])=>`<tr><td style="text-align:left">${c}</td><td>${fmt((v.xgb||v.knn).n_rule)}</td>`
+    +['xgb','knn'].map(k=>v[k]?`<td>${fmt(v[k].n_pred)}</td><td>${pct(v[k].f1_vs_rule)}</td>`:`<td colspan="2" class="untrained">학습 불가</td>`).join('')+`</tr>`).join('');
+  return `<h2>버전 R — 룰 판정을 얼마나 따라 하나</h2>
+    <p class="hint">정답 대신 <b>룰 판정</b>을 기준으로 잰 F1 — 버전 R 은 룰을 배웠으므로 높을수록 잘 따라 한 것입니다.</p>
+    <table class="cmp"><thead><tr><th style="text-align:left">코드</th><th>룰 판정 행</th><th>XGBoost 예측</th><th>F1 (vs 룰)</th><th>kNN 예측</th><th>F1 (vs 룰)</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function knownBad(C){
+  const k=C.known_bad;if(!k||!k.scores)return'';
+  return `<p class="hint">참고 — 생성기 알려진 라벨 결함(${k.run}, 평가 행 ${k.rows_in_eval}건: 순간이동 끝 Msg 5 의 묵은 ${k.code})을 뺀 ${k.code} F1: `
+    +k.scores.filter(s=>s.version==='-'||s.version===CMPVER).map(s=>`${s.model==='rule'?'룰':s.model==='xgb'?'XGBoost':'kNN'} ${pct(s.f1)}`).join(' · ')+`</p>`;
+}
+
+async function drawCompareMap(home){
+  const r=await fetch('/api/map?home='+home+'&method='+encodeURIComponent(CMPMETHOD));
+  const box=$('#cmpMap');
+  if(!r.ok){const e=await r.json().catch(()=>({}));box.innerHTML=`<p class="hint">${e.detail||'지도 데이터를 읽지 못했습니다.'}</p>`;return;}
+  MAPD=await r.json();
+  CATON=null;CATON_SRC='cmp';
+  const m=MAPD.map;
+  CATON={};Object.keys(m.centroids).forEach(c=>CATON[c]=true);CATON.NORMAL=true;
+  const methods=MAPD.methods||[{key:'pca',label:'PCA',kind:'선형',note:''}];
+  const cur=methods.find(x=>x.key===CMPMETHOD)||methods[0];
+  const expl=m.explained?` · 설명분산 ${m.explained.map(v=>(v*100).toFixed(0)+'%').join('+')}`:'';
+  const sel=`<select onchange="showCompare(CMPVER,this.value)">`+methods.map(x=>`<option value="${x.key}" ${x.key===CMPMETHOD?'selected':''}>${x.label} · ${x.kind}</option>`).join('')+`</select>`;
+  const legend=Object.keys(m.centroids).map(c=>
+    `<span class="lchip" data-c="${c}" onclick="toggleCat('${c}')" ondblclick="soloCat('${c}')" title="클릭=켜기/끄기 · 더블클릭=이것만"><i style="background:${catColor(c)}"></i>${c}</span>`).join('')
+    +`<span class="lchip" data-c="NORMAL" onclick="toggleCat('NORMAL')" ondblclick="soloCat('NORMAL')"><i style="background:#999"></i>정상</span>`
+    +`<span class="lchip ctl" onclick="setAllCats(true)">모두 켬</span><span class="lchip ctl" onclick="setAllCats(false)">모두 끔</span>`;
+  box.innerHTML=`<p class="hint">회색 점=정상 참조 · 색 점=코드별 참조(학습 데이터) · <b>○=평가 데이터 kNN 판정</b>(색=판정 코드) · 검은 테두리 점=Unknown 군집 · ★=코드 중심 (${cur.label}${expl}). 드래그=회전 · Shift+드래그=이동 · 휠=확대 · 더블클릭=원위치. 화면 거리 ≠ 실제 거리.</p>
+    <div class="viewbtns">
+      <button class="vb ${MAPVIEW==='all'?'on':''}" data-v="all" onclick="setMapView('all')">모두 겹쳐 보기</button>
+      <button class="vb ${MAPVIEW==='knn'?'on':''}" data-v="knn" onclick="setMapView('knn')">kNN 판정만 (○)</button>
+      <button class="vb ${MAPVIEW==='unknown'?'on':''}" data-v="unknown" onclick="setMapView('unknown')">Unknown 군집만</button>
+      <span style="margin-left:12px;font-size:12.5px">투영 ${sel}</span></div>
+    <div class="legend">${legend}</div><canvas id="mapCv"></canvas><div id="mapAxes" style="margin-top:8px;font-size:12.5px"></div>`;
+  drawMap(m,null);
+  $('#mapCv').onclick=null;          // 실해역 서류철 열기 — 이 지도에는 서류철이 없다
+  renderAxes(m);
 }
 
 $('#btnRetrain').onclick=async()=>{
