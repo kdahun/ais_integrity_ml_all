@@ -1,0 +1,383 @@
+# 위협 엔진 19코드 학습 feature 정의 (2026-10-01, 개발자 A)
+
+- 지시서 `docs/datagen/2026-10-01-model-compare-spec-A.md` §2 (a)
+- 원천 하나: `scripts/datagen/ml_features.py` — 아래 표는 `ml_features.py --doc` 출력을 그대로 붙인 것이고, 학습 코드가 읽는
+  설정 `output/datagen/ml_features_percode.json` 도 같은 표에서 만들어진다(`ml_features.py` 실행 또는 `build_ml_table.py`
+  가 자동으로 쓴다). **feature 를 바꾸려면 `ml_features.py` 를 고치고 이 문서의 표를 `--doc` 으로 다시 붙인다.**
+
+## 0. 왜 새 표를 만드나 (목적부터)
+
+판정 엔진(룰)이 낸 19코드를 XGBoost·kNN 이 **같은 물리량을 보고** 따라 배우게 하려는 것이다. 그런데 예전 학습표
+(`build_ml_table.py` 의 core.build_features 52개 + 위협용 20여 개)는 **Msg 1·2·3 행만** 가진다. 위협 19코드 중
+무허가 넷(Msg 4·16·20·22·23), 기지국 사칭 둘, 질의 폭주(Msg 6·7·10~13), 정적 정보(Msg 5)는 그 행에 아예 없다 — 배울
+수가 없다. 그래서 새 표는 **위협 엔진이 판정하는 행 그대로**(수신소 1 의 VDM 메시지 전부)를 한 행 = 메시지 1건으로 쓴다.
+
+출발점은 지금 `build_ml_table.py` 의 위협용 feature(`add_threat_features`)다 — 계산 본체를 `ml_features.legacy_threat_frame`
+으로 옮겨 예전 표와 새 표가 같은 함수를 쓴다(예전 표 동작은 그대로). 거기에 새 사칭·무허가 11라벨이 판정에 쓰는 물리량을
+더했다:
+
+| 지시서가 든 물리량 | feature |
+|---|---|
+| 같은 프레임 두 위치 거리 | `frame_pos_spread_km`, `mmsi_split_run` |
+| 앵커 거리 | `anchor_dist_km` (+ `step_km`·`implied_kn`) |
+| RSSI 잔차 창 평균 | `rssi_resid`, `rssi_resid_mean_24h`·`_n_24h`·`_z_24h`, `rssi_resid_mean_1h` |
+| Msg 5 필드 변동 수 · MID–호출부호 일치 | `static_name_n`·`static_dest_n`·`static_dims_n`, `callsign_foreign_kr`, `mid_korea` |
+| 기지국 형식 MMSI · 화이트리스트 여부 | `mmsi_base_fmt`, `mmsi_ship_fmt`, `wl_listed`, `wl_adjacent`, `station_pos_km` |
+| VDO 짝 유무 | `station_has_vdo`, `vdo_gap_ms` |
+| Msg 4 없는 Msg 20 | `mmsi_n_msg4`, `mmsi_m20_frames`, `m20_layout_share` |
+| AIS↔ASM 잔차 차 | **넣지 않음** — 이 물리량을 쓰는 라벨 `SPOOF_ASM_RSSI` 는 ASM 행에 붙는 asm 엔진 코드라 19코드(`threat/rules.py CODES`) 밖이다. 새 표는 AIS VDM 행이라 붙일 행이 없다 |
+
+core.build_features 의 52개(슬롯 체인·침범·hold·보고주기 격자 등)는 **룰베이스 13코드용 축**이라 이번 19코드 표에는
+넣지 않았다 — 그 계산은 Msg 1·3 전용 조회·DB 재조회가 따로 필요하고, 위협 19코드가 쓰는 축은 위 `legacy_threat_frame`
+(분포 기반 time-out·동기 오프셋·재선택·보고 주기)에 이미 있다.
+
+## 1. 두 모델의 feature 원칙
+
+- **XGBoost = 코드마다 따로.** 코드마다 결정 축이 다르다(보고 주기는 간격, 복제는 같은 프레임 두 자리, 무허가는 메시지
+  종류×MMSI 형식). 한 모델에 다 넣으면 드문 코드가 흔한 코드 축에 묻힌다 — 기존 XGBoost 트랙이 코드별 9종을 두는 이유와 같다.
+  코드별 목록은 "룰이 그 코드를 판정할 때 보는 물리량 + 그 코드와 헷갈리는 이웃 라벨을 가르는 축"이다.
+- **kNN = 19코드 공통 하나.** 지시서 결정. 거리 공간 하나에 19코드가 같이 산다. 축을 다 넣으면 무관 축이 거리를 희석한다
+  (kNN 트랙 v3 실측: 40개 공간에서 SLOT 2종 F1 0.16/0.44) — 그래서 **코드별 핵심 축 하나씩 + 메시지 종류·형식**만 골랐다(36개).
+  꼬리가 긴 양(†)은 log1p 로 저장해 거리가 소수 극단값에 끌려가지 않게 했다(트리는 단조 변환에 무관해 XGBoost 에는 영향 없음).
+- **두 버전(G 생성기 정답 / R 룰 판정)은 같은 feature 를 쓴다** — 정답 종류만 다르다.
+
+## 2. 금지 feature 와 검사 함수
+
+CLAUDE.md 불변 규칙 그대로:
+
+| 금지 | 열 |
+|---|---|
+| 식별자 | `mmsi` 자체 |
+| 판정값 | 위협 엔진 19코드 열, 룰베이스 코드 열(RI_*·SLOT_*·TIMEOUT_*·CH_*·INTRUSION_*·FATDMA_*), `core.features.FEATURE_EXCLUDE`, `ri_reason`·`actual_gap`·`is_violation`·`chain_kind`, `verdict`, 모델 출력(`p_*`·`prob_*`·`over_*`) |
+| 정답지 | `truth_*`, `anomaly_types`, `vessel_labels`, `vessel_profile`, `split`·`split_gen` |
+| 정답 열 | `y_truth__*`, `y_rule__*` |
+| 보류 표시 | `hold_*` |
+
+검사 함수 `ml_features.check_features(cols)` — 금지 열이 있거나 **사전(아래 표)에 없는 열**이 섞이면 `ValueError` 로 멈춘다.
+불리는 곳: 설정 파일 쓰기·읽기(`write_config`·`load_config`), feature 계산 끝(`compute`), XGBoost 코드별 학습 직전(`train_ml.py`),
+kNN 참조 지도 만들기 직전(`train_knn.py`). 설정 JSON 을 손으로 고쳐 금지 열을 넣어도 읽는 순간 걸린다.
+
+MMSI 에서 유도한 **형식**(`mmsi_ship_fmt`·`mmsi_base_fmt`·`mid_korea`)과 화이트리스트 소속(`wl_listed`·`wl_adjacent`)은
+식별자가 아니라 범주라 쓴다 — 같은 형식의 MMSI 는 수만 개이고, 무허가·기지국 사칭의 **정의**가 바로 이 형식이다.
+룰 판정을 피해 가려고 이것을 빼면 무허가 넷은 배울 축이 없다.
+
+**전방 feature** — `dt_next`(▶) 하나. 다음 위치 보고가 도착한 뒤에야 값이 정해지므로 이 feature 를 쓰는 판정(XGBoost
+`RI_DIST_BAD`)은 **실시간 즉시 판정이 아니라 후행 증거 도착 후 확정**이다(판정 지연 B팔, CLAUDE.md). kNN 공통에는 넣지 않았다.
+
+## 3. hold 행 규칙
+
+hold(보류) 행 제외 규칙은 **룰베이스 규칙군(R1~R5)의 `hold_*` 열**에 대한 것이다. 위협 엔진 19코드에는 보류라는 판정
+상태가 없다(판정은 0/1 뿐이고 `hold_*` 에 해당하는 열을 내지 않는다). 그래서 이번 표·학습·채점에는 **hold 제외가 없다**.
+`hold_*` 열은 표에 넣지 않으며, 들어오면 금지 검사가 막는다.
+
+## 4. 정답 열
+
+| 열 | 뜻 |
+|---|---|
+| `y_truth__<CODE>` | 생성기 정답 — 그 행 `anomaly_types`(별칭 `label_alias.canon_str` 적용) 에 그 코드의 기준 이름이 **정확히** 있으면 1. 코드→기준 이름은 `score_threat.CODE_TO_CRITERION`(예: `TIMEOUT_DIST_BAD`→`TIMEOUT_OUT_OF_RANGE`, `RI_DIST_BAD`→`RI_TOO_FAST`). 피해·당사자 표시(`vessel_labels`)는 안 본다 — `score_threat` 와 같은 기준 |
+| `y_rule__<CODE>` | 위협 엔진 판정 — 같은 구간 전체(전 수신소)에 `rules.detect_all` 을 돌린 값(=`run_threat.py --since --until` 과 같은 입력) |
+
+### feature 사전 († log1p 저장 · ▶ 전방 = 후행 증거 도착 후 확정)
+
+| feature | 묶음 | 뜻 |
+|---|---|---|
+| `mt_pos` | 메시지 | 위치 보고(Msg 1·2·3)인가 |
+| `mt_static` | 메시지 | 정적 정보(Msg 5)인가 |
+| `mt_4` | 메시지 | 기지국 보고(Msg 4)인가 |
+| `mt_16` | 메시지 | 할당 명령(Msg 16)인가 |
+| `mt_20` | 메시지 | 슬롯 예약(Msg 20)인가 |
+| `mt_2223` | 메시지 | 채널 관리(Msg 22·23)인가 |
+| `mt_query` | 메시지 | 질의(Msg 6·10·12·15)인가 |
+| `mt_response` | 메시지 | 응답(Msg 7·11·13)인가 |
+| `mmsi_ship_fmt` | 메시지 | MMSI 가 선박 형식(9자리, ≥1천만)인가 |
+| `mmsi_base_fmt` | 메시지 | MMSI 가 기지국 형식(00+MID 201~775)인가 |
+| `mid_korea` | 메시지 | MID 가 한국(440·441)인가 |
+| `wl_listed` | 기지국 | 화이트리스트에 있는 MMSI 인가 |
+| `wl_adjacent` | 기지국 | 화이트리스트 adjacent=1(관할 안) 국인가 |
+| `station_pos_km` | 기지국 | † Msg 4 좌표와 화이트리스트 좌표의 거리(km) |
+| `station_has_vdo` | 기지국 | 이 MMSI 의 VDO(유선 사본)가 구간에 한 건이라도 있나 |
+| `vdo_gap_ms` | 기지국 | † 같은 국·같은 메시지 종류의 가장 가까운 VDO 와의 시각 차(ms, 상한 60,000). VDO 없는 국은 결측 |
+| `m20_layout_share` | 기지국 | 이 Msg 20 의 예약 배치(펼친 절대 슬롯 집합)가 그 국 Msg 20 중 차지하는 비율 |
+| `mmsi_n_msg4` | 기지국 | † 이 MMSI 가 구간에 낸 Msg 4 건수 |
+| `mmsi_m20_frames` | 기지국 | † 이 MMSI 가 Msg 20 을 낸 프레임 수 |
+| `slots_in_frame` | 점유 | † 이 국이 이 프레임에서 쓴 행 수(전 메시지) |
+| `frame_load` | 점유 | † 이 프레임의 전체 행 수 |
+| `query_in_frame` | 점유 | † 이 국이 이 프레임에서 보낸 질의 수 |
+| `frame_query_max` | 점유 | † 이 프레임에서 한 국이 보낸 질의 수의 최댓값(응답 행이 공격 프레임에 있나) |
+| `new_mmsi_in_frame` | 출현 | † 이 프레임에 처음 나타난 선박 MMSI 수 |
+| `birth_crowd` | 출현 | † 이 배가 처음 나타난 프레임에 함께 처음 나타난 선박 수(관측 시작 프레임은 0) |
+| `residency_min` | 출현 | † 이 MMSI 의 첫·끝 프레임 간격(분) |
+| `frame_pos_spread_km` | 위치 | † 같은 MMSI·같은 프레임 위치 보고들의 최대 폭(km) — 두 자리 동시 송신 |
+| `mmsi_split_run` | 위치 | † 폭 ≥20 km 인 프레임이 연속으로 이어진 최장 길이(이 MMSI) |
+| `anchor_dist_km` | 위치 | † 원래 궤적 앵커(20 km 안 행만 앵커를 옮김)에서의 거리(km) |
+| `step_km` | 위치 | † 같은 MMSI 직전 위치 보고와의 거리(km) |
+| `implied_kn` | 위치 | † 직전 위치 보고에서 여기까지의 함축 속도(kn, 간격 ≥1 s) |
+| `dist_site_km` | 위치 | † 신고 위치에서 수신소 1 까지 거리(km) |
+| `on_land_cell` | 위치 | 좌표가 항행 격자 밖(육지)인가 |
+| `on_land_rate` | 위치 | 이 MMSI 좌표 중 격자 밖 비율 |
+| `rssi` | 세기 | 관측 RSSI(dBm) |
+| `snr` | 세기 | 관측 SNR |
+| `rssi_resid` | 세기 | 관측 RSSI − 기대 RSSI(신고 위치, 수신소 1 구간 중앙값 거리 모델) |
+| `rssi_resid_mean_24h` | 세기 | MMSI 별 24시간 중심창 평균 잔차 |
+| `rssi_resid_n_24h` | 세기 | † 그 창의 행 수 |
+| `rssi_resid_z_24h` | 세기 | 그 창 평균 잔차 / SE(σ=10 dB/√n) — 유의성 |
+| `rssi_resid_mean_1h` | 세기 | MMSI 별 1시간 중심창 평균 잔차(국소) |
+| `rssi_std_f20` | 세기 | 프레임 단위 RSSI 20프레임 이동 표준편차(기존) |
+| `rssi_dev` | 세기 | RSSI − 100행 이동평균(기존) |
+| `has_msg5` | 정적 | 이 MMSI 의 Msg 5 가 구간에 있나 |
+| `callsign_foreign_kr` | 정적 | 한국 MID 인데 호출부호가 외국 ITU 접두(정규형 4~7자)인 Msg 5 가 있나 — MID–호출부호 일치 |
+| `static_name_n` | 정적 | 24시간 칸 안 선명 가짓수의 최댓값 |
+| `static_dest_n` | 정적 | 24시간 칸 안 목적지 가짓수의 최댓값 |
+| `static_dims_n` | 정적 | 24시간 칸 안 치수 가짓수의 최댓값 |
+| `frame_nch` | 채널 | 이 MMSI 가 이 프레임에서 쓴 채널 수(1·2) |
+| `frame_n_reports` | 채널 | 이 MMSI 의 이 프레임 위치 보고 수 |
+| `single_ch_run` | 채널 | † 같은 한 채널만 쓴 프레임이 끊김 없이 이어진 길이(이 프레임 포함, 두 채널이면 0) |
+| `mmsi_chA_share` | 채널 | 이 MMSI 위치 보고 중 A 채널 비율 |
+| `slot_timeout` | 통신상태 | slot time-out(0~7) |
+| `sub_message` | 통신상태 | sub message(슬롯 번호·offset·UTC — time-out 에 따라 뜻이 다름) |
+| `timeout_hi_40` | 통신상태 | time-out ≥3 비율, msg 1·2·비홍수 스트림 40건 중심창(기존) |
+| `timeout_hi_all` | 통신상태 | time-out ≥3 비율, 그 배 전체(기존) |
+| `sync_mult_dev` | 통신상태 | (슬롯−sub message) 가 37.5 배수에서 벗어난 정도(time-out 2·4·6 행, 기존) |
+| `sync_mult_k` | 통신상태 | 그 배수 k(시계 오차 초, 기존) |
+| `sync_mult_rate` | 통신상태 | 그 배의 37.5 배수 비율(기존) |
+| `resel_hidev_rate` | 통신상태 | time-out 0 행 재선택 고편차 비율, 16건 중심창(기존) |
+| `speed` | 주기 | SOG(kn, 102.3=미상은 결측) |
+| `dt_prev` | 주기 | † 직전 위치 보고와의 간격(s) |
+| `dt_next` | 주기 | ▶ † 다음 위치 보고까지 간격(s) — 후행 증거 도착 후 확정 |
+| `nominal_ratio` | 주기 | 직전 간격 / SOG 공칭 주기(10·6·2 s) |
+| `ri_fast_rate_60` | 주기 | 공칭 절반 미만 간격 비율, 60건 중심창(기존) |
+
+### XGBoost — 코드별 feature
+
+#### `UNAUTH_BASE_STATION` (8개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mt_4` | Msg 4 는 기지국만 낸다 — 선박 형식이 내면 무허가 |
+| `mt_20` | Msg 20 도 기지국 전용 |
+| `mt_16` | Msg 16 은 다른 라벨(할당) — 가르는 축 |
+| `mt_2223` | Msg 22·23 은 다른 라벨(채널 관리) — 가르는 축 |
+| `mmsi_ship_fmt` | 보낸 쪽이 선박 형식인가 — 무허가의 정의 |
+| `mmsi_base_fmt` | 기지국 형식이면 정상 국(또는 사칭 쪽 라벨) |
+| `mmsi_n_msg4` | Msg 4 를 낸 적이 있으면 예약 점거(U4)가 아니라 이쪽 |
+| `mmsi_m20_frames` | Msg 20 반복 정도 — 예약 점거와 가르는 축 |
+
+#### `SPOOF_BASE_STATION` (13개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mmsi_base_fmt` | 기지국 형식 MMSI 의 송신만 대상 |
+| `mt_4` | 사칭 국이 내는 메시지 종류 |
+| `mt_20` | 사칭 국이 내는 메시지 종류 |
+| `mt_2223` | 사칭 국이 내는 메시지 종류 |
+| `mt_16` | 사칭 국이 내는 메시지 종류 |
+| `wl_listed` | 목록 밖 국은 상위 라벨(FOREIGN 포함) |
+| `wl_adjacent` | 관할 밖 국(adjacent=0)도 상위 라벨 |
+| `station_has_vdo` | VDO 로그가 있는 국만 VDO 대조가 성립 |
+| `vdo_gap_ms` | VDO 짝이 없으면(시각 차 큼) 그 국이 실제로 쏜 게 아니다 |
+| `station_pos_km` | Msg 4 좌표가 등록 좌표에서 벗어나면 재원 불일치 |
+| `m20_layout_share` | 그 국이 안 쓰는 드문 예약 배치면 재원 불일치 |
+| `rssi_resid` | 다른 자리에서 쏜 세기(룰은 기본 꺼짐 — ML 이 쓸 수 있나 본다) |
+| `rssi_resid_mean_1h` | 같은 근거의 1시간 평균 |
+
+#### `SLOT_FLOOD` (5개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `slots_in_frame` | 한 국이 한 프레임에 상한 넘게 점유 — 정의 그 자체 |
+| `frame_load` | 프레임 전체 부하 — 홍수 프레임의 맥락 |
+| `mt_pos` | 홍수는 위치 보고 연사 |
+| `mmsi_ship_fmt` | 선박 형식 국의 연사 |
+| `dt_prev` | 초 단위 연사 간격 |
+
+#### `GHOST_FLEET` (7개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `new_mmsi_in_frame` | 새 MMSI 무더기 출현 프레임 |
+| `birth_crowd` | 이 배가 무리와 함께 태어났나 |
+| `residency_min` | 가짜 배는 몇 분 떠 있다 사라진다 |
+| `mt_pos` | 유령은 위치 보고 |
+| `mmsi_ship_fmt` | 선박 형식 |
+| `rssi_resid_mean_24h` | 한 송신기에서 나온 가짜 배 무리의 세기 |
+| `on_land_rate` | 가짜 궤적은 물리와 안 맞는다 |
+
+#### `INTERROGATION_FLOOD` (5개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mt_query` | 질의 메시지 |
+| `mt_response` | 공격이 태운 응답 슬롯도 라벨 |
+| `query_in_frame` | 한 국이 한 프레임에 보낸 질의 수 — 정의 |
+| `frame_query_max` | 응답 행이 공격 프레임에 있나 |
+| `frame_load` | 프레임 부하 맥락 |
+
+#### `SPOOF_POSITION_RSSI` (11개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `rssi` | 관측 세기 |
+| `rssi_resid` | 신고 위치로 기대한 세기와의 차 — 행 하나(σ≈10 dB) |
+| `rssi_resid_mean_24h` | 배 단위 평균 잔차 — 룰의 판정 축 |
+| `rssi_resid_n_24h` | 평균이 몇 행에서 나왔나 |
+| `rssi_resid_z_24h` | 평균 잔차의 유의성 |
+| `rssi_resid_mean_1h` | 국소 평균(가림 구역 흔들림과 가르기) |
+| `dist_site_km` | 거리 모델의 입력 — 거리에 따라 잔차 분포가 다르다 |
+| `slots_in_frame` | 홍수 선박은 세기 흐름이 뒤틀려 룰이 제외 |
+| `mt_pos` | 위치 보고 행만 |
+| `mmsi_ship_fmt` | 선박만 |
+| `anchor_dist_km` | 순간이동·복제 행은 다른 라벨의 몫 |
+
+#### `SPOOF_STATIC_DATA` (9개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `callsign_foreign_kr` | 한국 MID–외국 호출부호 — (i) 국적 모순 |
+| `mid_korea` | MID 가 한국인가 |
+| `static_name_n` | 선명 가짓수 — (ii) 정적 정보 변동 |
+| `static_dest_n` | 목적지 가짓수 |
+| `static_dims_n` | 치수 가짓수 |
+| `has_msg5` | Msg 5 가 있어야 판정 가능 |
+| `mt_pos` | 라벨은 위치 보고에도 붙는다 |
+| `mt_static` | 라벨은 Msg 5 에도 붙는다 |
+| `mmsi_ship_fmt` | 선박만 |
+
+#### `ON_LAND` (7개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `on_land_cell` | 이 좌표가 격자 밖인가 |
+| `on_land_rate` | 그 배 좌표의 격자 밖 비율 — 룰의 판정 축 |
+| `mt_pos` | 위치 보고만 |
+| `speed` | 육상 송신기는 정지 |
+| `implied_kn` | 조작 좌표(사칭)의 격자 밖 이탈은 육지 송신이 아니다 |
+| `anchor_dist_km` | 같은 이유 — 사칭 행과 가르는 축 |
+| `mmsi_split_run` | 같은 이유 — 복제 배와 가르는 축 |
+
+#### `SLOT_RESELECT_OUT_OF_SI` (5개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `slot_timeout` | time-out 0 행이 재선택 행 |
+| `sub_message` | time-out 0 이면 slot offset — 재선택 편차 |
+| `resel_hidev_rate` | SI 밖 재선택 비율 — 룰의 판정 축 |
+| `mt_pos` | SOTDMA 위치 보고만 |
+| `slots_in_frame` | 홍수 연사 맥락 |
+
+#### `SLOT_SYNC_OFFSET_DIST` (6개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `slot_timeout` | time-out 2·4·6 행만 sub message 가 슬롯 번호 |
+| `sub_message` | 예고 슬롯 |
+| `sync_mult_dev` | 차이가 37.5 배수인가 — 시계 오차의 지문 |
+| `sync_mult_k` | 몇 초 어긋났나 |
+| `sync_mult_rate` | 그 배에서 배수 비율 — 룰의 판정 축 |
+| `slots_in_frame` | 홍수 프레임은 룰이 제외 |
+
+#### `TIMEOUT_DIST_BAD` (5개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `slot_timeout` | 라벨은 time-out ≤2 행에 |
+| `timeout_hi_40` | time-out ≥3 비율 창 — 룰의 판정 축 |
+| `timeout_hi_all` | 그 배 전체 비율 |
+| `slots_in_frame` | 홍수 프레임은 룰이 제외 |
+| `mt_pos` | SOTDMA 위치 보고만 |
+
+#### `RI_DIST_BAD` (6개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `speed` | 공칭 주기를 정하는 SOG |
+| `dt_prev` | 보고 간격 |
+| `dt_next` | ▶ 다음 간격 — 판정 지연(B팔) |
+| `nominal_ratio` | 간격 / 공칭 주기 |
+| `ri_fast_rate_60` | 공칭 절반 미만 비율 창 — 룰의 판정 축 |
+| `slots_in_frame` | 홍수 프레임은 룰이 제외 |
+
+#### `SPOOF_BASE_STATION:FOREIGN` (7개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mmsi_base_fmt` | 기지국 형식 MMSI 인가 |
+| `wl_listed` | 화이트리스트에 없으면 관할 밖 |
+| `wl_adjacent` | adjacent=0 이면 관할 밖 |
+| `mt_4` | 관할 밖 국이 내는 메시지 종류 |
+| `mt_20` | 관할 밖 국이 내는 메시지 종류 |
+| `mt_2223` | 관할 밖 국이 내는 메시지 종류 |
+| `mt_16` | 관할 밖 국이 내는 메시지 종류 |
+
+#### `UNAUTH_ASSIGNMENT` (6개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mt_16` | Msg 16 = 할당 명령, 기지국 전용 |
+| `mt_4` | 다른 무허가 라벨과 가르는 축 |
+| `mt_20` | 다른 무허가 라벨과 가르는 축 |
+| `mt_2223` | 다른 무허가 라벨과 가르는 축 |
+| `mmsi_ship_fmt` | 보낸 쪽이 선박 형식인가 |
+| `mmsi_base_fmt` | 기지국 형식이면 정상 할당 |
+
+#### `UNAUTH_CHANNEL_MGMT` (6개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mt_2223` | Msg 22·23 = 채널 관리, 기지국 전용 |
+| `mt_4` | 다른 무허가 라벨과 가르는 축 |
+| `mt_16` | 다른 무허가 라벨과 가르는 축 |
+| `mt_20` | 다른 무허가 라벨과 가르는 축 |
+| `mmsi_ship_fmt` | 보낸 쪽이 선박 형식인가 |
+| `mmsi_base_fmt` | 기지국 형식이면 정상 채널 관리 |
+
+#### `UNAUTH_RESERVATION` (6개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `mt_20` | 예약 점거는 Msg 20 행에 붙는다 |
+| `mt_4` | Msg 4 행은 이 라벨이 아니다 |
+| `mmsi_ship_fmt` | 선박 형식 MMSI 의 기지국 메시지 |
+| `mmsi_base_fmt` | 기지국 형식이면 정상 예약 |
+| `mmsi_n_msg4` | Msg 4 를 한 번도 안 낸 MMSI 인가 — U4 의 정의 |
+| `mmsi_m20_frames` | Msg 20 을 여러 프레임 되풀이했나 |
+
+#### `SPOOF_CLONE` (7개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `frame_pos_spread_km` | 같은 프레임 두 위치 거리 — 두 송신기 |
+| `mmsi_split_run` | 갈라진 프레임이 연속인가 — 복제의 정의(순간이동은 떨어져 있다) |
+| `anchor_dist_km` | 원래 궤적에서 먼 쪽이 복제 행 |
+| `step_km` | 직전 보고와의 거리 |
+| `implied_kn` | 두 궤적이 섞이면 함축 속도가 폭발 |
+| `mt_pos` | 위치 보고만 |
+| `rssi_resid` | 다른 자리 송신기의 세기 |
+
+#### `SPOOF_TELEPORT` (8개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `anchor_dist_km` | 원래 궤적 앵커에서의 거리 — 룰의 판정 축 |
+| `step_km` | 튄 거리 |
+| `implied_kn` | 배가 낼 수 없는 속도로 튀었나 |
+| `frame_pos_spread_km` | 출발·복귀 프레임의 두 자리 |
+| `mmsi_split_run` | 복제와 가르는 축(연속이면 복제) |
+| `dt_prev` | 몇 분 안 들리다 나타났나 |
+| `mt_pos` | 위치 보고만 |
+| `slots_in_frame` | 홍수 프레임은 룰이 제외 |
+
+#### `CH_ALTERNATION_FAIL` (6개)
+
+| feature | 왜 필요한가 |
+|---|---|
+| `single_ch_run` | 한 채널만 쓴 프레임 연속 길이 — 룰의 판정 축 |
+| `frame_nch` | 이 프레임에 두 채널이 다 보였나 |
+| `frame_n_reports` | 보고가 적은 프레임은 우연히 한 채널(유실) |
+| `mmsi_chA_share` | 배 전체로는 교대하나 |
+| `mt_pos` | 위치 보고만 |
+| `slots_in_frame` | 홍수 프레임은 룰이 제외 |
+
+### kNN — 19코드 공통 (36개)
+
+`mt_pos`, `mt_static`, `mt_4`, `mt_16`, `mt_20`, `mt_2223`, `mt_query`, `mt_response`, `mmsi_ship_fmt`, `mmsi_base_fmt`, `wl_adjacent`, `station_has_vdo`, `vdo_gap_ms`, `mmsi_n_msg4`, `mmsi_m20_frames`, `slots_in_frame`, `query_in_frame`, `birth_crowd`, `residency_min`, `frame_pos_spread_km`, `mmsi_split_run`, `anchor_dist_km`, `implied_kn`, `on_land_rate`, `rssi_resid_mean_24h`, `rssi_resid_z_24h`, `callsign_foreign_kr`, `static_name_n`, `static_dest_n`, `static_dims_n`, `single_ch_run`, `timeout_hi_40`, `sync_mult_rate`, `resel_hidev_rate`, `ri_fast_rate_60`, `nominal_ratio`
+

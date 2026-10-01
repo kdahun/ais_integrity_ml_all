@@ -43,6 +43,7 @@ from aisint.core.enrich import enrich  # noqa: E402
 from aisint.core.features import build_features  # noqa: E402
 from aisint.core.ingest import SITES_SQL, load_sql  # noqa: E402
 from aisint.engines.threat import rules as threat_rules  # noqa: E402
+from ml_features import legacy_threat_frame  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 TRUTH_DIR = OUT / "truth"
@@ -228,121 +229,8 @@ def add_threat_features(X: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
     여기 넣는 것은 규칙이 보지 않거나(신호 세기·항행수역) 규칙이 단일 문턱으로만 보는
     (프레임 점유·time-out 분포) 축이다.
     """
-    from aisint.engines.threat.geo import on_land
-
-    d = raw.sort_values(["mmsi", "vsi_time"])
-    g = d.groupby("mmsi")
-
-    # ── 신호 세기·잡음비 — 룰베이스는 RSSI 를 판정에 쓰지 않는다
-    feat = pd.DataFrame(index=d.index)
-    feat["rssi"] = d.vsi_rssi.astype(float)
-    feat["snr"] = d.vsi_snr.astype(float)
-    for w in (20, 100):
-        feat[f"rssi_std_{w}"] = g["vsi_rssi"].transform(
-            lambda s, w=w: s.astype(float).rolling(w, min_periods=5).std())
-        feat[f"rssi_mean_{w}"] = g["vsi_rssi"].transform(
-            lambda s, w=w: s.astype(float).rolling(w, min_periods=5).mean())
-    feat["rssi_dev"] = feat["rssi"] - feat["rssi_mean_100"]
-
-    # ── 항행수역 — 좌표가 격자 밖인가
-    m = d.lat.notna() & d.lon.notna()
-    land = pd.Series(0.0, index=d.index)
-    if m.any():
-        land.loc[d.index[m]] = on_land(d.loc[m, "lat"].values,
-                                       d.loc[m, "lon"].values).astype(float)
-    feat["on_land_cell"] = land
-    feat["on_land_rate"] = land.groupby(d.mmsi).transform("mean")
-
-    # ── 프레임 점유 — 이 국이 이 프레임에서 몇 슬롯을 쓰나
-    feat["slots_in_frame"] = d.groupby(["mmsi", "frame"])["vsi_slot"].transform("size")
-    feat["frame_load"] = d.groupby("frame")["vsi_slot"].transform("size")
-
-    # ── time-out 분포 — 규칙과 같은 스트림에서 굴린다
-    #
-    # 규칙(timeout_dist_bad)은 msg 1 · 홍수 프레임 제외 스트림에서 중심창 40 을
-    # 쓴다. feature 가 전체 행에서 굴리면 창 통계가 어긋나 valid 에서 배운 경계가
-    # test 선박으로 이전되지 않는다 (v2 재학습에서 실측 — valid F1 0.98 인데
-    # test 검출 13.8%).
-    flood_row = feat["slots_in_frame"] > 50
-    # msg 1·2 — Msg 2(할당 모드)도 같은 SOTDMA comm state 를 싣는다(규칙과 같은 전제)
-    to_stream = d.msg_type.isin((1, 2)) & d.slot_timeout.notna() & ~flood_row
-    hi = pd.Series(np.where(to_stream, (d.slot_timeout >= 3).astype(float), np.nan),
-                   index=d.index)
-    feat["timeout_hi_40"] = hi.groupby(d.mmsi).transform(
-        lambda s: s.dropna().rolling(40, min_periods=20, center=True).mean()
-                   .reindex(s.index))
-    feat["timeout_hi_all"] = hi.groupby(d.mmsi).transform("mean")
-
-    # ── 슬롯 오프셋이 37.5 의 배수인가 (시계 오차의 지문)
-    #
-    # sub_message 가 슬롯 번호인 것은 time-out ∈ {2,4,6} 일 때뿐이다 — 규칙과 같은
-    # 전제다. 예전에는 전 행에서 계산해 다른 의미의 sub_message(offset·UTC)가
-    # 잡음으로 섞였고, 그래서 이 축이 무정보였다(PR-AUC 0.03 — 발표 ③의 진단).
-    valid_sync = d.slot_timeout.isin((2, 4, 6)) & d.sub_message.notna() & d.vsi_slot.notna()
-    diff = (d.vsi_slot - d.sub_message) % 2250
-    signed = np.where(diff > 1125, diff - 2250, diff)
-    k = np.round(signed / 37.5)
-    mdev = np.abs(signed - k * 37.5)
-    feat["sync_mult_dev"] = np.where(valid_sync, mdev, np.nan)
-    feat["sync_mult_k"] = np.where(valid_sync, k, np.nan)
-    is_mult = pd.Series(np.where(valid_sync, (mdev <= 4.0) & (k != 0), np.nan),
-                        index=d.index, dtype=float)
-    feat["sync_mult_rate"] = is_mult.groupby(d.mmsi).transform("mean")
-
-    # ── 보고 간격이 SOG 공칭 주기의 절반 미만인 비율 (보고주기 과속의 지문)
-    dt_s = g["vsi_time"].diff().dt.total_seconds()
-    sog = d.speed.where(d.speed < 102.0)
-    nominal = np.where(sog < 14, 10.0, np.where(sog < 23, 6.0, 2.0))
-    fast = ((dt_s > 0) & (dt_s < nominal * 0.5)).astype(float)
-    feat["ri_fast_rate_60"] = fast.groupby(d.mmsi).transform(
-        lambda s: s.rolling(60, min_periods=30, center=True).mean())
-
-    # ── 재선택 편차의 고편차 비율 (SI 밖 재선택의 지문 — 진동이라 창으로 본다)
-    #
-    # 규칙(slot_reselect_out_of_si)과 같은 <b>t0 행만의 스트림</b>에서 창을 굴린다.
-    # 전체 행 스트림에서 굴리면 창 16 에 t0 행이 두어 개뿐이라 통계가 무너진다
-    # (v2 재학습에서 실측 — valid F1 0.29).
-    zero = (d.slot_timeout == 0) & d.sub_message.notna() & d.msg_type.isin((1, 2))
-    spf = d.groupby(["mmsi", "frame"])["vsi_slot"].transform("nunique") \
-        .groupby(d.mmsi).transform("median")
-    ni = 2250.0 / spf.clip(lower=1)
-    rdev = (d.sub_message - 2250).abs()
-    hidev = pd.Series(np.where(zero, (rdev > np.maximum(ni * 0.22, 30)).astype(float),
-                               np.nan), index=d.index)
-    feat["resel_hidev_rate"] = hidev.groupby(d.mmsi).transform(
-        lambda s: s.dropna().rolling(16, min_periods=5, center=True).mean()
-                   .reindex(s.index))
-
-    # ── 프레임 단위 RSSI 창 — 행 단위 창은 홍수 연사에서 몇 초로 좁아진다
-    fr_first = d.groupby(["mmsi", "frame"])["vsi_rssi"].transform("first").astype(float)
-    is_first = ~d.duplicated(subset=["mmsi", "frame"])
-    fseq = pd.Series(np.where(is_first, fr_first, np.nan), index=d.index)
-    feat["rssi_std_f20"] = fseq.groupby(d.mmsi).transform(
-        lambda s: s.dropna().rolling(20, min_periods=10).std().reindex(s.index).ffill())
-
-    # ── 신규 MMSI 출현률 — 가짜 선박 무리
-    first = d.groupby("mmsi")["frame"].transform("min")
-    is_new = (d.frame == first).astype(float)
-    feat["new_mmsi_in_frame"] = is_new.groupby(d.frame).transform("sum")
-    span = (d.groupby("mmsi")["frame"].transform("max")
-            - d.groupby("mmsi")["frame"].transform("min")).dt.total_seconds() / 60.0
-    feat["residency_min"] = span
-
-    # 키 조인으로 붙인다 — 위치(순서) 정합은 금지.
-    #
-    # build_features 는 (mmsi, site_id, segment_id, 시각) 순으로 정렬하고 여기의
-    # raw 는 (site_id, mmsi, 시각) 순이라 <b>행 순서가 다르다</b>. 예전엔 순서가
-    # 같다고 믿고 위치로 붙여서, 위협용 feature 전부가 엉뚱한 행에 붙어 있었다
-    # (일치율 91% = 희귀 라벨에서 무작위 순열 둘이 우연히 겹치는 수준 — RESULTS
-    # §13-5).
-    #
-    # 키에 슬롯·채널까지 넣는 이유 — (site_id, mmsi, vsi_time) 세 개만으로는 ds_003
-    # 에서 동점이 난다. 같은 배가 같은 순간·같은 슬롯에 A·B 양쪽 채널로 송신한 것으로
-    # 기록된 행이 5쌍(10행, 0.003%) 있다. 송신기 하나로는 불가능하니 생성기 결함이지만,
-    # 여기서는 조인이 one_to_one 을 못 지켜 멈춘다. 슬롯·채널을 더하면 이 표의
-    # <b>송신의 물리적 정체</b>가 되어 동점이 0 이 된다(2026-09-07 실측).
+    feat = legacy_threat_frame(raw)
     key = ["site_id", "mmsi", "vsi_time", "vsi_slot", "channel"]
-    feat[key] = d[key]
     return X.merge(feat, on=key, how="left", validate="one_to_one")
 
 
@@ -389,6 +277,158 @@ def restratify(X: pd.DataFrame, codes: list[str], seed: int = 42) -> pd.DataFram
     return X
 
 
+# ════════════════════════════════════════════════════════════════════
+# 위협 엔진 19코드 표 (2026-10-01 지시서 §2 (b)) — `--name` 을 주면 이쪽이 돈다
+#
+# 행 = 수신소 1 의 VDM 메시지 1건(메시지 종류 전부). 위의 예전 표(Msg 1·2·3, core
+# feature + 룰베이스 라벨)는 `--name` 없이 부르면 예전 그대로 만들어진다.
+# ════════════════════════════════════════════════════════════════════
+def load_window(since: str, until: str) -> tuple[pd.DataFrame, dict]:
+    """threat 엔진 조회를 판정 구간으로 잘라 읽는다 — `run_threat.py --since --until` 과 같은 행.
+
+    run_threat 는 DB 전체(500만 행, 2분)를 읽고 pandas 에서 자른다. 여기서는 같은 SQL 을
+    바깥에서 감싸 DB 가 자르게 한다 — 결과 행은 같고 전송만 준다. 엔진 조회 본체
+    (`threat/data.py`)는 고치지 않는다.
+    """
+    from sqlalchemy import text
+    from aisint.engines.threat import data
+    from aisint.engines.rulebase.db import get_engine
+
+    win = "WHERE q.vsi_time >= :s AND q.vsi_time < :u"
+    p = {"s": pd.Timestamp(since).to_pydatetime(), "u": pd.Timestamp(until).to_pydatetime()}
+    with get_engine().connect() as conn:
+        sql = data._build_sql(conn)
+        df = pd.read_sql(text(f"SELECT * FROM ({sql}) q {win} ORDER BY q.mmsi, q.vsi_time"),
+                         conn, params=p)
+
+        def has(t):
+            return conn.execute(text(f"SELECT to_regclass('{t}')")).scalar() is not None
+        m5 = (pd.read_sql(text(f"SELECT * FROM ({data._MSG5_SQL}) q {win}"), conn, params=p)
+              if has("ais_msg_5") else None)
+        m20 = (pd.read_sql(text(f"SELECT * FROM ({data._MSG20_SQL}) q {win}"), conn, params=p)
+               if has("ais_msg_20") else None)
+    df["vsi_time"] = pd.to_datetime(df["vsi_time"])
+    df["frame"] = pd.to_datetime(df["frame"])
+    for d in (m5, m20):
+        if d is not None:
+            d["vsi_time"] = pd.to_datetime(d["vsi_time"])
+    if m20 is not None:
+        m20["frame"] = pd.to_datetime(m20["frame"])
+    ctx = {"sites": data.load_sites(), "msg5": m5, "msg20": m20}
+    return df, ctx
+
+
+def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
+    """생성기 정답 → `y_truth__<CODE>` (score_threat 와 같은 기준 — 정확 일치, 별칭 적용)."""
+    import re
+    from label_alias import canon_str
+    from score_threat import CODE_TO_CRITERION
+
+    f = TRUTH_DIR / f"{run}.parquet"
+    if not f.exists():
+        raise SystemExit(f"정답지가 없다: {f} — to_txt.py {run} 로 만든다")
+    t = pd.read_parquet(f)
+    t = t[t.sentence_type == "VDM"].copy()
+    t["frame"] = pd.to_datetime(t["frame"]) + pd.Timedelta(hours=9)    # UTC → KST
+    t = _norm_key(t)
+    key = ["mmsi", "frame", "vsi_slot", "channel"]
+    t = t[key + ["anomaly_types"]].drop_duplicates(subset=key)
+    a = _norm_key(V[key].reset_index())
+    m = a.merge(t, on=key, how="left", validate="many_to_one").set_index("index")
+    out = pd.DataFrame(index=V.index)
+    out["truth_matched"] = m["anomaly_types"].notna()
+    lab = m["anomaly_types"].fillna("").map(canon_str)
+    out["truth_msg"] = lab
+    for code, crit in CODE_TO_CRITERION.items():
+        out[f"y_truth__{code}"] = lab.str.contains(
+            rf"(?:^|\|){re.escape(crit)}(?:\||$)", regex=True).astype("int8")
+    return out
+
+
+def split_mmsi(T: pd.DataFrame, label_cols: list[str], valid_share: float = 0.25,
+               seed: int = 42) -> pd.Series:
+    """ds_007 안의 MMSI 단위 train/valid — 조기 종료·문턱 선택용.
+
+    `restratify` 와 같은 방식: 희귀한 라벨부터 그 라벨의 양성 MMSI 를 섞어 train·valid 로
+    번갈아 나눈다(앞쪽이 먼저 채워지므로 2척이면 한 척씩). 정답(G)과 룰(R) 두 벌의 라벨을 다
+    층으로 쓰므로 두 버전이 <b>같은 분할</b>을 쓴다. 같은 배가 둘에 동시에 들어가지 않는다.
+    """
+    rng = np.random.default_rng(seed)
+    k = max(2, round(1 / valid_share))
+    pattern = ["train", "valid"] + ["train"] * (k - 2)
+    per = T.groupby("mmsi")[label_cols].max()
+    assign: dict = {}
+    for c in sorted(label_cols, key=lambda c: int(per[c].sum())):
+        vs = [m for m in per.index[per[c] > 0] if m not in assign]
+        for i, mm in enumerate(rng.permutation(np.array(vs, dtype="int64"))):
+            assign[int(mm)] = pattern[i % len(pattern)]
+    rest = np.array([m for m in per.index if m not in assign], dtype="int64")
+    rng.shuffle(rest)
+    for i, mm in enumerate(rest):
+        assign[int(mm)] = pattern[i % len(pattern)]
+    return T["mmsi"].map(assign)
+
+
+def main_threat19(a) -> int:
+    """`--name` 모드 — 위협 엔진 19코드 표 하나를 만든다."""
+    import json
+    import ml_features as MF
+    from aisint.engines.threat.whitelist import load_whitelist
+
+    if not (a.since and a.until):
+        raise SystemExit("--name 모드는 --since 와 --until 이 필요하다 (판정 구간 = 표 구간)")
+    site = int(a.site)
+    print(f"DB {_dsn['dbname']} · 구간 {a.since} ~ {a.until} · 수신소 {site} · 정답지 {a.truth}")
+    df, ctx = load_window(a.since, a.until)
+    print(f"  조회 {len(df):,}행 · 수신소별 {df.groupby(['site_id', 'sentence_type']).size().to_dict()}")
+    if df.empty:
+        raise SystemExit("구간에 행이 없다 — 적재·구간을 확인할 것")
+
+    # 룰 판정 — 같은 구간 전체(전 수신소·VDO 포함)에. run_threat.py 와 같은 입력이다.
+    flags = threat_rules.detect_all(df, ctx=dict(ctx))
+    F = MF.compute(df, ctx, load_whitelist(), site=site)
+    V = df.loc[F.index]
+    meta = ["mmsi", "msg_type", "vsi_time", "frame", "vsi_slot", "channel", "site_id"]
+    T = pd.concat([V[meta], F], axis=1)
+    for c in THREAT_CODES:
+        T[f"y_rule__{c}"] = flags.loc[F.index, c].astype("int8")
+    T = pd.concat([T, truth_labels(V, a.truth)], axis=1)
+
+    yt = [f"y_truth__{c}" for c in THREAT_CODES]
+    yr = [f"y_rule__{c}" for c in THREAT_CODES]
+    if a.role == "train":
+        T["split"] = split_mmsi(T, yt + yr, a.valid_share)
+        assert T.groupby("mmsi")["split"].nunique().max() == 1, \
+            "같은 MMSI 가 train·valid 에 동시에 있다"
+    else:
+        T["split"] = "eval"
+    T = T.reset_index(drop=True)
+
+    print(f"\n  키 (mmsi, frame, vsi_slot, channel) · 행 {len(T):,} · feature {F.shape[1]}개")
+    print(f"  정답지 조인 {T.truth_matched.mean() * 100:.2f}% (100% 여야 한다)")
+    print(f"  분할 {T['split'].value_counts().to_dict()} · "
+          f"MMSI {T.groupby('split')['mmsi'].nunique().to_dict()}")
+    print(f"\n  {'코드':28s} {'정답 양성':>10s} {'룰 양성':>10s} {'정답 MMSI':>9s}")
+    for c in THREAT_CODES:
+        nt, nr = int(T[f"y_truth__{c}"].sum()), int(T[f"y_rule__{c}"].sum())
+        nv = T.loc[T[f"y_truth__{c}"] > 0, "mmsi"].nunique()
+        print(f"  {c:28s} {nt:>10,} {nr:>10,} {nv:>9,}")
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    path = OUT / f"ml_table_{a.name}.parquet"
+    T.to_parquet(path, index=False)
+    cfg = MF.write_config()
+    (OUT / f"ml_table_{a.name}.meta.json").write_text(json.dumps({
+        "name": a.name, "since": a.since, "until": a.until, "site": site, "truth": a.truth,
+        "role": a.role, "rows": len(T), "features": list(F.columns), "codes": THREAT_CODES,
+        "positives_truth": {c: int(T[f"y_truth__{c}"].sum()) for c in THREAT_CODES},
+        "positives_rule": {c: int(T[f"y_rule__{c}"].sum()) for c in THREAT_CODES},
+        "truth_join_rate": float(T.truth_matched.mean()),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n저장 {path}  {T.shape} · feature 설정 {cfg}")
+    return 0
+
+
 # 판정 구간 — run_threat 과 같은 이유다(RESULTS §12). 이 표는 events·threat_events
 # 와 <b>같은 범위</b>여야 한다. 한쪽만 두 벌이면 라벨이 없는 행이 정상으로 섞여
 # 학습이 통째로 흔들린다.
@@ -398,10 +438,23 @@ def _window(ap):
     ap.add_argument("--site", default="1",
                     help="학습에 쓸 수신소 id. 쉼표로 여럿, 'all' 이면 전체 "
                          "(기본 1 = 부산역호텔. 이유는 filter_sites 주석)")
+    # 위협 엔진 19코드 표 (2026-10-01). --name 을 주면 이 모드다.
+    ap.add_argument("--name", help="19코드 표 이름 → output/datagen/ml_table_<name>.parquet "
+                                   "(예: ds007). 안 주면 예전 표(ml_table.parquet)")
+    ap.add_argument("--truth", help="정답지 벌 이름 (예: ds_007) — output/datagen/truth/<벌>.parquet")
+    ap.add_argument("--role", choices=("train", "eval"), default="train",
+                    help="train = MMSI 단위 train/valid 분할 · eval = 전부 평가용")
+    ap.add_argument("--valid-share", type=float, default=0.25,
+                    help="train 표에서 valid 로 보낼 MMSI 비율 (기본 0.25)")
     return ap
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if _WIN.name:
+        if not _WIN.truth:
+            raise SystemExit("--name 모드는 --truth 가 필요하다 (예: --truth ds_007)")
+        return main_threat19(_WIN)
     print(f"DB {_dsn['dbname']}")
     df, sites = load_db()
     print(f"  조회 {len(df):,}행")
@@ -440,7 +493,7 @@ def main() -> int:
 
 
 _WIN = _window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args() \
-    if __name__ == "__main__" else argparse.Namespace(since=None, until=None, site="1")
+    if __name__ == "__main__" else argparse.Namespace(since=None, until=None, site="1", name=None)
 
 if __name__ == "__main__":
     sys.exit(main())
