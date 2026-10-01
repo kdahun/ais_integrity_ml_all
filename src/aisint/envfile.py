@@ -1,18 +1,18 @@
 """저장소 뿌리의 `.env.local` 을 읽어 환경변수로 넣는다 (2026-10-01).
 
 왜 있나
-    스크립트들은 접속·경로 설정을 환경변수(AIS_DB_HOST, AISINT_SECRETS 등)로 받는데, 기본값이
-    mac(`~/dev/...`, localhost) 기준이다. 이 PC 처럼 경로가 다른 곳에서는 PowerShell 창을 열 때마다
-    다섯 줄을 쳐야 했다. 이제 그 값을 `.env.local` 한 파일에 적어 두면 모든 스크립트가 읽는다.
+    스크립트들은 DB 접속정보·PC 별 경로를 환경변수(AIS_DB_HOST·AIS_DB_PASSWORD 등)로 받는다.
+    예전에는 PowerShell 창마다 그 값을 쳐야 했다. 이제 `.env.local` 한 파일에 적어 두면 모든 스크립트가
+    읽는다. 접속정보 해석은 `dbenv.py`, 경로 기본값은 `paths.py`.
 
 규칙
-    - 파일이 없으면 아무 일도 하지 않는다 → mac·실해역 경로의 동작은 그대로다.
+    - 파일이 없으면 아무 것도 채우지 않는다. 그 뒤 DB 를 쓰는 단계에서 `dbenv` 가 어떤 이름을 어디에
+      적을지 알려 주고 멈춘다(창에서 환경변수로 줬으면 그대로 돈다).
     - **이미 설정된 환경변수가 이긴다.** 창에서 `$env:X=...` 로 준 값, PowerShell 스크립트가
       넘긴 값은 덮어쓰지 않는다. 파일은 "기본값" 자리다.
     - 형식: 한 줄에 `이름=값`. `#` 으로 시작하는 줄과 빈 줄은 무시. 값 양끝의 따옴표 한 쌍은 벗긴다.
       `export ` 접두는 허용(셸 파일과 같이 쓰려고).
-    - 비밀번호는 여기 적지 않는다 — 접속정보 원천은 `AISINT_SECRETS` 가 가리키는 secrets.toml
-      하나다. `.env.local` 은 git 에 올리지 않는다(.gitignore). 견본은 `.env.example`.
+    - DB 비밀번호도 여기 적는다 — `.env.local` 은 git 에 올리지 않는다(.gitignore). 견본은 `.env.example`.
 
 같은 규칙의 PowerShell 판: 저장소 뿌리 `envfile.ps1` (load_datagen.ps1·run_console.ps1 이 부른다).
 """
@@ -69,4 +69,14 @@ def load_env(path: Path | None = None) -> dict[str, str]:
                 applied[k] = v
     if path is None:
         _loaded = applied
+    # PYTHONIOENCODING 은 파이썬이 켜질 때만 읽힌다 — 파일에서 왔으면 지금 표준 출력에 바로 적용한다
+    # (안 하면 Windows 기본 cp949 로 한글·기호를 찍다가 UnicodeEncodeError 로 죽는다).
+    enc = applied.get("PYTHONIOENCODING")
+    if enc:
+        import sys
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding=enc.split(":")[0], errors="replace")
+            except (AttributeError, ValueError, LookupError):
+                pass
     return applied

@@ -62,8 +62,9 @@ SITES = {
 
 KST = timedelta(hours=9)
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_GEN = Path(os.getenv("AISINT_GENERATOR_OUT",
-                             REPO.parent / "integrity_msg_generator_datagen" / "out"))
+sys.path.insert(0, str(REPO / "src"))
+from aisint.paths import generator_out  # noqa: E402
+DEFAULT_GEN = generator_out()      # .env.local AISINT_GENERATOR_OUT, 없으면 형제 저장소 out/
 DEFAULT_OUT = REPO / "data" / "datagen"
 TRUTH_DIR = REPO / "output" / "datagen" / "truth"
 

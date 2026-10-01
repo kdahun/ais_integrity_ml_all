@@ -35,8 +35,7 @@ param(
     [string] $DbUser   = $(if ($env:AIS_DB_USER)     { $env:AIS_DB_USER }     else { 'sim_user' }),
     [string] $Password = $env:AIS_DB_PASSWORD,
 
-    [string] $GenOut   = $(if ($env:AISINT_GENERATOR_OUT) { $env:AISINT_GENERATOR_OUT }
-                           else { 'C:\Develop\integrity_program\integrity_msg_generator\out' }),
+    [string] $GenOut   = $env:AISINT_GENERATOR_OUT,      # 비면 아래에서 형제 저장소 out\ 를 찾는다
 
     [switch] $DryRun,
     [switch] $KeepTxt,
@@ -60,6 +59,17 @@ if ($fromFile) {
     if (-not $PSBoundParameters.ContainsKey('Password') -and $env:AIS_DB_PASSWORD)      { $Password = $env:AIS_DB_PASSWORD }
     if (-not $PSBoundParameters.ContainsKey('GenOut')   -and $env:AISINT_GENERATOR_OUT) { $GenOut   = $env:AISINT_GENERATOR_OUT }
     Write-Host "[env] .env.local 에서 읽음: $($fromFile -join ', ')" -ForegroundColor DarkGray
+}
+
+# 생성기 산출물 폴더 — 비었으면 형제 저장소에서 찾는다(절대경로를 박지 않는다). aisint/paths.py 와 같은 규칙.
+if (-not $GenOut) {
+    $GenOut = Join-Path (Split-Path -Parent $Repo) 'integrity_msg_generator\out'
+    foreach ($n in 'integrity_msg_generator_datagen', 'integrity_msg_generator') {
+        $c = Join-Path (Split-Path -Parent $Repo) "$n\out"
+        if (Test-Path -LiteralPath $c) { $GenOut = $c; break }
+    }
+} elseif (-not [System.IO.Path]::IsPathRooted($GenOut)) {
+    $GenOut = Join-Path $Repo $GenOut
 }
 
 # ── 화면 도우미 ───────────────────────────────────────────────
@@ -122,27 +132,23 @@ foreach ($id in $RunId) {
     $Todo += $id
 }
 
-# 비밀번호 — 인자 > 환경변수 > secrets.toml(AISINT_SECRETS) > 물어보기. 화면에 찍지 않는다.
-# secrets.toml 이 있으면 묻지 않는다: 아래 단계는 전부 dbconf.py 를 거치고, dbconf 가 그 파일에서
-# 비밀번호를 읽는다(.env.local 의 AISINT_SECRETS). 그래서 이 스크립트가 비밀번호를 쥘 필요가 없다.
-$UseSecretsFile = (-not $Password) -and $env:AISINT_SECRETS -and (Test-Path -LiteralPath $env:AISINT_SECRETS)
-if ($UseSecretsFile) {
-    Ok "DB 비밀번호 — secrets.toml 에서 읽습니다 ($($env:AISINT_SECRETS))"
-} else {
-    if (-not $Password) {
-        $sec = Read-Host "  DB 비밀번호" -AsSecureString
-        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-        try     { $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
-        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+# 비밀번호 — 인자(-Password) > 환경변수·.env.local(AIS_DB_PASSWORD). 화면에 찍지 않는다.
+# 묻지 않는다: 비어 있으면 어디에 적을지 알려 주고 멈춘다(2026-10-01 — secrets.toml 은 더 쓰지 않는다).
+if (-not $Password) {
+    $envFile = Join-Path $Repo '.env.local'
+    if (Test-Path -LiteralPath $envFile) {
+        Die "DB 비밀번호가 비어 있습니다. $envFile 에 AIS_DB_PASSWORD=... 를 적으세요."
+    } else {
+        Die "설정 파일이 없습니다: $envFile`n  Copy-Item .env.example .env.local 로 만든 뒤 AIS_DB_USER·AIS_DB_PASSWORD 등을 채우세요."
     }
-    if (-not $Password) { Die "DB 비밀번호가 필요합니다." }
 }
+Ok "DB 접속정보 — .env.local / 환경변수"
 
 # 하위 스크립트는 전부 dbconf.py 를 거치므로 환경변수로만 넘기면 된다.
 $env:AIS_DB_HOST = $DbHost
 $env:AIS_DB_PORT = $DbPort
 $env:AIS_DB_USER = $DbUser
-if ($Password) { $env:AIS_DB_PASSWORD = $Password }   # secrets.toml 을 쓰면 넘기지 않는다
+$env:AIS_DB_PASSWORD = $Password
 $env:AIS_DB_NAME = $DbName
 $env:AISINT_GENERATOR_OUT = $GenOut       # ← 빠뜨리면 to_txt 가 mac 경로를 본다
 $env:PYTHONPATH = Join-Path $Repo 'src'

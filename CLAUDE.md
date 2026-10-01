@@ -66,7 +66,8 @@ H/M/L 이다. 코드로 옮긴 것이 `src/aisint/risk/threats.py`.
 ```
 
 Python 3.12 venv (pyenv shim 말고 `~/.pyenv/versions/3.12.13/bin/python3.12`).
-DB 접속정보는 동결본 규칙엔진의 `secrets.toml` — `AISINT_SECRETS` 로 덮어쓸 수 있다.
+DB 접속정보·PC 별 경로는 저장소 뿌리 `.env.local` 하나(견본 `.env.example`, git 제외) — 읽는 곳은
+`src/aisint/dbenv.py`. 외부 폴더 파일·절대경로를 새로 끌어오지 말 것(README "설정").
 
 ## 문서 지도
 

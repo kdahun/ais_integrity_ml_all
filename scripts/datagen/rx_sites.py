@@ -25,7 +25,7 @@ RAW_TABLE = "ais_messages"
 # 넣으면 msg_type=1 로 거르는 기존 조회가 조용히 두 종류를 섞는다.
 ASM_TABLE = "asm_messages"
 
-# 접속정보는 dbconf 한 곳에서 온다 — 환경변수 우선, 없으면 secrets.toml.
+# 접속정보는 dbconf 한 곳에서 온다 — 저장소 뿌리 .env.local(환경변수).
 # 비밀번호를 여기 적어 두지 않는다(원본에는 개발용 기본값이 박혀 있었다).
 DB = dbconf.dsn()
 

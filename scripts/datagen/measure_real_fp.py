@@ -32,13 +32,14 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import dbconf  # noqa: E402
 
-REAL_DB = dbconf.REAL_SEA_DB
+from aisint import dbenv  # noqa: E402
+
+REAL_DB = dbenv.db_params(dbenv.REAL)["dbname"]      # .env.local 의 AIS_REAL_DB_NAME (기본 ais_analysis_db)
 
 
 def _connect_env() -> None:
-    """dbconf 의 접속정보(host·user·password)를 쓰되 DB 이름만 실해역으로."""
-    os.environ.setdefault("AIS_DB_NAME", "ais_datagen_db")   # dbconf 가 실해역 이름을 거부
-    d = dbconf.dsn()
+    """같은 서버·계정으로 DB 이름만 실해역으로 — 규칙엔진·위협 엔진은 AIS_DB_NAME 을 본다."""
+    d = dbenv.db_params(dbenv.REAL)
     os.environ.update(AIS_DB_HOST=d["host"], AIS_DB_PORT=str(d["port"]),
                       AIS_DB_USER=d["user"], AIS_DB_PASSWORD=d["password"],
                       AIS_DB_NAME=REAL_DB)

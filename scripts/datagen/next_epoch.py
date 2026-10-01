@@ -30,8 +30,9 @@ import psycopg2
 import dbconf
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_GEN = Path(os.getenv("AISINT_GENERATOR_OUT",
-                             REPO.parent / "integrity_msg_generator_datagen" / "out"))
+sys.path.insert(0, str(REPO / "src"))
+from aisint.paths import generator_out  # noqa: E402
+DEFAULT_GEN = generator_out()      # .env.local AISINT_GENERATOR_OUT, 없으면 형제 저장소 out/
 ORIGIN = dt.datetime(2020, 1, 1)
 KST = dt.timedelta(hours=9)
 STAMP = re.compile(rb'"vsi_time":"([^"]+)"')

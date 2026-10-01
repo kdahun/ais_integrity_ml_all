@@ -162,31 +162,21 @@ ROW_COLS = ["source_id", "link", "mmsi", "msg_type", "recv_time", "vsi_time",
 
 # ── 접속 ────────────────────────────────────────────────────
 def dsn() -> dict:
-    """접속정보. 환경변수만 본다 — secrets.toml 은 이 PC 에 없다(macOS 경로).
+    """접속정보 — 저장소 뿌리 .env.local(환경변수)에서 (aisint.dbenv, 2026-10-01).
 
-    `AIS_DB_NAME` 을 주지 않으면 실해역이 아니라 생성 DB 를 기본으로 쓴다.
+    `AIS_DB_NAME` 이 비면 생성 DB(ais_datagen_db) 를 쓰고, 실해역 이름이면 거부한다.
+    값이 비었으면 무엇을 어디에 적을지 알려 주는 DbConfigError.
     """
-    name = os.getenv("AIS_DB_NAME", DEFAULT_DB)
-    if name == REAL_SEA_DB:
-        raise SystemExit(
-            f"이 뷰어는 실해역 DB({REAL_SEA_DB})에 붙지 않습니다.\n"
-            f"  AIS_DB_NAME 을 생성 데이터 DB 로 지정하세요 (기본 {DEFAULT_DB}).")
-    return {
-        "host": os.getenv("AIS_DB_HOST", "localhost"),
-        "port": os.getenv("AIS_DB_PORT", "5432"),
-        "user": os.getenv("AIS_DB_USER", "sim_user"),
-        "password": os.getenv("AIS_DB_PASSWORD", ""),
-        "dbname": name,
-    }
+    from aisint import dbenv
+    return dbenv.db_params(dbenv.DATAGEN)
 
 
 @functools.lru_cache(maxsize=1)
 def get_engine():
     """읽기 전용으로만 쓰는 커넥션 풀. 이 모듈에 쓰기 SQL 은 하나도 없다."""
-    c = dsn()
-    url = (f"postgresql+psycopg2://{c['user']}:{c['password']}"
-           f"@{c['host']}:{c['port']}/{c['dbname']}")
-    return create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=2)
+    from aisint import dbenv
+    return create_engine(dbenv.sqlalchemy_url(dbenv.DATAGEN),
+                         pool_pre_ping=True, pool_size=3, max_overflow=2)
 
 
 def read_sql(sql: str, params: dict | None = None) -> pd.DataFrame:

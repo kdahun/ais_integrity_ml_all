@@ -24,16 +24,13 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-SECRETS = os.path.expanduser(
-    "~/dev/ais_real_analysis/ais_msg_parsing/dashboard/.streamlit/secrets.toml")
 OUT = Path(__file__).resolve().parents[2] / "output" / "shared"
 
-# ① 접속정보 → 환경변수 (db.py 의 폴백 경로를 쓴다)
-kv = dict(re.findall(r'^\s*(\w+)\s*=\s*"?([^"#\n]+?)"?\s*(?:#.*)?$',
-                     open(SECRETS).read(), re.M))
-os.environ.update(AIS_DB_HOST=kv["host"], AIS_DB_PORT=str(kv["port"]),
-                  AIS_DB_USER=kv["user"], AIS_DB_PASSWORD=kv["password"],
-                  AIS_DB_NAME=kv["dbname"])
+# ① 접속정보 — 저장소 뿌리 .env.local 의 실해역 DB(AIS_REAL_DB_NAME)를 규칙엔진에 넘긴다.
+#    (2026-10-01 — 다른 폴더의 secrets.toml 을 더는 읽지 않는다. db.py 는 AIS_DB_NAME 을 본다.)
+from aisint import dbenv  # noqa: E402
+_p = dbenv.db_params(dbenv.REAL)
+os.environ["AIS_DB_NAME"] = _p["dbname"]
 
 # ② 스피너 무력화 (streamlit 세션 컨텍스트가 없으므로)
 import streamlit as st

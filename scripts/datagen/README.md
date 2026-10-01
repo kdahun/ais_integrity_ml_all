@@ -57,9 +57,8 @@ verify_load.py  DB 행 ↔ 정답지 대조
 
 ## DB 접속
 
-`dbconf.py` 가 정한다 — 환경변수(`AIS_DB_HOST`/`PORT`/`USER`/`PASSWORD`/`NAME`) 우선,
-없으면 동결본의 `secrets.toml`(`AISINT_SECRETS` 로 경로 변경 가능).
+`dbconf.py`(→ `src/aisint/dbenv.py`)가 정한다 — 저장소 뿌리 `.env.local` 의
+`AIS_DB_HOST`/`PORT`/`USER`/`PASSWORD`/`NAME` (README "설정"). 외부 secrets.toml 은 보지 않는다.
 
-**`dbname` 만은 secrets.toml 을 따르지 않는다.** 거기 적힌 것은 실측
-`ais_analysis_db` 라 그대로 쓰면 생성 데이터가 실측에 섞인다. 기본값을
-`ais_datagen_db` 로 못 박고, 실측 이름이 들어오면 두 군데에서 거부한다.
+**생성 데이터 DB 이름(`AIS_DB_NAME`)에 실측 이름(`ais_analysis_db`)이 오면 거부한다** — 생성 데이터가
+실측에 섞이면 되돌릴 수 없다. 비면 `ais_datagen_db`. 실측 DB 는 `AIS_REAL_DB_NAME` 으로 따로 둔다.

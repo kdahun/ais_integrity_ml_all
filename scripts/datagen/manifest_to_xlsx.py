@@ -58,7 +58,9 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
-GEN_OUT = Path(r"C:\Develop\integrity_program\integrity_msg_generator\out")
+sys.path.insert(0, str(ROOT / "src"))
+from aisint.paths import generator_out  # noqa: E402
+GEN_OUT = generator_out()          # .env.local AISINT_GENERATOR_OUT, 없으면 형제 저장소 out/
 OUT_DIR = ROOT / "output" / "datagen" / "xlsx"
 
 EXCEL_MAX_ROWS = 1_048_576          # 헤더 포함 한도

@@ -1,56 +1,39 @@
-"""생성 데이터 DB 의 접속정보 한 곳.
+"""생성 데이터 DB 의 접속정보 — 스크립트용 얇은 입구.
 
-우선순위
-  ① 환경변수 AIS_DB_HOST / PORT / USER / PASSWORD / NAME
-  ② 동결본 규칙엔진의 secrets.toml (AISINT_SECRETS 로 경로 변경 가능)
+실제 규칙은 `src/aisint/dbenv.py` 한 곳에 있다(2026-10-01). 접속정보는 저장소 뿌리 `.env.local`
+(= 환경변수 AIS_DB_HOST/PORT/USER/PASSWORD/NAME)에서만 온다. 다른 프로젝트 폴더의 secrets.toml 은
+더는 보지 않는다.
 
-**dbname 만은 실해역 DB 를 따라가지 않는다.** secrets.toml 의 dbname 은
-ais_analysis_db(실측)라, 그대로 쓰면 생성 데이터가 실측에 섞인다 — 되돌릴 수 없다.
-그래서 기본값을 ais_datagen_db 로 못 박고, 실측 DB 이름이 들어오면 거부한다.
+**DB 이름은 실해역 DB 를 따라가지 않는다.** AIS_DB_NAME 이 비면 ais_datagen_db, 실해역 이름
+(ais_analysis_db)이면 거부한다 — 생성 데이터가 실측에 섞이면 되돌릴 수 없다.
+값이 비었거나 틀리면 `dbenv.DbConfigError` 가 무엇을 어디에 적을지 알려 준다.
 """
 from __future__ import annotations
 
-import os
 import sys
-import tomllib
 from pathlib import Path
 
-# 저장소 뿌리 .env.local 을 먼저 읽는다 — 아래 SECRETS 가 모듈을 불러올 때 환경변수를 읽기 때문이다.
-# (aisint 패키지를 불러오면 aisint/__init__.py 가 envfile.load_env() 를 부른다. 이미 설정된 값은 그대로.)
 _SRC = Path(__file__).resolve().parents[2] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
-import aisint  # noqa: E402,F401  (.env.local 적재 부수효과)
 
-REAL_SEA_DB = "ais_analysis_db"          # 절대 쓰면 안 되는 이름
-DEFAULT_DB = "ais_datagen_db"
+from aisint import dbenv  # noqa: E402  (불러올 때 .env.local 을 읽는다)
+from aisint.dbenv import DbConfigError  # noqa: E402,F401  (스크립트가 잡을 수 있게 다시 내보냄)
 
-SECRETS = Path(os.environ.get(
-    "AISINT_SECRETS",
-    "~/dev/ais_real_analysis/ais_msg_parsing/dashboard/.streamlit/secrets.toml",
-)).expanduser()
+REAL_SEA_DB = dbenv.REAL_SEA_DB          # 생성 데이터 경로에서 절대 쓰면 안 되는 이름
+DEFAULT_DB = dbenv.DEFAULT_DATAGEN_DB
 
 
 def dsn() -> dict:
-    """psycopg2 접속 인자."""
-    pg = {}
-    if SECRETS.exists():
-        try:
-            with open(SECRETS, "rb") as f:
-                pg = tomllib.load(f).get("postgres", {})
-        except (OSError, tomllib.TOMLDecodeError):
-            pg = {}
+    """생성 데이터 DB 의 psycopg2 접속 인자."""
+    return dbenv.db_params(dbenv.DATAGEN)
 
-    out = {
-        "host": os.getenv("AIS_DB_HOST", pg.get("host", "localhost")),
-        "port": int(os.getenv("AIS_DB_PORT", pg.get("port", 5432))),
-        "user": os.getenv("AIS_DB_USER", pg.get("user", "sim_user")),
-        "password": os.getenv("AIS_DB_PASSWORD", pg.get("password", "")),
-        # secrets.toml 의 dbname 은 일부러 무시한다 — 위 docstring 참고
-        "dbname": os.getenv("AIS_DB_NAME", DEFAULT_DB),
-    }
-    if out["dbname"] == REAL_SEA_DB:
-        raise SystemExit(
-            f"실해역 DB({REAL_SEA_DB})에는 생성 데이터를 넣을 수 없습니다.\n"
-            f"  AIS_DB_NAME 을 다른 이름으로 지정하세요 (기본 {DEFAULT_DB}).")
-    return out
+
+def connect(**kw):
+    """psycopg2 연결 — 실패하면 원인과 고치는 방법을 담은 DbConfigError."""
+    return dbenv.connect(dbenv.DATAGEN, **kw)
+
+
+def describe() -> str:
+    """로그용 한 줄(비밀번호 없음)."""
+    return dbenv.describe(dsn())

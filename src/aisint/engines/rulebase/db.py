@@ -5,52 +5,36 @@
 
 탭 코드는 이 모듈을 직접 쓰기보다 core/queries.py 의 함수를 통해 접근한다.
 """
-import os
-
 import pandas as pd
 from .cache import st
 from sqlalchemy import create_engine, text
 
 
 def _conn_params() -> dict:
-    """DB 접속정보를 secrets.toml → 환경변수 순으로 읽는다.
+    """DB 접속정보 — 저장소 뿌리 .env.local(환경변수)에서 (aisint.dbenv, 2026-10-01).
 
-    1) .streamlit/secrets.toml 의 [postgres] 섹션 (권장)
-    2) 없으면 환경변수 AIS_DB_HOST/PORT/USER/PASSWORD/NAME 폴백
-    둘 다 없으면 설정 방법을 안내하는 에러를 던진다.
+    예전에는 streamlit 의 .streamlit/secrets.toml 을 먼저 보고 환경변수로 떨어졌다. 이제 외부
+    secrets 파일은 보지 않는다. DB 이름은 예전 폴백과 같게 AIS_DB_NAME, 없으면 실해역
+    (AIS_REAL_DB_NAME, 기본 ais_analysis_db) — 생성 데이터 스크립트는 AIS_DB_NAME 을 넘겨 쓴다.
+    값이 비면 무엇을 어디에 적을지 화면에 보여 주고 멈춘다.
     """
+    from ... import dbenv
     try:
-        c = st.secrets["postgres"]
-        return {k: c[k] for k in ("host", "port", "user", "password", "dbname")}
-    except Exception:
-        pass
-
-    if os.getenv("AIS_DB_PASSWORD") is not None:
-        return {
-            "host": os.getenv("AIS_DB_HOST", "localhost"),
-            "port": os.getenv("AIS_DB_PORT", "5432"),
-            "user": os.getenv("AIS_DB_USER", "sim_user"),
-            "password": os.getenv("AIS_DB_PASSWORD"),
-            "dbname": os.getenv("AIS_DB_NAME", "ais_analysis_db"),
-        }
-
-    st.error(
-        "DB 접속정보가 없습니다. 아래 중 하나로 설정하세요:\n\n"
-        "① `dashboard/.streamlit/secrets.toml` 생성 "
-        "(템플릿: `secrets.toml.example` 복사 후 값 입력)\n"
-        "② 환경변수 `AIS_DB_HOST/PORT/USER/PASSWORD/NAME` 설정"
-    )
-    st.stop()
+        return dbenv.db_params(dbenv.CURRENT)
+    except dbenv.DbConfigError as e:
+        st.error(str(e))
+        st.stop()
+        raise
 
 
 @st.cache_resource
 def get_engine():
     """DB 엔진(커넥션 풀). 접속정보는 _conn_params() 로 로드."""
+    from sqlalchemy.engine import URL
     c = _conn_params()
-    url = (
-        f"postgresql+psycopg2://{c['user']}:{c['password']}"
-        f"@{c['host']}:{c['port']}/{c['dbname']}"
-    )
+    # URL.create — 비밀번호에 특수문자가 있어도 안전하고, 문자열로 찍히면 *** 로 가려진다
+    url = URL.create("postgresql+psycopg2", username=c["user"], password=c["password"],
+                     host=c["host"], port=int(c["port"]), database=c["dbname"])
     return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
 
 

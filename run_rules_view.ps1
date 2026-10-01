@@ -12,7 +12,7 @@
     export PYTHONPATH="$PWD/src" 를 하는 이유다).
 
     ⑥ ML 분석 결과 페이지는 output\datagen 의 JSON 만 읽어 DB 없이도 뜬다.
-    나머지 페이지(①②⑤)는 규칙엔진이 DB 를 읽는다 — 접속정보는 dbconf/secrets 에
+    나머지 페이지(①②⑤)는 규칙엔진이 DB 를 읽는다 — 접속정보는 .env.local(aisint.dbenv)에
     맡기므로 여기서 비밀번호를 다루지 않는다.
 
 .EXAMPLE
@@ -40,9 +40,8 @@ if ($busy) {
 }
 
 $env:PYTHONPATH = Join-Path $Repo 'src'
-if (-not $env:AISINT_SECRETS) {
-    $env:AISINT_SECRETS = "C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml"
-}
+# DB 접속정보는 파이썬 쪽(aisint.dbenv)이 저장소 뿌리 .env.local 에서 읽는다(2026-10-01).
+. (Join-Path $Repo 'envfile.ps1'); $null = Import-EnvFile
 
 Write-Host ""
 Write-Host "[run] 규칙 판정 대시보드  http://localhost:$Port" -ForegroundColor Green

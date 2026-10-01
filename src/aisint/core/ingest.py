@@ -72,7 +72,8 @@ def load_sql(conn) -> str:
 
 
 def load_db() -> tuple[pd.DataFrame, pd.DataFrame]:
-    with psycopg2.connect(**config.db_dsn()) as conn:
+    from .. import dbenv   # 실패하면 원인·고칠 곳을 알려 준다(.env.local)
+    with dbenv.connect(dbenv.REAL) as conn:
         df = pd.read_sql(load_sql(conn), conn)
         sites = pd.read_sql(SITES_SQL, conn)
     df["vsi_time"] = pd.to_datetime(df["vsi_time"])

@@ -67,36 +67,50 @@ cd ~/dev/ais_integrity
 
 ## 설정 — `.env.local` 한 파일
 
-DB 주소, 접속정보 파일 위치, 바다 격자 경로처럼 **PC 마다 다른 값**은 저장소 뿌리의 `.env.local` 에 적는다.
-모든 파이썬 스크립트·판정 콘솔·Windows 스크립트(`load_datagen.ps1`·`run_console.ps1`)가 시작할 때 이 파일을 읽는다.
-예전처럼 PowerShell 창마다 `$env:...` 를 칠 필요가 없다.
+DB 접속정보처럼 **PC 마다 다른 값**은 저장소 뿌리의 `.env.local` 한 파일에만 둔다. 모든 파이썬 스크립트·판정
+콘솔·대시보드·Windows 스크립트(`load_datagen.ps1`·`run_console.ps1` 등)가 시작할 때 이 파일을 읽는다.
+다른 프로젝트 폴더의 파일(예전의 동결본 `secrets.toml`)은 보지 않는다 — 저장소만 받으면 어느 PC 에서든 돈다.
 
-처음 한 번, 견본을 복사해 값을 이 PC 에 맞게 고친다.
+처음 한 번, 견본을 복사해 값을 채운다.
 
 ```powershell
 Copy-Item .env.example .env.local      # mac: cp .env.example .env.local
 ```
 
-| 이름 | 무엇 | Windows 작업 PC 값 | 비우면 |
+| 이름 | 무엇 | 필수 | 비우면 |
 |---|---|---|---|
-| `AIS_DB_HOST` | DB 주소 | `192.168.50.9` | `localhost` |
-| `AIS_DB_NAME` | 생성 데이터 DB | `ais_datagen_s1` | `ais_datagen_db` |
-| `AISINT_SECRETS` | 아이디·비밀번호가 든 secrets.toml 위치 | `C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml` | mac 동결본 경로 |
-| `AISINT_SEA_MASK` | ON_LAND 룰의 바다·육지 격자 | `C:/Develop/integrity_program/integrity_msg_generator/seeds/sea_mask.json` | mac 경로 |
-| `AISINT_GENERATOR_OUT` | 생성기 산출물 폴더 | `C:/Develop/integrity_program/integrity_msg_generator/out` | 같은 값 |
-| `PYTHONIOENCODING` | 한글 출력 | `utf-8` | — |
+| `AIS_DB_HOST` | DB 서버 주소 (Windows 작업 PC 는 `192.168.50.9`) | ✔ | 멈추고 안내 |
+| `AIS_DB_PORT` | DB 포트 | | `5432` |
+| `AIS_DB_USER` | DB 아이디 | ✔ | 멈추고 안내 |
+| `AIS_DB_PASSWORD` | DB 비밀번호 | ✔ | 멈추고 안내 |
+| `AIS_DB_NAME` | 생성 데이터 DB (ds_00x) | | `ais_datagen_db` |
+| `AIS_REAL_DB_NAME` | 실해역 DB (부산 실측) | | `ais_analysis_db` |
+| `PYTHONIOENCODING` | 한글 출력 (`utf-8`) | | 시스템 기본 |
+| `AISINT_SEA_MASK` | ON_LAND 룰의 바다·육지 격자 | | 저장소의 `config/sea_mask.json` |
+| `AISINT_GENERATOR_OUT` | 생성기 산출물 폴더 | | 형제 폴더 `../integrity_msg_generator_datagen/out` → `../integrity_msg_generator/out` |
 
 규칙.
 
-- **창에서 준 값이 이긴다.** `$env:AIS_DB_HOST='...'` 처럼 이미 설정된 환경변수는 파일이 덮어쓰지 않는다.
-  스크립트 인자(`-DbHost` 등)도 파일보다 우선이다. 파일은 기본값 자리다.
-- 파일이 없으면 아무 일도 없다 — mac 처럼 기본값으로 도는 곳은 만들지 않아도 된다.
-- **`.env.local` 은 git 에 올리지 않는다**(`.gitignore`). 경로가 PC 마다 달라서다. 견본 `.env.example` 만 올린다.
-- **비밀번호는 적지 않는다.** 접속정보 원천은 `AISINT_SECRETS` 가 가리키는 secrets.toml 하나다.
+- **`.env.local` 은 git 에 올라가지 않는다**(`.gitignore`). 그래서 비밀번호를 여기 적는다. 견본 `.env.example` 만 올린다.
+- **창에서 준 값이 이긴다.** `$env:AIS_DB_HOST='...'` 처럼 이미 설정된 환경변수와 스크립트 인자(`-DbHost` 등)는
+  파일보다 우선이다. 파일은 기본값 자리다.
+- **경로는 프로젝트 기준이다.** 절대경로를 코드에 박지 않는다. 경로 값에 상대경로를 적으면 저장소 뿌리 기준으로 푼다.
+- **DB 가 둘이다.** 생성 데이터 스크립트는 `AIS_DB_NAME` 을 쓰고, 그 값이 실해역 이름이면 거부한다(섞이면 되돌릴 수
+  없다). 실해역 kNN·규칙엔진 실해역 경로는 `AIS_REAL_DB_NAME` 을 쓴다.
 - `AISINT_KNN_HOME` 은 넣지 않는다 — 판정 콘솔이 어느 kNN 산출물을 볼지는 `run_console.ps1 -KnnHome` 으로 고른다.
-- `localhost` 를 쓰면 이 PC 에서는 WSL 안의 다른 Postgres 로 붙어 로그인이 실패할 수 있다. 그래서 LAN 주소를 쓴다.
 
-읽는 코드는 `src/aisint/envfile.py`(파이썬)·`envfile.ps1`(PowerShell) 두 곳이고 규칙이 같다.
+**값이 없거나 틀리면** 스크립트가 원인과 고칠 곳을 알려 주고 멈춘다. 비밀번호는 어떤 메시지에도 찍히지 않는다.
+
+| 상황 | 안내 |
+|---|---|
+| `.env.local` 이 없음 | 어디에 만들지와 `Copy-Item .env.example .env.local` |
+| 필수 값이 비었음 | 비어 있는 이름 목록 (예: `AIS_DB_PASSWORD`) |
+| 아이디·비밀번호 틀림 | `AIS_DB_USER`·`AIS_DB_PASSWORD` 확인. 주소가 localhost 면 WSL Postgres 가능성도 |
+| 서버에 닿지 않음 | `AIS_DB_HOST`·`AIS_DB_PORT` 확인, DB 컨테이너(Rancher Desktop postgis)가 켜졌는지 |
+| DB 이름이 없음 | `AIS_DB_NAME`·`AIS_REAL_DB_NAME` 확인 |
+
+접속 확인은 `python scripts/knn/check_db.py`(실해역). 접속정보를 읽는 코드는 `src/aisint/dbenv.py` 한 곳,
+파일을 읽는 코드는 `src/aisint/envfile.py`(파이썬)·`envfile.ps1`(PowerShell), 경로 기본값은 `src/aisint/paths.py` 다.
 
 ### Windows 작업 PC 에서 화면·적재
 

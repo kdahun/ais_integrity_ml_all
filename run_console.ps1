@@ -14,9 +14,8 @@
     data\dossiers\dossiers.json (서류철 + PCA 지도). 없으면 /api/* 가 500 을 낸다:
       scripts\knn\run_ingest.py → run_train.py → run_cluster.py 순으로 만든다.
 
-    접속정보는 AISINT_SECRETS 가 가리키는 secrets.toml 에 맡긴다 — 이 파일은
-    비밀번호를 다루지 않는다. 생성데이터 DB 로 붙이려면 dbname 이 ais_datagen_s1 인
-    파일을 -Secrets 로 준다 (core.config.db_dsn 은 AIS_DB_NAME 을 보지 않는다).
+    DB 접속정보는 저장소 뿌리 .env.local 에서 읽는다(README '설정'). 이 파일은 비밀번호를
+    다루지 않는다.
 
     두 벌을 나란히 보려면 -KnnHome 으로 산출물 뿌리를 준다 (AISINT_KNN_HOME):
       <home>\data · <home>\artifacts · <home>\shared 를 읽는다. 안 주면 저장소의
@@ -25,12 +24,10 @@
 .EXAMPLE
     .\run_console.ps1                                                   # 기본 벌 (:8765)
     .\run_console.ps1 -Port 8766 -KnnHome output\knn\homes\realsea         # 실해역 벌
-    .\run_console.ps1 -Secrets C:\path\secrets_datagen.toml
 #>
 [CmdletBinding()]
 param(
     [int]$Port = 8765,
-    [string]$Secrets = "",
     [string]$KnnHome = ""
 )
 
@@ -79,10 +76,6 @@ if ($miss) {
     Write-Host "      scripts\knn\run_ingest.py → run_train.py → run_cluster.py 를 먼저 돌리세요. 그대로 띄우긴 합니다."
 }
 
-if ($Secrets) { $env:AISINT_SECRETS = $Secrets }
-elseif (-not $env:AISINT_SECRETS) {
-    $env:AISINT_SECRETS = "C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml"
-}
 $env:PYTHONIOENCODING = "utf-8"
 
 Write-Host ""

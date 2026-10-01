@@ -28,10 +28,8 @@ $Root = $PSScriptRoot
 $Py   = Join-Path $Root "venv\Scripts\python.exe"
 $Img  = Join-Path $Root "output\발표\img"
 
-# DB 접속정보는 dbconf.py 가 secrets.toml 에서 읽는다 — 여기서 비밀번호를 다루지 않는다.
-if (-not $env:AISINT_SECRETS) {
-    $env:AISINT_SECRETS = "C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml"
-}
+# DB 접속정보는 파이썬 쪽(aisint.dbenv)이 저장소 뿌리 .env.local 에서 읽는다(2026-10-01).
+. (Join-Path $Root 'envfile.ps1'); $null = Import-EnvFile
 if (-not $env:AIS_DB_NAME) { $env:AIS_DB_NAME = "ais_datagen_s1" }
 $env:PYTHONIOENCODING = "utf-8"
 

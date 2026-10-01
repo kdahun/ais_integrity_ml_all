@@ -6,7 +6,7 @@
   · 블록 4개: offset + j·increment 반복, number 연속 슬롯, timeout 분 유효
   · 120해리/Msg4 조건은 규칙엔진이 쓰지 않으므로 여기서도 안 쓴다
 
-DB 접속 필요 (규칙엔진과 같은 secrets.toml). 사용:
+DB 접속 필요 (.env.local 의 실해역 DB 설정). 사용:
   ./venv/bin/python scripts/build_reservations.py
 """
 import os
@@ -19,8 +19,6 @@ ROOT = Path(__file__).resolve().parents[2]
 import pandas as pd
 from sqlalchemy import create_engine, text
 
-SECRETS = os.path.expanduser(
-    "~/dev/ais_real_analysis/ais_msg_parsing/dashboard/.streamlit/secrets.toml")
 SLOTS_PER_FRAME = 2250
 
 MSG20_SQL = """
@@ -69,10 +67,10 @@ def expand(m20: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> None:
-    kv = dict(re.findall(r'^\s*(\w+)\s*=\s*"?([^"#\n]+?)"?\s*(?:#.*)?$',
-                         open(SECRETS).read(), re.M))
-    eng = create_engine(f"postgresql+psycopg2://{kv['user']}:{kv['password']}"
-                        f"@{kv['host']}:{kv['port']}/{kv['dbname']}")
+    # 접속정보 — 저장소 뿌리 .env.local 의 실해역 DB (aisint.dbenv, 2026-10-01)
+    sys.path.insert(0, str(ROOT / "src"))
+    from aisint import dbenv
+    eng = create_engine(dbenv.sqlalchemy_url(dbenv.REAL))
     with eng.connect() as conn:
         m20 = pd.read_sql(text(MSG20_SQL), conn)
     m20 = m20[m20["channel"].isin(["A", "B"])]

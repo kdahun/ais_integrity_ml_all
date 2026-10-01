@@ -45,8 +45,9 @@ import psycopg2
 import dbconf
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_GEN = Path(os.getenv("AISINT_GENERATOR_OUT",
-                             REPO.parent / "integrity_msg_generator_datagen" / "out"))
+sys.path.insert(0, str(REPO / "src"))
+from aisint.paths import generator_out  # noqa: E402
+DEFAULT_GEN = generator_out()      # .env.local AISINT_GENERATOR_OUT, 없으면 형제 저장소 out/
 
 SQL = """
 SELECT t.mmsi, t.vsi_slot, t.vsi_rssi, t.vsi_snr, t.msg_type,

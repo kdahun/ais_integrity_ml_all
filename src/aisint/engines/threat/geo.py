@@ -13,9 +13,10 @@ from pathlib import Path
 
 import numpy as np
 
-DEFAULT = Path(os.getenv(
-    "AISINT_SEA_MASK",
-    Path.home() / "dev" / "ais_integrity_loop" / "output" / "seeds" / "sea_mask.json"))
+# 기본은 저장소 안 config/sea_mask.json — 다른 폴더 절대경로에 기대지 않는다(2026-10-01).
+# 다른 격자를 쓰려면 .env.local 의 AISINT_SEA_MASK (aisint.paths).
+from ...paths import sea_mask as _sea_mask_path
+DEFAULT = _sea_mask_path()
 
 
 @lru_cache(maxsize=4)

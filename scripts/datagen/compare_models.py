@@ -38,7 +38,8 @@ import train_knn  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 VERSIONS = {"G": "truth", "R": "rule"}
-GEN_OUT = Path(r"C:\Develop\integrity_program\integrity_msg_generator\out")
+from aisint.paths import generator_out  # noqa: E402
+GEN_OUT = generator_out()          # .env.local AISINT_GENERATOR_OUT, 없으면 형제 저장소 out/
 
 
 def metrics(pred: np.ndarray, act: np.ndarray) -> dict:

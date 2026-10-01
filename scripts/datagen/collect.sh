@@ -16,8 +16,8 @@
 #   ⑥ verify_load.py — DB 행을 정답지와 대조
 #   ⑦ TXT·산출물 정리 (KEEP=1 이면 남긴다)
 #
-# DB 접속정보는 scripts/datagen/dbconf.py 가 정한다 — 환경변수 우선, 없으면
-# 동결본의 secrets.toml. dbname 은 항상 ais_datagen_db(실측 DB 는 거부).
+# DB 접속정보는 scripts/datagen/dbconf.py 가 정한다 — 저장소 뿌리 .env.local(환경변수).
+# 생성 데이터 DB 이름은 AIS_DB_NAME(실측 DB 이름은 거부).
 set -e
 cd "$(dirname "$0")/../.."                       # ais_integrity 루트
 
