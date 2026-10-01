@@ -345,6 +345,64 @@ def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
     return out
 
 
+def mmsi_groups(runs: list[str]) -> dict:
+    """두 벌에 <b>함께</b> 나오는 MMSI 를 A·B 두 무리로 나눈다 (코디네이터 규칙, 2026-10-01).
+
+    왜 — ds_007 과 ds_008 은 실제 배 492척이 전부 같다. 생성기가 같은 실해역 항적 파일을
+    매번 재생하므로 궤적까지 같다. "ds_007 로 학습 → ds_008 로 평가" 를 그대로 하면 같은
+    배·같은 궤적이 train 과 test 에 다 들어간다 — CLAUDE.md "분할은 MMSI 단위" 위반(누수).
+    그래서 **학습 = ds_007 의 A 무리 + 한 벌에만 있는 MMSI(F), 평가 = ds_008 의 B 무리 + F.**
+    F 는 가짜 MMSI(유령·사칭 송신기 등) — 두 벌 겹침이 0 이라 그대로 쓴다.
+
+    나누기 — 해시(md5) 순서로 결정적이다(시드·실행 순서 무관). 사칭 대상 배(복제·순간이동·
+    ASM 사칭의 X 등)가 한쪽에 몰리지 않게 <b>희귀한 라벨부터</b> 그 라벨을 가진 MMSI 를 해시
+    순서로 A·B 에 번갈아 준다(restratify 와 같은 방식). 라벨은 두 벌 정답지의 `anomaly_types`
+    ∪ `vessel_labels`(피해·당사자 표시 포함 — 사칭 대상 X 를 가르는 층)이다.
+    """
+    import hashlib
+    from label_alias import canon_list
+
+    per: dict[int, set] = {}
+    seen: dict[str, set] = {}
+    for run in runs:
+        f = TRUTH_DIR / f"{run}.parquet"
+        if not f.exists():
+            raise SystemExit(f"무리 나누기에 정답지가 필요하다: {f} — to_txt.py {run}")
+        t = pd.read_parquet(f, columns=["mmsi", "sentence_type", "anomaly_types", "vessel_labels"])
+        t = t[t.sentence_type == "VDM"]
+        seen[run] = set(int(m) for m in t.mmsi.unique())
+        lab = (t.anomaly_types.fillna("") + "|" + t.vessel_labels.fillna(""))
+        g = lab.groupby(t.mmsi).agg(lambda s: set(canon_list("|".join(s).split("|"))))
+        for m, ls in g.items():
+            per.setdefault(int(m), set()).update(ls)
+    shared = set.intersection(*seen.values()) if len(seen) > 1 else set()
+    h = lambda m: hashlib.md5(str(m).encode()).hexdigest()
+    freq: dict[str, int] = {}
+    for m in shared:
+        for x in per[m]:
+            freq[x] = freq.get(x, 0) + 1
+    assign: dict[int, str] = {}
+    for lab_ in sorted(freq, key=lambda x: (freq[x], x)):          # 희귀한 라벨부터
+        cnt = {"A": 0, "B": 0}
+        for m in shared:
+            if lab_ in per[m] and m in assign:
+                cnt[assign[m]] += 1
+        for m in sorted((m for m in shared if lab_ in per[m] and m not in assign), key=h):
+            g_ = "A" if cnt["A"] <= cnt["B"] else "B"
+            assign[m] = g_
+            cnt[g_] += 1
+    for m in sorted((m for m in shared if m not in assign), key=h):
+        assign[m] = "A" if int(h(m), 16) % 2 == 0 else "B"
+    out = {"runs": runs, "n_shared": len(shared),
+           "n_only": {r: len(seen[r] - shared) for r in seen},
+           "groups": {str(m): g for m, g in sorted(assign.items())}}
+    out["labels_by_group"] = {
+        x: {"A": sum(1 for m in shared if x in per[m] and assign[m] == "A"),
+            "B": sum(1 for m in shared if x in per[m] and assign[m] == "B")}
+        for x in sorted(freq) if x}
+    return out
+
+
 def split_mmsi(T: pd.DataFrame, label_cols: list[str], valid_share: float = 0.25,
                seed: int = 42) -> pd.Series:
     """ds_007 안의 MMSI 단위 train/valid — 조기 종료·문턱 선택용.
@@ -396,6 +454,23 @@ def main_threat19(a) -> int:
 
     yt = [f"y_truth__{c}" for c in THREAT_CODES]
     yr = [f"y_rule__{c}" for c in THREAT_CODES]
+
+    # 배 무리 — 두 벌에 함께 나오는 MMSI 는 A(학습)·B(평가)로, 한 벌에만 있으면 F.
+    # 룰 판정은 무리를 나누기 <b>전</b> 전체 행에서 했다(룰은 배 단위 이력을 본다).
+    grp = mmsi_groups(a.group_runs.split(","))
+    T["grp"] = T["mmsi"].map(lambda m: grp["groups"].get(str(int(m)), "F"))
+    keep = set(a.keep_groups.split(",")) if a.keep_groups else (
+        {"A", "F"} if a.role == "train" else {"B", "F"})
+    print(f"\n  배 무리 ({'+'.join(grp['runs'])}) 공유 MMSI {grp['n_shared']}척 · "
+          f"한 벌에만 {grp['n_only']} · 이 표에 남기는 무리 {sorted(keep)}")
+    print(f"  {'코드 (정답 양성 행)':28s} {'A':>9s} {'B':>9s} {'F':>9s}   (무리 나누기 전 이 구간 전체)")
+    by_grp = {}
+    for c in THREAT_CODES:
+        n = T.groupby("grp")[f"y_truth__{c}"].sum()
+        by_grp[c] = {g_: int(n.get(g_, 0)) for g_ in "ABF"}
+        print(f"  {c:28s} {by_grp[c]['A']:>9,} {by_grp[c]['B']:>9,} {by_grp[c]['F']:>9,}")
+    T = T[T.grp.isin(keep)].copy()
+
     if a.role == "train":
         T["split"] = split_mmsi(T, yt + yr, a.valid_share)
         assert T.groupby("mmsi")["split"].nunique().max() == 1, \
@@ -424,6 +499,9 @@ def main_threat19(a) -> int:
         "positives_truth": {c: int(T[f"y_truth__{c}"].sum()) for c in THREAT_CODES},
         "positives_rule": {c: int(T[f"y_rule__{c}"].sum()) for c in THREAT_CODES},
         "truth_join_rate": float(T.truth_matched.mean()),
+        "groups_kept": sorted(keep), "group_runs": grp["runs"], "n_shared_mmsi": grp["n_shared"],
+        "positives_truth_by_group_before_filter": by_grp,
+        "shared_labels_by_group": grp["labels_by_group"],
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n저장 {path}  {T.shape} · feature 설정 {cfg}")
     return 0
@@ -444,13 +522,16 @@ def _window(ap):
     ap.add_argument("--truth", help="정답지 벌 이름 (예: ds_007) — output/datagen/truth/<벌>.parquet")
     ap.add_argument("--role", choices=("train", "eval"), default="train",
                     help="train = MMSI 단위 train/valid 분할 · eval = 전부 평가용")
+    ap.add_argument("--group-runs", default="ds_007,ds_008",
+                    help="배 무리(A/B/F)를 나눌 때 볼 정답지 벌들 (기본 ds_007,ds_008)")
+    ap.add_argument("--keep-groups",
+                    help="표에 남길 무리 (기본: train=A,F · eval=B,F)")
     ap.add_argument("--valid-share", type=float, default=0.25,
                     help="train 표에서 valid 로 보낼 MMSI 비율 (기본 0.25)")
     return ap
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if _WIN.name:
         if not _WIN.truth:
             raise SystemExit("--name 모드는 --truth 가 필요하다 (예: --truth ds_007)")
@@ -492,6 +573,8 @@ def main() -> int:
     return 0
 
 
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 _WIN = _window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args() \
     if __name__ == "__main__" else argparse.Namespace(since=None, until=None, site="1", name=None)
 
