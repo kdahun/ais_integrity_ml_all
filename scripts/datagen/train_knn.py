@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""생성 데이터용 kNN 두 버전 — 19코드 공통 공간 하나 + PCA 지도 (2026-10-01 지시서 §2 (d)).
+
+    ./venv/Scripts/python.exe scripts/datagen/train_knn.py --target truth   # 버전 G → homes/datagen_G
+    ./venv/Scripts/python.exe scripts/datagen/train_knn.py --target rule    # 버전 R → homes/datagen_R
+    # 평가표가 있으면 지도까지:  --eval-table output/datagen/ml_table_ds008.parquet
+
+무엇을 만드나 (홈 = output/knn/homes/datagen_G|R — 실해역 홈 `realsea` 와 나란히)
+  artifacts/reference.joblib   참조 지도 — 엔진(`engines/knn/classify.Engine`)이 읽는 형식 그대로
+  artifacts/thresholds.json    코드별 투표 임계 (valid F1 최대)
+  artifacts/gate.json          Unknown 게이트 (valid 정상 행 거리 p99)
+  shared/train_meta.json       feature 목록·정답 종류·표
+  data/dossiers/dossiers.json  PCA 등 지도 — 점 색 = 이 버전 kNN 의 평가표(ds_008) 판정
+
+엔진 본체(`engines/knn/*`)는 고치지 않는다. 엔진은 EVENT9(룰베이스 9코드)를 곳곳에 박아 둔
+학습 경로(reference.build·percode·cluster.fill_warehouse)와, 코드 목록을 `label_cols` 로만
+보는 판정 경로(classify.Engine.judge)로 나뉜다. 여기서는 <b>학습 경로만 이 스크립트가 대신</b>하고
+(같은 Preprocessor·NearestNeighbors·k=7·거리 가중 투표·p99 게이트), 판정은 엔진 클래스를
+그대로 쓴다. 지도는 엔진의 `cluster._build_map` 을 그대로 불러 실해역 지도와 같은 형식이 된다.
+
+실해역 홈(`homes/realsea`)·채점 원장(`output/knn/test_eval_log.jsonl`)은 열지도 않는다.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import sys
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "src"))
+
+import ml_features as MF  # noqa: E402
+from aisint.core.preprocess import Preprocessor  # noqa: E402
+from aisint.engines.knn.classify import Engine  # noqa: E402
+
+OUT = ROOT / "output" / "datagen"
+HOMES = ROOT / "output" / "knn" / "homes"
+DATAGEN_HOMES = ("datagen_G", "datagen_R")       # 콘솔이 여는 홈은 이 둘뿐이다
+VERSION_OF = {"truth": "G", "rule": "R"}
+
+SEED = 42
+K = 7                      # 특허 도 4 "Nearest 7 Samples" — 실해역 kNN 과 같다
+POS_CAP = 5_000            # 코드당 참조 양성 상한 (흔한 코드가 참조를 독차지하지 않게)
+NORMAL_CAP = 60_000        # 참조 정상 표본 상한 (config.REFERENCE_NORMAL_CAP 과 같다)
+GATE_PCT = 99.0            # Unknown 게이트 = valid 정상 행 평균 거리 p99 (config 와 같다)
+CHUNK = 20_000
+META_COLS = ["mmsi", "site_id", "vsi_time", "frame", "channel", "vsi_slot"]
+
+
+def home_dir(name: str) -> Path:
+    if name not in DATAGEN_HOMES:
+        raise SystemExit(f"생성 데이터 홈은 {DATAGEN_HOMES} 중 하나다 (실해역 홈 보호): {name}")
+    return HOMES / name
+
+
+def load_engine(home: Path) -> Engine:
+    """홈 경로를 받아 엔진 객체를 만든다 — `Engine.__init__` 은 config 의 기본 경로만 보므로
+    같은 속성을 이 홈에서 채운다(엔진 코드는 그대로). 코드별 엔진(percode)은 없다 — 19코드
+    전부 공통 공간 투표다(지시서: kNN = 19코드 공통 하나)."""
+    eng = Engine.__new__(Engine)
+    art = joblib.load(home / "artifacts" / "reference.joblib")
+    eng.pre, eng.nn = art["preprocessor"], art["nn"]
+    eng.ref_labels, eng.ref_meta = art["ref_labels"], art["ref_meta"]
+    eng.label_cols = art["label_cols"]
+    eng.thresholds = json.loads((home / "artifacts" / "thresholds.json").read_text(encoding="utf-8"))
+    eng.gate = json.loads((home / "artifacts" / "gate.json").read_text(encoding="utf-8"))
+    eng.percode = None
+    return eng
+
+
+def judge(eng: Engine, rows: pd.DataFrame) -> pd.DataFrame:
+    """엔진 판정을 덩어리로 — 반환은 rows 와 같은 index, 코드별 0/1·p_·is_unknown."""
+    parts = [eng.judge(rows.iloc[s:s + CHUNK]) for s in range(0, len(rows), CHUNK)]
+    return pd.concat(parts) if parts else pd.DataFrame()
+
+
+def _probs(pre, nn, ref_y: np.ndarray, rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """거리 가중 투표 확률과 평균 거리 (classify.Engine.query 와 같은 식)."""
+    P, S = [], []
+    for s in range(0, len(rows), CHUNK):
+        X = pre.transform(rows.iloc[s:s + CHUNK])
+        dist, idx = nn.kneighbors(X)
+        w = 1.0 / np.maximum(dist, 1e-6)
+        w /= w.sum(axis=1, keepdims=True)
+        P.append(np.einsum("nk,nkc->nc", w, ref_y[idx]))
+        S.append(dist.mean(axis=1))
+    return np.vstack(P), np.concatenate(S)
+
+
+def best_threshold(p: np.ndarray, y: np.ndarray) -> tuple[float | None, float]:
+    best = (None, 0.5)
+    for th in np.arange(0.05, 0.96, 0.05):
+        pred = p >= th
+        tp = int((pred & (y == 1)).sum())
+        if tp == 0:
+            continue
+        f1 = 2 * tp / (pred.sum() + (y == 1).sum())
+        if best[0] is None or f1 > best[0]:
+            best = (float(f1), float(round(th, 2)))
+    return best
+
+
+def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
+          min_pos: int = 30) -> None:
+    codes = cfg["codes"]
+    feats = MF.check_features(cfg["knn"], "knn")
+    ycols = [f"y_{target}__{c}" for c in codes]
+    tr, va = (T.split == "train").to_numpy(), (T.split == "valid").to_numpy()
+    if not va.any():
+        raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 표인지 확인")
+    Y = T[ycols].to_numpy(np.float32)
+    rng = np.random.default_rng(SEED)
+
+    # 참조 = train 의 코드별 양성(상한 POS_CAP) ∪ 정상 표본(상한 NORMAL_CAP)
+    ref = set()
+    n_pos = {}
+    for j, c in enumerate(codes):
+        pos = np.flatnonzero(tr & (Y[:, j] > 0))
+        n_pos[c] = int(len(pos))
+        if len(pos) > POS_CAP:
+            pos = rng.choice(pos, POS_CAP, replace=False)
+        ref.update(pos.tolist())
+    normal = np.flatnonzero(tr & (Y.sum(axis=1) == 0))
+    if len(normal) > NORMAL_CAP:
+        normal = rng.choice(normal, NORMAL_CAP, replace=False)
+    ref_i = np.array(sorted(ref | set(normal.tolist())))
+
+    from sklearn.neighbors import NearestNeighbors
+    pre = Preprocessor(feats).fit(T[tr])
+    Xref = pre.transform(T.iloc[ref_i])
+    nn = NearestNeighbors(n_neighbors=K, n_jobs=-1).fit(Xref)
+    ref_y = Y[ref_i]
+    print(f"[참조] {len(ref_i):,}행 (양성 행 {len(ref):,} · 정상 {len(normal):,}) · "
+          f"feature {len(feats)} → 전처리 {len(pre.out_cols_)}차원")
+
+    # 임계·게이트 — valid (MMSI 가 train 과 다르다)
+    V = T[va]
+    pv, sv = _probs(pre, nn, ref_y, V)
+    yv = Y[va]
+    thresholds = {}
+    print(f"\n  {'코드':28s} {'train 양성':>10s} {'valid 양성':>10s} {'valid F1':>9s} {'임계':>5s}")
+    for j, c in enumerate(codes):
+        vpos = int(yv[:, j].sum())
+        if n_pos[c] < min_pos:
+            # XGBoost 와 같은 기준으로 "학습 불가" — 임계 1.01 이라 이 코드는 절대 판정하지 않는다
+            thresholds[c] = {"threshold": 1.01, "valid_f1": None, "valid_pos": vpos,
+                             "train_pos": n_pos[c], "trained": False,
+                             "reason": f"train 양성 {n_pos[c]}행 < {min_pos}"}
+        elif vpos == 0:
+            thresholds[c] = {"threshold": 0.5, "valid_f1": None, "valid_pos": 0,
+                             "train_pos": n_pos[c], "trained": True,
+                             "note": "valid 양성 없음 — 임계 0.5 고정"}
+        else:
+            f1, th = best_threshold(pv[:, j], yv[:, j])
+            thresholds[c] = {"threshold": th, "valid_f1": f1, "valid_pos": vpos,
+                             "train_pos": n_pos[c], "trained": True}
+        r = thresholds[c]
+        f1s = f"{r['valid_f1']:.3f}" if r.get("valid_f1") is not None else "—"
+        print(f"  {c:28s} {n_pos[c]:>10,} {vpos:>10,} {f1s:>9s} {r['threshold']:>5.2f}"
+              + ("  학습 불가" if not r["trained"] else ""))
+    normal_v = Y[va].sum(axis=1) == 0
+    gate = float(np.percentile(sv[normal_v], GATE_PCT)) if normal_v.any() else float("inf")
+    print(f"\n[게이트] valid 정상 {int(normal_v.sum()):,}행 거리 p{GATE_PCT:g} = {gate:.3f}")
+
+    (home / "artifacts").mkdir(parents=True, exist_ok=True)
+    (home / "shared").mkdir(parents=True, exist_ok=True)
+    joblib.dump({"preprocessor": pre, "nn": nn, "ref_labels": ref_y,
+                 "ref_meta": T.iloc[ref_i][META_COLS].reset_index(drop=True),
+                 "label_cols": list(codes), "n_reference": int(len(ref_i)),
+                 "extra_ref_rows": {}}, home / "artifacts" / "reference.joblib")
+    (home / "artifacts" / "thresholds.json").write_text(
+        json.dumps(thresholds, ensure_ascii=False, indent=2), encoding="utf-8")
+    (home / "artifacts" / "gate.json").write_text(json.dumps(
+        {"threshold": gate, "percentile": GATE_PCT, "n_calibration": int(normal_v.sum())},
+        indent=2), encoding="utf-8")
+    (home / "artifacts" / "model_version.json").write_text(json.dumps(
+        {"version": 1, "kind": "datagen", "target": target}, indent=2), encoding="utf-8")
+    (home / "shared" / "train_meta.json").write_text(json.dumps({
+        "feature_cols": feats, "target": target, "version": VERSION_OF[target],
+        "table": table_name, "codes": list(codes), "k": K, "pos_cap": POS_CAP,
+        "normal_cap": NORMAL_CAP, "min_pos": min_pos, "created": datetime.datetime.now().isoformat(timespec="seconds"),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"저장 {home}")
+
+
+def build_map(home: Path, E: pd.DataFrame, eval_name: str) -> dict:
+    """평가표 판정으로 지도 데이터를 만든다 — 실해역 지도와 같은 `_build_map` 형식."""
+    from aisint.engines.knn.cluster import _auto_dbscan, _build_map
+
+    eng = load_engine(home)
+    out = judge(eng, E)
+    rng = np.random.default_rng(SEED)
+    unk = np.flatnonzero(out["is_unknown"].to_numpy())
+    known = np.flatnonzero(~out["is_unknown"].to_numpy())
+    print(f"[지도] 평가 {len(E):,}행 판정 — Unknown {len(unk):,}행 ({len(unk) / max(len(E), 1):.1%})")
+
+    # Unknown 창고 → DBSCAN (실해역 run_cluster 와 같은 자동 eps)
+    uu = rng.choice(unk, min(3_000, len(unk)), replace=False) if len(unk) else unk
+    eps, noise = None, None
+    if len(uu) >= 20:
+        Xu = eng.pre.transform(E.iloc[uu])
+        lab, eps = _auto_dbscan(Xu)
+        noise = round(float((lab == -1).mean()), 3)
+    else:
+        Xu = np.zeros((0, len(eng.pre.out_cols_)), np.float32)
+        lab = np.zeros(0, int)
+    store = pd.DataFrame({"cluster": lab})
+
+    # kNN 판정 표본 — 점 색 = 판정 코드(label_cols 순서가 우선), 없으면 NORMAL
+    js = rng.choice(known, min(6_000, len(known)), replace=False) if len(known) else known
+    jo = out.iloc[js]
+    label = pd.Series("NORMAL", index=jo.index)
+    for c in reversed(eng.label_cols):
+        label[jo[c].to_numpy() == 1] = c
+    judged_X = eng.pre.transform(E.iloc[js]) if len(js) else None
+
+    Xref = np.asarray(eng.nn._fit_X)
+    ref_lab = eng.ref_labels
+    centroids = {c: Xref[ref_lab[:, j] == 1].mean(axis=0)
+                 for j, c in enumerate(eng.label_cols) if (ref_lab[:, j] == 1).any()}
+    nm = ref_lab.sum(axis=1) == 0
+    normal_cen = Xref[nm].mean(axis=0) if nm.any() else None
+    m = _build_map(Xref, ref_lab, eng.label_cols, Xu, store, centroids, normal_cen,
+                   judged_X, label.to_numpy(), feature_names=list(eng.pre.out_cols_))
+    counts = {c: int(out[c].sum()) for c in eng.label_cols}
+    doc = {"eps": eps, "noise_rate": noise, "pool_cap": None, "map": m, "dossiers": [],
+           "datagen": {"eval_table": eval_name, "n_eval": int(len(E)),
+                       "n_unknown": int(len(unk)), "pred_counts": counts,
+                       "created": datetime.datetime.now().isoformat(timespec="seconds")}}
+    (home / "data" / "dossiers").mkdir(parents=True, exist_ok=True)
+    (home / "data" / "dossiers" / "dossiers.json").write_text(
+        json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[지도] {home / 'data' / 'dossiers' / 'dossiers.json'} — 판정 표본 {len(js):,}점 · "
+          f"Unknown 표본 {len(uu):,}점")
+    return doc
+
+
+def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--target", choices=("truth", "rule"), required=True,
+                    help="truth = 버전 G(생성기 정답) · rule = 버전 R(위협 엔진 판정)")
+    ap.add_argument("--table", type=Path, default=OUT / "ml_table_ds007.parquet",
+                    help="학습표 (build_ml_table.py --role train)")
+    ap.add_argument("--eval-table", type=Path,
+                    help="평가표 (예: ml_table_ds008.parquet). 주면 지도(dossiers.json)까지 만든다")
+    ap.add_argument("--home", help="홈 이름 (기본 datagen_G|R)")
+    ap.add_argument("--map-only", action="store_true", help="학습은 건너뛰고 지도만 다시 만든다")
+    ap.add_argument("--min-pos", type=int, default=30,
+                    help="train 양성이 이보다 적은 코드는 학습 불가(판정 안 함) — XGBoost 와 같은 기준")
+    a = ap.parse_args()
+
+    ver = VERSION_OF[a.target]
+    home = home_dir(a.home or f"datagen_{ver}")
+    cfg = MF.load_config()
+    if not a.map_only:
+        T = pd.read_parquet(a.table)
+        print(f"버전 {ver} · 표 {a.table.name} {T.shape} → 홈 {home}")
+        train(T, a.target, home, cfg, a.table.name, a.min_pos)
+    if a.eval_table:
+        E = pd.read_parquet(a.eval_table)
+        build_map(home, E, a.eval_table.name)
+    elif a.map_only:
+        raise SystemExit("--map-only 에는 --eval-table 이 필요하다")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
