@@ -64,6 +64,33 @@ MMSI 에서 유도한 **형식**(`mmsi_ship_fmt`·`mmsi_base_fmt`·`mid_korea`)�
 **전방 feature** — `dt_next`(▶) 하나. 다음 위치 보고가 도착한 뒤에야 값이 정해지므로 이 feature 를 쓰는 판정(XGBoost
 `RI_DIST_BAD`)은 **실시간 즉시 판정이 아니라 후행 증거 도착 후 확정**이다(판정 지연 B팔, CLAUDE.md). kNN 공통에는 넣지 않았다.
 
+### 2-1. 기지국 MMSI 값은 feature 가 아니다 (코디네이터 규칙, 2026-10-01)
+
+`SPOOF_BASE_STATION:FOREIGN`(U0-b)의 MMSI 8개는 화이트리스트 고정 목록이라 ds_007·ds_008 에서 **같은 값**이다.
+MMSI 값을 feature 로 주면 모델이 "이 번호면 답"을 외운다. 그래서 MMSI 는 값 그대로 어디에도 넣지 않고
+(`mmsi` 는 금지 목록), **파생값만** 쓴다 — 형식(`mmsi_base_fmt`·`mmsi_ship_fmt`·`mid_korea`)과 화이트리스트
+소속(`wl_listed`·`wl_adjacent`)·등록 좌표와의 거리(`station_pos_km`). 이 값들은 같은 성질의 국이면 번호가 달라도 같다.
+
+### 2-2. 배 무리 A/B/F — 같은 배가 학습·평가에 함께 들어가지 않게 (코디네이터 규칙, 2026-10-01)
+
+ds_007 과 ds_008 은 **실제 배 492척이 전부 같다** — 생성기가 같은 실해역 항적 파일(`seeds/busan_tracks.jsonl`)을 매번
+재생하므로 궤적까지 같다. "ds_007 로 학습 → ds_008 로 평가"를 그대로 하면 같은 배·같은 궤적이 학습과 평가에 다 들어가
+CLAUDE.md 불변 규칙("분할은 MMSI 단위")을 어긴다.
+
+| 무리 | 무엇 | 학습표 (ds_007) | 평가표 (ds_008) |
+|---|---|---|---|
+| A | 두 벌에 함께 나오는 MMSI 의 절반 | 씀 (train/valid 를 이 안에서 MMSI 단위로) | 뺌 |
+| B | 그 나머지 절반 | 뺌 | 씀 |
+| F | 한 벌에만 나오는 MMSI (가짜 선박·사칭 송신기 등 — 두 벌 겹침 0) | 씀 | 씀 |
+
+- 나누는 곳: `build_ml_table.mmsi_groups()` — 두 벌 정답지(`truth/ds_007.parquet`·`ds_008.parquet`)를 함께 읽어 정한다.
+- 해시(md5) 순서라 실행할 때마다 같다. **희귀한 라벨부터** 그 라벨이 붙은 MMSI 를 A·B 에 번갈아 넣는다 — 라벨은
+  `anomaly_types` ∪ `vessel_labels`(피해·당사자 표시 포함)라 사칭 대상 배(복제·순간이동·ASM 사칭의 X)도 양쪽에 고루 간다.
+- 룰 판정은 무리를 나누기 **전**, 구간 전체 행에서 한다(룰은 배 단위 이력을 본다). 표에는 남기는 무리의 행만 들어간다.
+- 무리별 코드 양성 수는 `build_ml_table.py` 출력과 `ml_table_<name>.meta.json` 의
+  `positives_truth_by_group_before_filter` 에 남는다.
+- 룰도 같은 평가표 행(ds_008 B+F)으로 채점한다 — 셋이 같은 시험지를 본다.
+
 ## 3. hold 행 규칙
 
 hold(보류) 행 제외 규칙은 **룰베이스 규칙군(R1~R5)의 `hold_*` 열**에 대한 것이다. 위협 엔진 19코드에는 보류라는 판정
