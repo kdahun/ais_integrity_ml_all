@@ -48,15 +48,30 @@ def feature_cols(X: pd.DataFrame, codes: list[str]) -> list[str]:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--table", type=Path, default=OUT / "ml_table.parquet")
     ap.add_argument("--rounds", type=int, default=200)
     # ASM 표는 파일 이름 앞에 asm_ 을 붙여 AIS 산출물과 갈라 둔다 (표가 서로 다른
     # 모집단이라 코드·feature 목록도 따로 가야 한다)
     ap.add_argument("--prefix", default="", help="산출물 이름 접두 (예: asm_)")
-    ap.add_argument("--min-pos", type=int, default=MIN_POSITIVE,
-                    help="이보다 양성이 적은 코드는 건너뛴다 (ASM 표는 작아서 50 권장)")
+    ap.add_argument("--min-pos", type=int, default=None,
+                    help="이보다 양성이 적은 코드는 건너뛴다 (예전 표 기본 200, ASM 표는 50 권장, "
+                         "--target 모드 기본 30)")
+    # 위협 엔진 19코드 · 두 버전 (2026-10-01)
+    ap.add_argument("--target", choices=("truth", "rule"),
+                    help="truth = 버전 G(생성기 정답) · rule = 버전 R(위협 엔진 판정). "
+                         "주면 19코드 표(ml_table_<name>.parquet)를 코드별 feature 로 학습한다")
+    ap.add_argument("--out", type=Path, help="--target 모드 모델 폴더 (기본 output/datagen/models_G|R)")
     a = ap.parse_args()
+    if a.target:
+        if a.table == OUT / "ml_table.parquet":
+            a.table = OUT / "ml_table_ds007.parquet"
+        if a.min_pos is None:
+            a.min_pos = 30
+        return main_versioned(a)
+    if a.min_pos is None:
+        a.min_pos = MIN_POSITIVE
 
     import xgboost as xgb
 
@@ -116,6 +131,115 @@ def main() -> int:
     (OUT / f"{a.prefix}ml_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     (OUT / f"{a.prefix}ml_features.json").write_text(json.dumps(feats, ensure_ascii=False, indent=2))
     print(f"\n모델 {MODEL_DIR} · 보고 {OUT / (a.prefix + 'ml_report.json')}")
+    return 0
+
+
+# ════════════════════════════════════════════════════════════════════
+# 위협 엔진 19코드 · 두 버전 (2026-10-01 지시서 §2 (c)) — `--target` 을 주면 이쪽이 돈다
+#
+#   --target truth  버전 G — 생성기 정답(y_truth__<CODE>)을 배운다
+#   --target rule   버전 R — 위협 엔진 판정(y_rule__<CODE>)을 배운다 (위 예전 방식과 같은 뜻)
+#
+# 두 버전은 같은 표·같은 분할·같은 feature 를 쓴다 — 정답 종류만 다르다. 코드별 feature 는
+# `ml_features_percode.json`(문서 docs/datagen/2026-10-01-model-features.md 와 같은 원천)에서 읽고,
+# 학습 직전에 금지 검사(`ml_features.check_features`)를 한 번 더 한다.
+# ════════════════════════════════════════════════════════════════════
+VERSION_OF = {"truth": "G", "rule": "R"}
+
+
+def safe_name(code: str) -> str:
+    """코드 → 파일 이름. `SPOOF_BASE_STATION:FOREIGN` 의 콜론은 Windows 파일 이름에 못 쓴다."""
+    return code.replace(":", "__")
+
+
+def best_threshold(p: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """valid 에서 F1 이 가장 큰 임계 (0.05~0.95, 0.05 간격). 양성이 없으면 (0, 0.5)."""
+    best = (0.0, 0.5)
+    for th in np.arange(0.05, 0.96, 0.05):
+        pred = p >= th
+        tp = int((pred & (y == 1)).sum())
+        if tp == 0:
+            continue
+        f1 = 2 * tp / (pred.sum() + (y == 1).sum())
+        if f1 > best[0]:
+            best = (float(f1), float(round(th, 2)))
+    return best
+
+
+def main_versioned(a) -> int:
+    import datetime
+    import subprocess
+    import xgboost as xgb
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ml_features as MF
+
+    ver = VERSION_OF[a.target]
+    out = a.out or (OUT / f"models_{ver}")
+    X = pd.read_parquet(a.table)
+    cfg = MF.load_config()
+    tr, va = X.split == "train", X.split == "valid"
+    print(f"버전 {ver} (정답 = {'생성기 정답' if ver == 'G' else '위협 엔진 판정'}) · 표 {a.table.name} "
+          f"{X.shape} · train {tr.sum():,} / valid {va.sum():,} 행 · "
+          f"MMSI {X.loc[tr, 'mmsi'].nunique()} / {X.loc[va, 'mmsi'].nunique()}")
+    if not va.any():
+        raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 으로 만든 표인지 확인")
+
+    out.mkdir(parents=True, exist_ok=True)
+    report = []
+    for c in cfg["codes"]:
+        feats = MF.check_features(cfg["xgb"][c], f"xgb {c}")
+        y = X[f"y_{a.target}__{c}"].astype(int)
+        pos, vpos = int(y[tr].sum()), int(y[va].sum())
+        pos_m = X.loc[tr & (y == 1), "mmsi"].nunique()
+        rec = {"code": c, "features": feats, "train_pos": pos, "valid_pos": vpos,
+               "train_pos_mmsi": int(pos_m)}
+        if pos < a.min_pos:
+            rec.update(trained=False, reason=f"train 양성 {pos}행 < {a.min_pos}")
+            print(f"  {c:28s} 양성 {pos:>7,} — 학습 불가 ({rec['reason']})")
+            report.append(rec)
+            continue
+
+        dtr = xgb.DMatrix(X.loc[tr, feats], label=y[tr])
+        spw = max(1.0, (int(tr.sum()) - pos) / max(pos, 1))
+        params = {"objective": "binary:logistic", "eval_metric": "aucpr",
+                  "max_depth": 6, "eta": 0.1, "subsample": 0.8,
+                  "colsample_bytree": 0.8, "scale_pos_weight": spw,
+                  "nthread": 8, "seed": 42}
+        if vpos > 0:
+            dva = xgb.DMatrix(X.loc[va, feats], label=y[va])
+            bst = xgb.train(params, dtr, a.rounds, evals=[(dva, "valid")],
+                            early_stopping_rounds=20, verbose_eval=False)
+            f1, th = best_threshold(bst.predict(dva), y[va].to_numpy())
+            note = ""
+        else:
+            # valid 에 양성 배가 없다 — 조기 종료·임계 선택을 못 한다. 고정 라운드·임계 0.5.
+            bst = xgb.train(params, dtr, min(a.rounds, 100), verbose_eval=False)
+            f1, th = None, 0.5
+            note = "valid 양성 없음 — 100라운드·임계 0.5 고정"
+        bst.save_model(str(out / f"{safe_name(c)}.json"))
+        rec.update(trained=True, valid_f1=f1, threshold=th, note=note,
+                   best_iteration=int(getattr(bst, "best_iteration", 0) or 0),
+                   model_file=f"{safe_name(c)}.json")
+        report.append(rec)
+        f1s = f"{f1:.3f}" if f1 is not None else "  —  "
+        print(f"  {c:28s} 양성 {pos:>7,} ({pos_m}척)  valid F1 {f1s}  임계 {th:.2f}"
+              + (f"  ⚠ {note}" if note else ""))
+
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+                                capture_output=True, text=True).stdout.strip()
+    except OSError:
+        commit = ""
+    tmeta = a.table.with_suffix(".meta.json")
+    meta = {"version": ver, "target": a.target, "table": a.table.name,
+            "table_meta": json.loads(tmeta.read_text(encoding="utf-8")) if tmeta.exists() else None,
+            "created": datetime.datetime.now().isoformat(timespec="seconds"),
+            "commit": commit, "min_pos": a.min_pos, "rounds": a.rounds, "codes": report}
+    (out / "report.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
+                                     encoding="utf-8")
+    n_ok = sum(r["trained"] for r in report)
+    print(f"\n버전 {ver}: {n_ok}/{len(report)}코드 학습 · 모델 {out} · 보고 {out / 'report.json'}")
     return 0
 
 
