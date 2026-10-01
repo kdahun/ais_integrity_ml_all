@@ -65,6 +65,52 @@ cd ~/dev/ais_integrity
 
 ---
 
+## 설정 — `.env.local` 한 파일
+
+DB 주소, 접속정보 파일 위치, 바다 격자 경로처럼 **PC 마다 다른 값**은 저장소 뿌리의 `.env.local` 에 적는다.
+모든 파이썬 스크립트·판정 콘솔·Windows 스크립트(`load_datagen.ps1`·`run_console.ps1`)가 시작할 때 이 파일을 읽는다.
+예전처럼 PowerShell 창마다 `$env:...` 를 칠 필요가 없다.
+
+처음 한 번, 견본을 복사해 값을 이 PC 에 맞게 고친다.
+
+```powershell
+Copy-Item .env.example .env.local      # mac: cp .env.example .env.local
+```
+
+| 이름 | 무엇 | Windows 작업 PC 값 | 비우면 |
+|---|---|---|---|
+| `AIS_DB_HOST` | DB 주소 | `192.168.50.9` | `localhost` |
+| `AIS_DB_NAME` | 생성 데이터 DB | `ais_datagen_s1` | `ais_datagen_db` |
+| `AISINT_SECRETS` | 아이디·비밀번호가 든 secrets.toml 위치 | `C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml` | mac 동결본 경로 |
+| `AISINT_SEA_MASK` | ON_LAND 룰의 바다·육지 격자 | `C:/Develop/integrity_program/integrity_msg_generator/seeds/sea_mask.json` | mac 경로 |
+| `AISINT_GENERATOR_OUT` | 생성기 산출물 폴더 | `C:/Develop/integrity_program/integrity_msg_generator/out` | 같은 값 |
+| `PYTHONIOENCODING` | 한글 출력 | `utf-8` | — |
+
+규칙.
+
+- **창에서 준 값이 이긴다.** `$env:AIS_DB_HOST='...'` 처럼 이미 설정된 환경변수는 파일이 덮어쓰지 않는다.
+  스크립트 인자(`-DbHost` 등)도 파일보다 우선이다. 파일은 기본값 자리다.
+- 파일이 없으면 아무 일도 없다 — mac 처럼 기본값으로 도는 곳은 만들지 않아도 된다.
+- **`.env.local` 은 git 에 올리지 않는다**(`.gitignore`). 경로가 PC 마다 달라서다. 견본 `.env.example` 만 올린다.
+- **비밀번호는 적지 않는다.** 접속정보 원천은 `AISINT_SECRETS` 가 가리키는 secrets.toml 하나다.
+- `AISINT_KNN_HOME` 은 넣지 않는다 — 판정 콘솔이 어느 kNN 산출물을 볼지는 `run_console.ps1 -KnnHome` 으로 고른다.
+- `localhost` 를 쓰면 이 PC 에서는 WSL 안의 다른 Postgres 로 붙어 로그인이 실패할 수 있다. 그래서 LAN 주소를 쓴다.
+
+읽는 코드는 `src/aisint/envfile.py`(파이썬)·`envfile.ps1`(PowerShell) 두 곳이고 규칙이 같다.
+
+### Windows 작업 PC 에서 화면·적재
+
+`run.sh` 는 macOS 용이라 이 PC 에서는 PowerShell 스크립트를 쓴다.
+
+```powershell
+.\run_console.ps1                         # 판정 콘솔 :8765 (🗺 군집 지도 · 📊 모델 성능)
+.\load_datagen.ps1 ds_008                 # 생성 데이터 한 벌 적재 + 대조
+```
+
+생성 데이터로 룰·XGBoost·kNN 을 비교하는 순서는 [docs/datagen/2026-10-01-model-compare-RUN.md](docs/datagen/2026-10-01-model-compare-RUN.md).
+
+---
+
 ## 명령 지도
 
 모든 명령은 저장소 루트에서 실행한다.

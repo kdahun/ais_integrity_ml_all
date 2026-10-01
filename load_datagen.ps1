@@ -48,6 +48,20 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Repo
 
+# ── .env.local (저장소 뿌리) — 환경변수 기본값. 이미 설정된 값·인자로 준 값이 이긴다 ──────
+# param 기본값은 이 파일을 읽기 전에 정해지므로, 인자로 안 준 것만 다시 고른다.
+. (Join-Path $Repo 'envfile.ps1')
+$fromFile = Import-EnvFile
+if ($fromFile) {
+    if (-not $PSBoundParameters.ContainsKey('DbName')   -and $env:AIS_DB_NAME)          { $DbName   = $env:AIS_DB_NAME }
+    if (-not $PSBoundParameters.ContainsKey('DbHost')   -and $env:AIS_DB_HOST)          { $DbHost   = $env:AIS_DB_HOST }
+    if (-not $PSBoundParameters.ContainsKey('DbPort')   -and $env:AIS_DB_PORT)          { $DbPort   = $env:AIS_DB_PORT }
+    if (-not $PSBoundParameters.ContainsKey('DbUser')   -and $env:AIS_DB_USER)          { $DbUser   = $env:AIS_DB_USER }
+    if (-not $PSBoundParameters.ContainsKey('Password') -and $env:AIS_DB_PASSWORD)      { $Password = $env:AIS_DB_PASSWORD }
+    if (-not $PSBoundParameters.ContainsKey('GenOut')   -and $env:AISINT_GENERATOR_OUT) { $GenOut   = $env:AISINT_GENERATOR_OUT }
+    Write-Host "[env] .env.local 에서 읽음: $($fromFile -join ', ')" -ForegroundColor DarkGray
+}
+
 # ── 화면 도우미 ───────────────────────────────────────────────
 function Say  ($m) { Write-Host ""; Write-Host "▶ $m" -ForegroundColor Cyan }
 function Ok   ($m) { Write-Host "  o $m" -ForegroundColor Green }
@@ -108,20 +122,27 @@ foreach ($id in $RunId) {
     $Todo += $id
 }
 
-# 비밀번호 — 인자 > 환경변수 > 물어보기. 화면에 찍지 않는다.
-if (-not $Password) {
-    $sec = Read-Host "  DB 비밀번호" -AsSecureString
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try     { $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+# 비밀번호 — 인자 > 환경변수 > secrets.toml(AISINT_SECRETS) > 물어보기. 화면에 찍지 않는다.
+# secrets.toml 이 있으면 묻지 않는다: 아래 단계는 전부 dbconf.py 를 거치고, dbconf 가 그 파일에서
+# 비밀번호를 읽는다(.env.local 의 AISINT_SECRETS). 그래서 이 스크립트가 비밀번호를 쥘 필요가 없다.
+$UseSecretsFile = (-not $Password) -and $env:AISINT_SECRETS -and (Test-Path -LiteralPath $env:AISINT_SECRETS)
+if ($UseSecretsFile) {
+    Ok "DB 비밀번호 — secrets.toml 에서 읽습니다 ($($env:AISINT_SECRETS))"
+} else {
+    if (-not $Password) {
+        $sec = Read-Host "  DB 비밀번호" -AsSecureString
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+        try     { $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    }
+    if (-not $Password) { Die "DB 비밀번호가 필요합니다." }
 }
-if (-not $Password) { Die "DB 비밀번호가 필요합니다." }
 
 # 하위 스크립트는 전부 dbconf.py 를 거치므로 환경변수로만 넘기면 된다.
 $env:AIS_DB_HOST = $DbHost
 $env:AIS_DB_PORT = $DbPort
 $env:AIS_DB_USER = $DbUser
-$env:AIS_DB_PASSWORD = $Password
+if ($Password) { $env:AIS_DB_PASSWORD = $Password }   # secrets.toml 을 쓰면 넘기지 않는다
 $env:AIS_DB_NAME = $DbName
 $env:AISINT_GENERATOR_OUT = $GenOut       # ← 빠뜨리면 to_txt 가 mac 경로를 본다
 $env:PYTHONPATH = Join-Path $Repo 'src'

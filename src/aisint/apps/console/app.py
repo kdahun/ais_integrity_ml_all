@@ -66,9 +66,7 @@ DATAGEN_HOMES = ("datagen_G", "datagen_R")
 COMPARE_JSON = config.OUTPUT / "datagen" / "model_compare.json"
 # 학습·평가 전이면 화면에 그대로 보여 줄 명령 — docs/datagen/2026-10-01-model-compare-RUN.md 와 같다
 RUN_COMMANDS = [
-    "$env:AIS_DB_HOST='192.168.50.9'; $env:AIS_DB_NAME='ais_datagen_s1'",
-    "$env:AISINT_SECRETS='C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml'",
-    "$env:AISINT_SEA_MASK='C:/Develop/integrity_program/integrity_msg_generator/seeds/sea_mask.json'",
+    "# 설정은 저장소 뿌리 .env.local 에서 읽는다 — 없으면: Copy-Item .env.example .env.local",
     "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds007 --truth ds_007 "
     "--role train --since '2020-03-12 09:00' --until '2020-03-13 09:00'",
     "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds008 --truth ds_008 "

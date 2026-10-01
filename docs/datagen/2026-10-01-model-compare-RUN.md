@@ -14,19 +14,17 @@
 - 두 벌은 실제 배 492척이 같다(생성기가 같은 항적을 재생) → 그 배들을 A/B 무리로 나눠 **학습은 ds_007 의 A + 가짜 배,
   평가는 ds_008 의 B + 가짜 배**만 쓴다(같은 배가 학습·평가에 함께 들어가지 않게 — feature 문서 §2-2).
 
-## 0. PowerShell 준비 (창 하나에서 한 번)
+## 0. 설정 — `.env.local` (처음 한 번)
 
-저장소 폴더(`C:\Develop\integrity_program\ais_integrity_ml_all`)에서:
+DB 주소·접속정보 파일·바다 격자 경로는 저장소 뿌리의 `.env.local` 에서 읽는다(README "설정" 절). 이 PC 에는
+이미 만들어 두었다(2026-10-01). 없으면 견본을 복사한다.
 
 ```powershell
-$env:AIS_DB_HOST='192.168.50.9'          # localhost 를 쓰면 WSL 안의 다른 Postgres 로 갈 수 있다
-$env:AIS_DB_NAME='ais_datagen_s1'
-$env:AISINT_SECRETS='C:/Develop/AIS_msg_analysis/dashboard/.streamlit/secrets.toml'
-$env:AISINT_SEA_MASK='C:/Develop/integrity_program/integrity_msg_generator/seeds/sea_mask.json'   # ON_LAND 룰의 바다 격자
-$env:PYTHONIOENCODING='utf-8'
+Copy-Item .env.example .env.local
 ```
 
-`AISINT_SEA_MASK` 를 빠뜨리면 ① 에서 `sea_mask.json` 이 없다며 멈춘다(기본 경로가 mac 의 `~/dev/...` 다).
+창에서 `$env:...` 를 칠 필요가 없다. 창에서 직접 준 값이 있으면 그 값이 파일보다 우선이다.
+`AISINT_SEA_MASK` 가 비면 ② 에서 `sea_mask.json` 이 없다며 멈춘다(기본 경로가 mac 의 `~/dev/...` 다).
 
 ## 1. ds_008 적재 — **이미 했다** (2026-10-01, 개발자 A 가 스모크 때)
 

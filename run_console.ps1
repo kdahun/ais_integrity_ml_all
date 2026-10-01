@@ -38,6 +38,17 @@ $ErrorActionPreference = "Stop"
 $Repo = $PSScriptRoot
 $Uvi  = Join-Path $Repo "venv\Scripts\uvicorn.exe"
 
+# ── .env.local (저장소 뿌리) — 환경변수 기본값. 이미 설정된 값·인자로 준 값이 이긴다 ──────
+. (Join-Path $Repo 'envfile.ps1')
+$fromFile = Import-EnvFile
+if ($fromFile) {
+    if ($fromFile -contains 'AISINT_KNN_HOME') {
+        Write-Host "[env] .env.local 의 AISINT_KNN_HOME 은 무시합니다 — -KnnHome 으로 고르세요." -ForegroundColor Yellow
+        Remove-Item Env:AISINT_KNN_HOME -ErrorAction SilentlyContinue
+    }
+    Write-Host "[env] .env.local 에서 읽음: $($fromFile -join ', ')" -ForegroundColor DarkGray
+}
+
 if (-not (Test-Path $Uvi)) { Write-Host "x uvicorn 이 없다: $Uvi" -ForegroundColor Red; exit 1 }
 
 # ── 포트 확인 — 우리 것이 아닌 프로세스는 절대 죽이지 않는다 ──────────────────

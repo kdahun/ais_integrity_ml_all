@@ -11,8 +11,16 @@ ais_analysis_db(실측)라, 그대로 쓰면 생성 데이터가 실측에 섞�
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from pathlib import Path
+
+# 저장소 뿌리 .env.local 을 먼저 읽는다 — 아래 SECRETS 가 모듈을 불러올 때 환경변수를 읽기 때문이다.
+# (aisint 패키지를 불러오면 aisint/__init__.py 가 envfile.load_env() 를 부른다. 이미 설정된 값은 그대로.)
+_SRC = Path(__file__).resolve().parents[2] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+import aisint  # noqa: E402,F401  (.env.local 적재 부수효과)
 
 REAL_SEA_DB = "ais_analysis_db"          # 절대 쓰면 안 되는 이름
 DEFAULT_DB = "ais_datagen_db"

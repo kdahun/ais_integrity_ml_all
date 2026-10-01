@@ -19,3 +19,6 @@ output/knn/*
 # 발표 자료 생성용(pptxgenjs) — package.json 으로 복원한다
 node_modules/
 package-lock.json
+
+# 이 PC 의 환경변수 기본값 — PC 마다 경로가 달라 올리지 않는다. 견본은 .env.example
+.env.local
