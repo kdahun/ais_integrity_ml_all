@@ -118,6 +118,7 @@ def main() -> int:
     print(f"평가표 {a.eval_table.name} {E.shape} · 채점 기준 = 생성기 정답(y_truth__)")
 
     rows, fidelity, versions_meta = [], [], {}
+    tele = {}                       # (model, version) → SPOOF_TELEPORT 예측 — 알려진 결함 참고 점수에 재사용
     rule_rows = {c: metrics(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy())
                  for c in codes}
     for v, target in VERSIONS.items():
@@ -135,6 +136,9 @@ def main() -> int:
             kp, ki = {}, {}
             vm["knn_missing"] = True
         versions_meta[v] = vm
+        for model, preds in (("xgb", xp), ("knn", kp)):
+            if preds.get("SPOOF_TELEPORT") is not None:
+                tele[(model, v)] = preds["SPOOF_TELEPORT"]
         for c in codes:
             act = E[f"y_truth__{c}"].to_numpy()
             rows.append({"version": v, "model": "rule", "code": c, "trained": True,
@@ -171,17 +175,8 @@ def main() -> int:
         kbr = {"run": a.known_bad_run, "rows_in_eval": int(kb.sum()), "code": c, "scores": []}
         kbr["scores"].append({"model": "rule", "version": "-",
                               **metrics(E.loc[keep, f"y_rule__{c}"].to_numpy(), act)})
-        for v, target in VERSIONS.items():
-            models = Path(a.models.format(v=v))
-            if (models / "report.json").exists():
-                xp, _ = predict_xgb(models, E.loc[keep])
-                if xp.get(c) is not None:
-                    kbr["scores"].append({"model": "xgb", "version": v, **metrics(xp[c], act)})
-            home = train_knn.home_dir(a.homes.format(v=v))
-            if (home / "artifacts" / "reference.joblib").exists():
-                kp, _, _ = predict_knn(home, E.loc[keep])
-                if kp.get(c) is not None:
-                    kbr["scores"].append({"model": "knn", "version": v, **metrics(kp[c], act)})
+        for (model, v), p in sorted(tele.items(), key=lambda x: (x[0][1], x[0][0])):
+            kbr["scores"].append({"model": model, "version": v, **metrics(p[keep], act)})
         known_bad = kbr
 
     def tmeta(p: Path):
