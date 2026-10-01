@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""룰·XGBoost·kNN 을 두 버전(G 생성기 정답 / R 룰 판정)으로 평가표에서 채점한다 (지시서 §2 (e)).
+
+    ./venv/Scripts/python.exe scripts/datagen/compare_models.py
+    # 기본: 평가표 output/datagen/ml_table_ds008.parquet → output/datagen/model_compare.json
+
+채점 기준은 두 버전 모두 <b>생성기 정답</b>(`y_truth__<CODE>`)이다. 메시지 단위·수신 행 기준
+(평가표의 행 = 수신소 1 의 VDM 1건). 룰 행은 두 버전에 같은 값으로 들어간다 — 룰은 학습하지
+않으므로 버전과 무관하다(같은 평가 행에서 같은 정답으로 채점해 셋이 같은 시험지를 본다).
+
+정확도(accuracy)는 참고용이다 — 위반 행이 드물어 "전부 정상" 이라고만 해도 99% 가 넘는다.
+비교는 F1 로 한다(사용자 결정 2026-09-30 "라벨별 F1 ≥ 85%").
+
+추가로 낸다
+  fidelity  버전 R 모델이 룰 판정을 얼마나 잘 따라 하나 — 예측 vs `y_rule__`(룰 판정)의 F1·일치율
+  known_bad 생성기 알려진 라벨 결함(순간이동 끝 Msg 5 의 묵은 SPOOF_TELEPORT) 행을 뺀 SPOOF_TELEPORT 점수
+            (참고 — 본 점수는 정답지 그대로)
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "src"))
+
+import ml_features as MF  # noqa: E402
+import train_knn  # noqa: E402
+
+OUT = ROOT / "output" / "datagen"
+VERSIONS = {"G": "truth", "R": "rule"}
+GEN_OUT = Path(r"C:\Develop\integrity_program\integrity_msg_generator\out")
+
+
+def metrics(pred: np.ndarray, act: np.ndarray) -> dict:
+    pred, act = pred.astype(bool), act.astype(bool)
+    tp = int((pred & act).sum()); fp = int((pred & ~act).sum())
+    fn = int((~pred & act).sum()); tn = int((~pred & ~act).sum())
+    n = tp + fp + fn + tn
+    return {"n_true": int(act.sum()), "n_pred": int(pred.sum()),
+            "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "accuracy": (tp + tn) / n if n else None,
+            "precision": tp / (tp + fp) if (tp + fp) else None,
+            "recall": tp / (tp + fn) if (tp + fn) else None,
+            "f1": 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None}
+
+
+def predict_xgb(models: Path, E: pd.DataFrame) -> tuple[dict, dict]:
+    """코드별 XGBoost 예측(0/1). 반환: ({code: pred 또는 None}, {code: 학습 정보})."""
+    import xgboost as xgb
+    rep = json.loads((models / "report.json").read_text(encoding="utf-8"))
+    preds, info = {}, {}
+    for r in rep["codes"]:
+        c = r["code"]
+        info[c] = r
+        if not r.get("trained"):
+            preds[c] = None
+            continue
+        feats = MF.check_features(r["features"], f"xgb {c}")
+        bst = xgb.Booster()
+        bst.load_model(str(models / r["model_file"]))
+        p = bst.predict(xgb.DMatrix(E[feats]))
+        preds[c] = p >= r["threshold"]
+    return preds, info
+
+
+def predict_knn(home: Path, E: pd.DataFrame) -> tuple[dict, dict, float]:
+    eng = train_knn.load_engine(home)
+    out = train_knn.judge(eng, E)
+    preds, info = {}, {}
+    for c in eng.label_cols:
+        t = eng.thresholds.get(c, {})
+        info[c] = t
+        preds[c] = out[c].to_numpy() == 1 if t.get("trained", True) else None
+    return preds, info, float(out["is_unknown"].mean())
+
+
+def known_bad_mask(E: pd.DataFrame, run: str) -> np.ndarray | None:
+    """생성기 known_bad_labels.json 의 행(수신분)을 평가표에서 찾는다 — (mmsi, vsi_time ±1 s, msg_type)."""
+    f = GEN_OUT / f"{run}.known_bad_labels.json"
+    if not f.exists():
+        return None
+    rows = [r for r in json.loads(f.read_text(encoding="utf-8")).get("rows", []) if r.get("received")]
+    m = np.zeros(len(E), bool)
+    for r in rows:
+        t = pd.Timestamp(r["vsi_time"]).tz_convert(None) + pd.Timedelta(hours=9)   # UTC → KST
+        hit = ((E.mmsi == r["mmsi"]) & (E.msg_type == r["msg_type"])
+               & ((E.vsi_time - t).abs() <= pd.Timedelta(seconds=1)))
+        m |= hit.to_numpy()
+    return m
+
+
+def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--eval-table", type=Path, default=OUT / "ml_table_ds008.parquet")
+    ap.add_argument("--train-table", type=Path, default=OUT / "ml_table_ds007.parquet",
+                    help="메타(학습 구간)만 읽는다")
+    ap.add_argument("--models", default=str(OUT / "models_{v}"), help="XGBoost 모델 폴더 ({v}=G|R)")
+    ap.add_argument("--homes", default="datagen_{v}", help="kNN 홈 이름 ({v}=G|R)")
+    ap.add_argument("--known-bad-run", default="ds_008",
+                    help="생성기 알려진 라벨 결함 목록의 벌 이름 (없으면 건너뜀)")
+    ap.add_argument("--out", type=Path, default=OUT / "model_compare.json")
+    a = ap.parse_args()
+
+    E = pd.read_parquet(a.eval_table)
+    cfg = MF.load_config()
+    codes = cfg["codes"]
+    print(f"평가표 {a.eval_table.name} {E.shape} · 채점 기준 = 생성기 정답(y_truth__)")
+
+    rows, fidelity, versions_meta = [], [], {}
+    rule_rows = {c: metrics(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy())
+                 for c in codes}
+    for v, target in VERSIONS.items():
+        models = Path(a.models.format(v=v))
+        home = train_knn.home_dir(a.homes.format(v=v))
+        vm = {"target": target, "models": str(models.relative_to(ROOT)) if models.is_relative_to(ROOT)
+              else str(models), "home": home.name}
+        xp, xi = (predict_xgb(models, E) if (models / "report.json").exists() else ({}, {}))
+        if not xi:
+            vm["xgb_missing"] = True
+        if (home / "artifacts" / "reference.joblib").exists():
+            kp, ki, unk = predict_knn(home, E)
+            vm["knn_unknown_rate"] = unk
+        else:
+            kp, ki = {}, {}
+            vm["knn_missing"] = True
+        versions_meta[v] = vm
+        for c in codes:
+            act = E[f"y_truth__{c}"].to_numpy()
+            rows.append({"version": v, "model": "rule", "code": c, "trained": True,
+                         **rule_rows[c]})
+            for model, preds, info in (("xgb", xp, xi), ("knn", kp, ki)):
+                p = preds.get(c)
+                base = {"version": v, "model": model, "code": c}
+                if c not in info:
+                    rows.append({**base, "trained": False, "reason": "모델 없음(학습 전)",
+                                 **{k: None for k in metrics(np.zeros(1), np.zeros(1))}})
+                    continue
+                if p is None:
+                    rows.append({**base, "trained": False,
+                                 "reason": info[c].get("reason", "학습 불가"),
+                                 "n_true": int(act.sum()), **{k: None for k in (
+                                     "n_pred", "tp", "fp", "fn", "tn", "accuracy",
+                                     "precision", "recall", "f1")}})
+                    continue
+                rows.append({**base, "trained": True, **metrics(p, act)})
+                if v == "R":
+                    fm = metrics(p, E[f"y_rule__{c}"].to_numpy())
+                    fidelity.append({"version": v, "model": model, "code": c,
+                                     "f1_vs_rule": fm["f1"],
+                                     "agree_rate": (fm["tp"] + fm["tn"]) / len(E) if len(E) else None,
+                                     "n_rule": fm["n_true"], "n_pred": fm["n_pred"]})
+
+    # 알려진 라벨 결함을 뺀 SPOOF_TELEPORT (참고)
+    known_bad = None
+    kb = known_bad_mask(E, a.known_bad_run)
+    if kb is not None:
+        keep = ~kb
+        c = "SPOOF_TELEPORT"
+        act = E.loc[keep, f"y_truth__{c}"].to_numpy()
+        kbr = {"run": a.known_bad_run, "rows_in_eval": int(kb.sum()), "code": c, "scores": []}
+        kbr["scores"].append({"model": "rule", "version": "-",
+                              **metrics(E.loc[keep, f"y_rule__{c}"].to_numpy(), act)})
+        for v, target in VERSIONS.items():
+            models = Path(a.models.format(v=v))
+            if (models / "report.json").exists():
+                xp, _ = predict_xgb(models, E.loc[keep])
+                if xp.get(c) is not None:
+                    kbr["scores"].append({"model": "xgb", "version": v, **metrics(xp[c], act)})
+            home = train_knn.home_dir(a.homes.format(v=v))
+            if (home / "artifacts" / "reference.joblib").exists():
+                kp, _, _ = predict_knn(home, E.loc[keep])
+                if kp.get(c) is not None:
+                    kbr["scores"].append({"model": "knn", "version": v, **metrics(kp[c], act)})
+        known_bad = kbr
+
+    def tmeta(p: Path):
+        m = p.with_suffix(".meta.json")
+        return json.loads(m.read_text(encoding="utf-8")) if m.exists() else None
+
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+                                capture_output=True, text=True).stdout.strip()
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"],
+                                    cwd=ROOT, capture_output=True, text=True).stdout.strip())
+    except OSError:
+        commit, dirty = "", None
+    tm, em = tmeta(a.train_table), tmeta(a.eval_table)
+    doc = {
+        "meta": {
+            "created": datetime.datetime.now().isoformat(timespec="seconds"),
+            "commit": commit, "dirty": dirty,
+            "train": {"table": a.train_table.name,
+                      "since": tm and tm.get("since"), "until": tm and tm.get("until"),
+                      "truth": tm and tm.get("truth"), "groups": tm and tm.get("groups_kept")},
+            "eval": {"table": a.eval_table.name, "rows": int(len(E)),
+                     "since": em and em.get("since"), "until": em and em.get("until"),
+                     "truth": em and em.get("truth"), "groups": em and em.get("groups_kept")},
+            "criterion": "생성기 정답(y_truth__) · 메시지 단위 · 수신소 1 VDM 행",
+            "accuracy_note": "정확도는 참고용 — 위반 행이 드물어 늘 높다. 비교는 F1 로.",
+            "versions": versions_meta,
+        },
+        "rows": rows, "fidelity": fidelity, "known_bad": known_bad,
+    }
+    a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def pct(x):
+        return f"{x * 100:5.1f}" if x is not None else "    —"
+    print(f"\n{'코드':28s} {'정답':>7s} │ {'룰 F1':>6s} │ {'G xgb':>6s} {'G knn':>6s} │ {'R xgb':>6s} {'R knn':>6s}")
+    by = {(r["version"], r["model"], r["code"]): r for r in rows}
+    for c in codes:
+        print(f"{c:28s} {rule_rows[c]['n_true']:>7,} │ {pct(rule_rows[c]['f1']):>6s} │ "
+              f"{pct(by[('G', 'xgb', c)]['f1']):>6s} {pct(by[('G', 'knn', c)]['f1']):>6s} │ "
+              f"{pct(by[('R', 'xgb', c)]['f1']):>6s} {pct(by[('R', 'knn', c)]['f1']):>6s}")
+    if fidelity:
+        print("\n버전 R — 룰 판정 따라 하기 (예측 vs 룰 판정 F1)")
+        for f in fidelity:
+            if f["n_rule"]:
+                print(f"  {f['model']:4s} {f['code']:28s} 룰 {f['n_rule']:>7,} 예측 {f['n_pred']:>7,} "
+                      f"F1 {pct(f['f1_vs_rule'])}")
+    if known_bad:
+        print(f"\n알려진 라벨 결함 {known_bad['rows_in_eval']}행 뺀 SPOOF_TELEPORT (참고)")
+        for s in known_bad["scores"]:
+            print(f"  {s['model']:4s} {s['version']} F1 {pct(s['f1'])} (정답 {s['n_true']})")
+    print(f"\n저장 {a.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
