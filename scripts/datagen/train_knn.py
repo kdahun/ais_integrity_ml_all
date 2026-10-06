@@ -108,18 +108,13 @@ def best_threshold(p: np.ndarray, y: np.ndarray) -> tuple[float | None, float]:
     return best
 
 
-def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
-          min_pos: int = 30) -> None:
-    codes = cfg["codes"]
-    feats = MF.check_features(cfg["knn"], "knn")
-    ycols = [f"y_{target}__{c}" for c in codes]
-    tr, va = (T.split == "train").to_numpy(), (T.split == "valid").to_numpy()
-    if not va.any():
-        raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 표인지 확인")
-    Y = T[ycols].to_numpy(np.float32)
-    rng = np.random.default_rng(SEED)
+def select_reference(Y: np.ndarray, tr: np.ndarray, codes: list[str]
+                     ) -> tuple[np.ndarray, dict, int, int]:
+    """참조 = train 의 코드별 양성(상한 POS_CAP) ∪ 정상 표본(상한 NORMAL_CAP).
 
-    # 참조 = train 의 코드별 양성(상한 POS_CAP) ∪ 정상 표본(상한 NORMAL_CAP)
+    반환 (참조 행 번호, 코드별 train 양성 수, 양성 행 수, 정상 행 수). 거리 공식 비교
+    (`compare_knn_metrics.py`)도 이 함수를 그대로 써서 공식마다 같은 참조 행을 본다."""
+    rng = np.random.default_rng(SEED)
     ref = set()
     n_pos = {}
     for j, c in enumerate(codes):
@@ -132,21 +127,13 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     if len(normal) > NORMAL_CAP:
         normal = rng.choice(normal, NORMAL_CAP, replace=False)
     ref_i = np.array(sorted(ref | set(normal.tolist())))
+    return ref_i, n_pos, len(ref), len(normal)
 
-    from sklearn.neighbors import NearestNeighbors
-    pre = Preprocessor(feats).fit(T[tr])
-    Xref = pre.transform(T.iloc[ref_i])
-    nn = NearestNeighbors(n_neighbors=K, n_jobs=-1).fit(Xref)
-    ref_y = Y[ref_i]
-    print(f"[참조] {len(ref_i):,}행 (양성 행 {len(ref):,} · 정상 {len(normal):,}) · "
-          f"feature {len(feats)} → 전처리 {len(pre.out_cols_)}차원")
 
-    # 임계·게이트 — valid (MMSI 가 train 과 다르다)
-    V = T[va]
-    pv, sv = _probs(pre, nn, ref_y, V)
-    yv = Y[va]
+def pick_thresholds(pv: np.ndarray, yv: np.ndarray, codes: list[str], n_pos: dict,
+                    min_pos: int) -> dict:
+    """코드별 투표 임계 — valid F1 최대. train 양성 < min_pos 이면 학습 불가(임계 1.01)."""
     thresholds = {}
-    print(f"\n  {'코드':28s} {'train 양성':>10s} {'valid 양성':>10s} {'valid F1':>9s} {'임계':>5s}")
     for j, c in enumerate(codes):
         vpos = int(yv[:, j].sum())
         if n_pos[c] < min_pos:
@@ -162,13 +149,49 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
             f1, th = best_threshold(pv[:, j], yv[:, j])
             thresholds[c] = {"threshold": th, "valid_f1": f1, "valid_pos": vpos,
                              "train_pos": n_pos[c], "trained": True}
+    return thresholds
+
+
+def pick_gate(sv: np.ndarray, yv: np.ndarray) -> tuple[float, int]:
+    """Unknown 게이트 = valid 정상 행 평균 거리 p99. 반환 (게이트, 정상 행 수)."""
+    normal_v = yv.sum(axis=1) == 0
+    gate = float(np.percentile(sv[normal_v], GATE_PCT)) if normal_v.any() else float("inf")
+    return gate, int(normal_v.sum())
+
+
+def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
+          min_pos: int = 30) -> None:
+    codes = cfg["codes"]
+    feats = MF.check_features(cfg["knn"], "knn")
+    ycols = [f"y_{target}__{c}" for c in codes]
+    tr, va = (T.split == "train").to_numpy(), (T.split == "valid").to_numpy()
+    if not va.any():
+        raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 표인지 확인")
+    Y = T[ycols].to_numpy(np.float32)
+
+    ref_i, n_pos, n_ref_pos, n_normal = select_reference(Y, tr, codes)
+
+    from sklearn.neighbors import NearestNeighbors
+    pre = Preprocessor(feats).fit(T[tr])
+    Xref = pre.transform(T.iloc[ref_i])
+    nn = NearestNeighbors(n_neighbors=K, n_jobs=-1).fit(Xref)
+    ref_y = Y[ref_i]
+    print(f"[참조] {len(ref_i):,}행 (양성 행 {n_ref_pos:,} · 정상 {n_normal:,}) · "
+          f"feature {len(feats)} → 전처리 {len(pre.out_cols_)}차원")
+
+    # 임계·게이트 — valid (MMSI 가 train 과 다르다)
+    V = T[va]
+    pv, sv = _probs(pre, nn, ref_y, V)
+    yv = Y[va]
+    thresholds = pick_thresholds(pv, yv, codes, n_pos, min_pos)
+    print(f"\n  {'코드':28s} {'train 양성':>10s} {'valid 양성':>10s} {'valid F1':>9s} {'임계':>5s}")
+    for c in codes:
         r = thresholds[c]
         f1s = f"{r['valid_f1']:.3f}" if r.get("valid_f1") is not None else "—"
-        print(f"  {c:28s} {n_pos[c]:>10,} {vpos:>10,} {f1s:>9s} {r['threshold']:>5.2f}"
+        print(f"  {c:28s} {n_pos[c]:>10,} {r['valid_pos']:>10,} {f1s:>9s} {r['threshold']:>5.2f}"
               + ("  학습 불가" if not r["trained"] else ""))
-    normal_v = Y[va].sum(axis=1) == 0
-    gate = float(np.percentile(sv[normal_v], GATE_PCT)) if normal_v.any() else float("inf")
-    print(f"\n[게이트] valid 정상 {int(normal_v.sum()):,}행 거리 p{GATE_PCT:g} = {gate:.3f}")
+    gate, n_cal = pick_gate(sv, yv)
+    print(f"\n[게이트] valid 정상 {n_cal:,}행 거리 p{GATE_PCT:g} = {gate:.3f}")
 
     (home / "artifacts").mkdir(parents=True, exist_ok=True)
     (home / "shared").mkdir(parents=True, exist_ok=True)
@@ -179,7 +202,7 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     (home / "artifacts" / "thresholds.json").write_text(
         json.dumps(thresholds, ensure_ascii=False, indent=2), encoding="utf-8")
     (home / "artifacts" / "gate.json").write_text(json.dumps(
-        {"threshold": gate, "percentile": GATE_PCT, "n_calibration": int(normal_v.sum())},
+        {"threshold": gate, "percentile": GATE_PCT, "n_calibration": n_cal},
         indent=2), encoding="utf-8")
     (home / "artifacts" / "model_version.json").write_text(json.dumps(
         {"version": 1, "kind": "datagen", "target": target}, indent=2), encoding="utf-8")
