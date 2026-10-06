@@ -198,7 +198,8 @@ def knn_metrics(version: str = "G"):
     return {"version": version, "meta": doc.get("meta", {}),
             "metrics": [m for m in order if m in present],
             "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
-            "summary": summary, "commands": KNN_METRICS_COMMANDS}
+            "summary": summary, "fair": doc.get("fair", {}),
+            "commands": KNN_METRICS_COMMANDS}
 
 
 @app.get("/api/dossier/{did}")

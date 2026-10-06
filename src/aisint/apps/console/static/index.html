@@ -91,6 +91,15 @@ button.mapbtn{background:var(--card2);color:var(--ink2);border:1px solid var(--l
 #mapStats tr.clickable{cursor:pointer}
 #mapStats tr.clickable:hover td{background:color-mix(in srgb, var(--accent) 8%, transparent)}
 .sw{display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid var(--ink3);margin-right:5px;vertical-align:baseline}
+.band{border:1px solid var(--line);border-radius:10px;background:var(--card2);padding:8px 12px;margin:8px 0;font-size:12.5px;line-height:1.7}
+.band.warn{background:color-mix(in srgb, #e0b000 22%, var(--bg));border-color:#c99a00}
+.band .w{font-weight:700;color:var(--ink)}
+.mchart{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 10px;margin:8px 0;max-width:760px}
+.mchart svg{width:100%;height:auto;display:block}
+.mchart svg text{fill:var(--ink);font-size:12px;font-family:inherit}
+.mchart svg text.sub{fill:var(--ink3);font-size:11px}
+.mchart .bar{fill:var(--accent)} .mchart .bar.now{fill:var(--no)}
+.mchart .axis{stroke:var(--line)}
 .sum{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:9px 12px;margin-bottom:9px;line-height:1.7}
 #mapCv{width:100%;max-width:1100px;border:1px solid var(--line);border-radius:10px;
   background:var(--bg);cursor:pointer;display:block}
@@ -599,12 +608,70 @@ async function showMetrics(version,mode,stat){
     $('#detail').innerHTML=html;return;
   }
   const M=await r.json(), m=M.meta;
+  html+=metricsBand(M)+metricsBars(M)+metricsWins(M);
   html+=`<div class="sum">학습 <b>${m.train.table}</b> (${m.train.since||'?'} ~ ${m.train.until||'?'}, 무리 ${(m.train.groups||[]).join('+')||'?'}) ·
     평가 <b>${m.eval.table}</b> ${fmt(m.eval.rows)}행 (${m.eval.since||'?'} ~ ${m.eval.until||'?'}, 무리 ${(m.eval.groups||[]).join('+')||'?'})<br>
     고정: k=${m.fixed.k} · ${m.fixed.vote} · 참조 양성 상한 ${fmt(m.fixed.pos_cap)}/코드 · 정상 상한 ${fmt(m.fixed.normal_cap)} · seed ${m.fixed.seed} · 학습 불가 기준 train 양성 &lt; ${m.fixed.min_pos} · feature ${m.fixed.n_features}개(${m.fixed.n_dims}차원)<br>
     커밋 ${m.commit}${m.dirty?' (작업 중 변경 있음)':''} · 생성 ${m.created}</div>`;
   html+=metricsSummary(M)+metricsTable(M);
   $('#detail').innerHTML=html;
+}
+
+// ── 데이터 범위 띠 · 평균 막대 · 1등 횟수 막대 (2026-10-06 하루치 지시서 §e) ──
+function _hours(a,b){const t=x=>Date.parse(String(x||'').replace(' ','T'));const h=(t(b)-t(a))/36e5;return isFinite(h)?h:null;}
+function metricsBand(M){
+  const m=M.meta, h=_hours(m.train.since,m.train.until), he=_hours(m.eval.since,m.eval.until);
+  const hs=x=>x==null?'?':(x>=24&&x%24===0?`${x/24}일`:`${+x.toFixed(1)}시간`);
+  const warn=h!=null&&h<24;
+  return `<div class="band${warn?' warn':''}">${warn?`<div class="w">⚠ 맛보기(${hs(h)}) 결과 — 코드 대부분이 학습되지 않아 순위를 읽으면 안 됩니다</div>`:''}
+    <b>데이터 범위</b> · 학습표 <b>${m.train.table}</b> ${m.train.since||'?'} ~ ${m.train.until||'?'} KST (${hs(h)}) · ${fmt(m.train.rows)}행
+    &nbsp;|&nbsp; 평가표 <b>${m.eval.table}</b> ${m.eval.since||'?'} ~ ${m.eval.until||'?'} KST (${hs(he)}) · ${fmt(m.eval.rows)}행<br>
+    결과 만든 시각 ${m.created} · 커밋 ${m.commit||'?'}${m.dirty?' (작업 중 변경 있음)':''}</div>`;
+}
+function _fairStat(s){
+  if(s.fair_macro&&s.fair_macro[MTSTAT]!=null)return s.fair_macro[MTSTAT];
+  return MTSTAT==='f1'?s.macro_f1:null;   // 공정 묶음이 없는 옛 결과 — F1 만 옛 평균으로
+}
+function _hbars(items,{unit,fmtv,max,diff}){
+  // items: [{label, value, now, extra}] — 가로 막대(모바일 폭에서도 라벨이 안 겹치게)
+  const W=640,L=118,R=150,rh=28,top=6,H=top+items.length*rh+6, bw=W-L-R;
+  const mx=max||Math.max(1e-9,...items.map(i=>i.value||0));
+  const rows=items.map((it,i)=>{
+    const y=top+i*rh, w=it.value==null?0:Math.max(1,bw*it.value/mx);
+    return `<text x="${L-8}" y="${y+18}" text-anchor="end">${it.label}${it.now?' (지금)':''}</text>
+      <rect class="bar${it.now?' now':''}" x="${L}" y="${y+5}" width="${w.toFixed(1)}" height="${rh-10}" rx="3"><title>${it.label}: ${fmtv(it.value)}</title></rect>
+      <text x="${L+w+6}" y="${y+18}">${fmtv(it.value)}${unit}${it.extra?` <tspan class="sub">${it.extra}</tspan>`:''}</text>`;}).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img"><line class="axis" x1="${L}" y1="${top}" x2="${L}" y2="${H-6}"/>${rows}</svg>`;
+}
+function metricsBars(M){
+  const lab=M.meta.metric_labels||{}, sm={};
+  M.summary.forEach(s=>{if(s.version===MTVER&&s.mode===MTMODE)sm[s.metric]=s;});
+  const mets=M.metrics.filter(k=>sm[k]);
+  if(!mets.length)return '';
+  const fair=(M.fair||{})[MTVER], n=fair?fair.n:(sm[mets[0]].n_codes_macro);
+  const base=sm.euclidean?_fairStat(sm.euclidean):null;
+  const items=mets.map(k=>{const v=_fairStat(sm[k]);
+    const d=(k!=='euclidean'&&v!=null&&base!=null)?(v-base)*100:null;
+    return {label:lab[k]||k,value:v,now:k==='euclidean',extra:d==null?'':`${d>=0?'+':'−'}${Math.abs(d).toFixed(1)}%p`};});
+  const statLabel=(MTSTATS.find(x=>x[0]===MTSTAT)||[])[1];
+  return `<h2>공식별 평균 ${statLabel} <span class="hint">(버전 ${MTVER} · ${MTMODE} · 공정 묶음 ${n}코드)</span></h2>
+    <div class="mchart">${_hbars(items,{unit:'%',fmtv:v=>v==null?'–':(v*100).toFixed(1)})}
+    <p class="hint">공정 묶음 = 이 버전에서 <b>6공식 모두 학습했고 평가 정답이 있는</b> 코드만(${fair?fair.codes.join(', '):'옛 결과 — 공식별 학습된 코드 평균'}). 막대 끝 회색 = 유클리드(지금) 대비 차이. 예측이 0 인 코드의 정밀도는 0 으로 셉니다.</p></div>`;
+}
+function metricsWins(M){
+  const lab=M.meta.metric_labels||{}, fair=(M.fair||{})[MTVER];
+  const by={};M.rows.forEach(r=>{if(r.mode!==MTMODE)return;(by[r.code]=by[r.code]||{})[r.metric]=r;});
+  const mets=M.metrics;
+  const codes=fair?fair.codes:Object.keys(by).filter(c=>mets.every(k=>by[c][k]&&by[c][k].trained&&by[c][k].n_true>0));
+  const win=Object.fromEntries(mets.map(k=>[k,0])); let skipped=0;
+  codes.forEach(c=>{const vals=mets.map(k=>{const r=by[c]&&by[c][k];return r&&r[MTSTAT]!=null?r[MTSTAT]:0;});
+    const best=Math.max(...vals); if(!(best>0)){skipped++;return;}
+    mets.forEach((k,i)=>{if(Math.abs(vals[i]-best)<1e-12)win[k]++;});});
+  const items=mets.map(k=>({label:lab[k]||k,value:win[k],now:k==='euclidean'}));
+  const statLabel=(MTSTATS.find(x=>x[0]===MTSTAT)||[])[1];
+  return `<h2>코드별 1등 횟수 <span class="hint">(${statLabel} 기준 · 공정 묶음 ${codes.length}코드)</span></h2>
+    <div class="mchart">${_hbars(items,{unit:'회',fmtv:v=>v==null?'–':String(v),max:Math.max(1,codes.length)})}
+    <p class="hint">코드마다 가장 높은 공식에 1점(동점이면 함께 1점) — 합계가 코드 수보다 클 수 있습니다.${skipped?` 모든 공식이 0 인 코드 ${skipped}개는 세지 않았습니다.`:''}</p></div>`;
 }
 
 function metricsSummary(M){
