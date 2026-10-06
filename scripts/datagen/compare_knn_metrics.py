@@ -210,6 +210,37 @@ def macro(rows: list[dict]) -> tuple[float | None, int]:
     return (float(np.mean(f)) if f else None), len(f)
 
 
+STATS = ("f1", "precision", "recall", "accuracy")
+
+
+def fair_bundle(rows: list[dict], summary: list[dict]) -> dict:
+    """공정 묶음 — 버전마다 <b>모든 공식이 학습했고 평가 정답이 있는</b> 코드만으로 평균.
+
+    `macro` 는 공식마다 "학습된 코드"가 달라 분모가 다를 수 있다(2026-10-06 지시서 §7).
+    여기서는 그 버전에서 결과가 있는 공식 전부가 `trained` 이고 `n_true > 0` 인 코드만 고른다.
+    정답이 있으므로 F1·재현율은 항상 정의된다. 예측이 0 이라 정밀도가 없는 칸은 0 으로 센다.
+    summary 각 항목에 `fair_macro{f1,precision,recall,accuracy}` 를 채우고 묶음을 돌려준다.
+    """
+    out = {}
+    for v in sorted({r["version"] for r in rows}):
+        mets = sorted({r["metric"] for r in rows if r["version"] == v}, key=METRICS.index)
+        by = {(r["metric"], r["mode"], r["code"]): r for r in rows if r["version"] == v}
+        codes = list(dict.fromkeys(r["code"] for r in rows if r["version"] == v))
+        fair = [c for c in codes
+                if all((r := by.get((m, md, c))) and r["trained"] and (r.get("n_true") or 0) > 0
+                       for m in mets for md in MODES)]
+        out[v] = {"codes": fair, "n": len(fair), "metrics": mets,
+                  "excluded": [c for c in codes if c not in fair],
+                  "rule": "결과가 있는 모든 공식에서 trained 이고 평가 정답 n_true > 0 인 코드"}
+        for s in summary:
+            if s["version"] != v:
+                continue
+            s["fair_macro"] = {st: (float(np.mean([by[(s["metric"], s["mode"], c)][st] or 0.0 for c in fair]))
+                                    if fair else None) for st in STATS}
+            s["n_codes_fair"] = len(fair)
+    return out
+
+
 def git_state() -> tuple[str, bool | None]:
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
@@ -249,6 +280,8 @@ def print_tables(doc: dict, codes: list[str]) -> None:
                 print(f"{c:28s} {(r0 or {}).get('n_true') or 0:>7,} │ " + " ".join(cells))
             print(f"{'평균 F1(학습된 코드)':24s} {'':>7s} │ "
                   + " ".join(f"{pct(sm[(v, m, mode)]['macro_f1']):>7s}" for m in mets))
+            print(f"{'평균 F1(공정 묶음 ' + str(doc['fair'][v]['n']) + '코드)':22s} {'':>7s} │ "
+                  + " ".join(f"{pct(sm[(v, m, mode)]['fair_macro']['f1']):>7s}" for m in mets))
             print(f"{'Unknown 비율':26s} {'':>7s} │ "
                   + " ".join(f"{pct(sm[(v, m, mode)]['unknown_rate']):>7s}" for m in mets))
         print(f"{'소요(초)':28s} {'':>7s} │ "
@@ -379,6 +412,7 @@ def main() -> int:
     doc = {"meta": meta,
            "rows": sorted(kept_rows + rows, key=lambda r: (*key(r), codes.index(r["code"]))),
            "summary": sorted(kept_sum + summary, key=key)}
+    doc["fair"] = fair_bundle(doc["rows"], doc["summary"])
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
     print_tables(doc, codes)
