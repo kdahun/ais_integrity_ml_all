@@ -579,7 +579,7 @@ async function drawCompareMap(home){
 // 모델 성능 탭과 같은 모양(.vtab·table.cmp·.sum)을 쓴다. 데이터 = /api/knn_metrics?version=
 let MTVER='G', MTMODE='gated', MTSTAT='f1';
 const MTMODES={gated:'gated — 운영 판정 (Unknown 게이트 적용)',ungated:'ungated — 이웃 품질 (게이트 없이)'};
-const MTSTATS=[['f1','F1'],['precision','정밀도'],['recall','재현율'],['accuracy','정확도*']];
+const MTSTATS=[['f1','F1'],['macro_f1','macro F1'],['precision','정밀도'],['recall','재현율'],['accuracy','정확도*']];
 const MTDESC={
   euclidean:'곧은 직선 거리 — 축마다 차이를 제곱해 더한 뒤 제곱근. 지금 운영 kNN 이 쓰는 방식',
   manhattan:'축마다 차이의 절댓값을 더한 거리 — 큰 차이 하나가 덜 지배한다',
@@ -600,7 +600,8 @@ async function showMetrics(version,mode,stat){
     <div style="margin:6px 0 4px">${vbtn}</div>
     <div style="margin:4px 0 4px">${mbtn}<span style="margin-left:12px;font-size:12.5px">지표 ${sel}</span></div>
     <p class="hint">거리 공식만 바꿨습니다 — k=7·1/거리 가중 투표·참조 표본·feature 는 같습니다. 공식마다 거리 단위가 달라서 <b>코드별 투표 임계</b>와 <b>Unknown 게이트</b>만 학습 데이터(ds_007) valid 로 다시 정했습니다. 채점은 두 버전 모두 평가 데이터(ds_008)의 생성기 정답.<br>
-    <b>gated = 운영 판정</b>(게이트를 넘은 행은 Unknown 이라 판정 0) · <b>ungated = 이웃 품질</b>(게이트 없이 투표만 — 공식 자체가 비슷한 사례를 잘 찾는가). <b>*정확도는 참고용</b> — 위반 행이 드물어 늘 높습니다. 비교는 F1 로.</p>`;
+    <b>gated = 운영 판정</b>(게이트를 넘은 행은 Unknown 이라 판정 0) · <b>ungated = 이웃 품질</b>(게이트 없이 투표만 — 공식 자체가 비슷한 사례를 잘 찾는가). <b>*정확도는 참고용</b> — 위반 행이 드물어 늘 높습니다. 비교는 F1 로.<br>
+    <b>macro F1</b> = 코드마다 (위반 F1 + 정상 F1) ÷ 2 — 위반만 보는 F1 과 달리 정상 행을 정상으로 맞힌 것도 같은 무게로 셉니다. 정상 행이 압도적으로 많아 정상 F1 은 거의 100% 라 값이 대개 50~100% 입니다. 지표 선택에서 고르면 막대·1등 횟수·표가 모두 macro F1 기준으로 바뀝니다.</p>`;
   if(!r.ok){
     const e=await r.json().catch(()=>({}));const d=e.detail||{};
     html+=`<div class="sum"><b>${d.message||'결과를 읽지 못했습니다'}</b><br><span class="hint">PowerShell 에서 저장소 폴더 기준으로 — 자세한 설명은 docs/datagen/2026-10-06-knn-metric-compare-RUN.md</span>
@@ -678,16 +679,18 @@ function metricsSummary(M){
   const sm={};M.summary.forEach(s=>{if(s.mode===MTMODE)sm[s.metric]=s;});
   const lab=M.meta.metric_labels||{};
   const best=Math.max(...M.metrics.map(k=>sm[k]&&sm[k].macro_f1!=null?sm[k].macro_f1:-1));
+  const bestM=Math.max(...M.metrics.map(k=>sm[k]&&sm[k].fair_macro&&sm[k].fair_macro.macro_f1!=null?sm[k].fair_macro.macro_f1:-1));
   const rows=M.metrics.map(k=>{const s=sm[k];if(!s)return'';
     const hl=best>0&&s.macro_f1===best?' hl':'';
+    const hlm=bestM>0&&s.fair_macro&&s.fair_macro.macro_f1===bestM?' hl':'';
     const notes=(s.notes||[]).join(' / ');
     return `<tr><td style="text-align:left"><b>${lab[k]||k}</b>${k==='euclidean'?' <span class="pill pending">지금 쓰는 방식</span>':''}<br><span class="hint">${MTDESC[k]||''}</span></td>
-      <td class="f1${hl}">${pct(s.macro_f1)}</td><td>${s.n_codes_macro}</td><td>${pct(s.unknown_rate)}</td>
+      <td class="f1${hl}">${pct(s.macro_f1)}</td><td class="f1${hlm}">${pct(s.fair_macro?s.fair_macro.macro_f1:null)}</td><td>${s.n_codes_macro}</td><td>${pct(s.unknown_rate)}</td>
       <td>${s.gate!=null?s.gate.toPrecision(4):'–'}</td><td title="변환 학습 ${s.seconds.transform_fit}s · 참조 ${s.seconds.reference_build}s · 임계·게이트 ${s.seconds.calibrate_valid}s · 판정 ${s.seconds.judge_eval}s">${s.seconds.total.toFixed(1)}</td>
       <td style="text-align:left;font-size:11px">${notes}</td></tr>`;}).join('');
   return `<h2>공식별 요약 (버전 ${MTVER} · ${MTMODE})</h2>
-    <p class="hint">평균 F1 = 학습된 코드의 F1 평균(정답·예측이 모두 0 이라 F1 을 못 내는 코드는 뺌). Unknown 비율 = 평가 행 중 게이트를 넘은 비율(ungated 에서는 판정에 쓰지 않지만 참고로 표시). 칸 색 = 가장 높은 공식.</p>
-    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th style="text-align:left">공식</th><th>평균 F1</th><th>코드 수</th><th>Unknown</th><th>게이트</th><th>소요(초)</th><th style="text-align:left">비고</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    <p class="hint">평균 F1 = 학습된 코드의 F1 평균(정답·예측이 모두 0 이라 F1 을 못 내는 코드는 뺌). 평균 macro F1 = 공정 묶음 코드마다 (위반 F1 + 정상 F1) ÷ 2 를 낸 뒤 평균. Unknown 비율 = 평가 행 중 게이트를 넘은 비율(ungated 에서는 판정에 쓰지 않지만 참고로 표시). 칸 색 = 가장 높은 공식.</p>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th style="text-align:left">공식</th><th>평균 F1</th><th title="공정 묶음 코드의 macro F1(위반·정상 평균) 평균">평균 macro F1</th><th>코드 수</th><th>Unknown</th><th>게이트</th><th>소요(초)</th><th style="text-align:left">비고</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function metricsTable(M){
@@ -705,7 +708,7 @@ function metricsTable(M){
       const r=row[k];
       if(!r||!r.trained)return `<td class="untrained" title="${(r&&r.reason)||''}">학습 불가</td>`;
       const hl=best>0&&vals[i]===best?' hl':'';
-      return `<td class="${MTSTAT==='f1'?'f1':''}${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}">${pct(r[MTSTAT])}</td>`;}).join('')+`</tr>`;}).join('');
+      return `<td class="${MTSTAT==='f1'||MTSTAT==='macro_f1'?'f1':''}${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}">${pct(r[MTSTAT])}</td>`;}).join('')+`</tr>`;}).join('');
   return `<h2>코드별 ${statLabel} (버전 ${MTVER} · ${MTMODE}, %)</h2>
     <p class="hint">칸 색 = 그 코드에서 가장 높은 공식. 칸에 마우스를 올리면 TP·FP·FN. "–" = 정답·예측이 모두 0 이라 값을 낼 수 없음. "학습 불가" = 학습 데이터에 그 코드 양성이 너무 적어 판정하지 않음(마우스를 올리면 이유).</p>
     <div style="overflow-x:auto"><table class="cmp"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;

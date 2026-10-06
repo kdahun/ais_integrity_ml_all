@@ -210,7 +210,27 @@ def macro(rows: list[dict]) -> tuple[float | None, int]:
     return (float(np.mean(f)) if f else None), len(f)
 
 
-STATS = ("f1", "precision", "recall", "accuracy")
+STATS = ("f1", "precision", "recall", "accuracy", "macro_f1")
+
+
+def binary_macro_f1(r: dict) -> float | None:
+    """한 코드의 macro F1 = (위반 F1 + 정상 F1) / 2 — sklearn `f1_score(average="macro")` 와 같다.
+
+    위반 F1 은 지금 표의 F1(양성 기준), 정상 F1 은 정상 행을 양성으로 본 F1(2·TN / (2·TN + FN + FP)).
+    정상 행이 압도적으로 많아 정상 F1 은 거의 1 이므로 값은 대개 50~100% 사이다."""
+    if not r.get("trained") or r.get("tn") is None:
+        return None
+    tp, fp, fn, tn = r["tp"], r["fp"], r["fn"], r["tn"]
+    f_pos = 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None
+    f_neg = 2 * tn / (2 * tn + fn + fp) if (2 * tn + fn + fp) else None
+    parts = [x for x in (f_pos, f_neg) if x is not None]
+    return float(np.mean(parts)) if parts else None
+
+
+def add_macro_f1(rows: list[dict]) -> None:
+    """rows 각 행에 `macro_f1` 을 채운다(기존 열은 그대로)."""
+    for r in rows:
+        r["macro_f1"] = binary_macro_f1(r)
 
 
 def fair_bundle(rows: list[dict], summary: list[dict]) -> dict:
@@ -282,6 +302,8 @@ def print_tables(doc: dict, codes: list[str]) -> None:
                   + " ".join(f"{pct(sm[(v, m, mode)]['macro_f1']):>7s}" for m in mets))
             print(f"{'평균 F1(공정 묶음 ' + str(doc['fair'][v]['n']) + '코드)':22s} {'':>7s} │ "
                   + " ".join(f"{pct(sm[(v, m, mode)]['fair_macro']['f1']):>7s}" for m in mets))
+            print(f"{'평균 macro F1(위반·정상)':21s} {'':>7s} │ "
+                  + " ".join(f"{pct(sm[(v, m, mode)]['fair_macro'].get('macro_f1')):>7s}" for m in mets))
             print(f"{'Unknown 비율':26s} {'':>7s} │ "
                   + " ".join(f"{pct(sm[(v, m, mode)]['unknown_rate']):>7s}" for m in mets))
         print(f"{'소요(초)':28s} {'':>7s} │ "
@@ -304,7 +326,20 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=OUT / "knn_metric_compare.json")
     ap.add_argument("--fresh", action="store_true",
                     help="기존 결과 파일과 합치지 않고 새로 쓴다")
+    ap.add_argument("--add-stats-only", action="store_true",
+                    help="학습·판정 없이 기존 결과 파일에 macro F1 등 파생 지표만 덧붙인다")
     a = ap.parse_args()
+
+    if a.add_stats_only:
+        if not a.out.exists():
+            raise SystemExit(f"결과 파일이 없다: {a.out}")
+        doc = json.loads(a.out.read_text(encoding="utf-8"))
+        add_macro_f1(doc["rows"])
+        doc["fair"] = fair_bundle(doc["rows"], doc["summary"])
+        a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"macro F1 추가 — {a.out}")
+        print_tables(doc, MF.load_config()["codes"])
+        return 0
 
     mets = [m.strip() for m in a.metrics.split(",") if m.strip()]
     bad = [m for m in mets if m not in METRICS]
@@ -412,6 +447,7 @@ def main() -> int:
     doc = {"meta": meta,
            "rows": sorted(kept_rows + rows, key=lambda r: (*key(r), codes.index(r["code"]))),
            "summary": sorted(kept_sum + summary, key=key)}
+    add_macro_f1(doc["rows"])
     doc["fair"] = fair_bundle(doc["rows"], doc["summary"])
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
