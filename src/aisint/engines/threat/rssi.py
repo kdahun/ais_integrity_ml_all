@@ -58,24 +58,43 @@ def fit_distance_model(lat, lon, rssi, site_lat: float, site_lon: float,
     logd = np.log10(d[ok]); r = rssi[ok]
     edges = np.linspace(logd.min(), logd.max(), n_bins + 1)
     idx = np.clip(np.digitize(logd, edges) - 1, 0, n_bins - 1)
-    centers, medians = [], []
+    centers, medians, counts = [], [], []
     for k in range(n_bins):
         m = idx == k
         if m.sum() >= min_bin:
             centers.append(float(np.median(logd[m])))
             medians.append(float(np.median(r[m])))
+            counts.append(int(m.sum()))
     if len(centers) < 3:
         return None
-    # 단조 감소 제약. 해독된 신호의 중앙값은 거리와 함께 줄거나 절단 바닥에 머물 뿐
-    # 커지지 않는다. 그런데 먼 구간 표본은 <b>신고 위치만 먼</b> 사칭·순간이동·유령
-    # 선박이 차지해(실제 송신은 가깝다) 중앙값이 오히려 오른다 — ds_006 에서 100~228 km
-    # 구간 중앙값이 −89~−91 dBm 로 35 km 구간(−102)보다 셌다. 누적 최솟값으로 누른다.
-    medians = list(np.minimum.accumulate(np.asarray(medians, float)))
+    medians = list(_monotone_from_anchor(medians, counts))
     model = {"centers": centers, "medians": medians, "n": int(ok.sum())}
     slope, intercept = np.polyfit(logd, r, 1)
     model.update(slope=float(slope), intercept=float(intercept),
                  resid_std=float((r - expected_rssi(10 ** logd, model)).std()))
     return model
+
+
+def _monotone_from_anchor(medians, counts) -> np.ndarray:
+    """구간 중앙값에 단조 감소 제약을 건다 — <b>표본이 가장 많은 구간</b>을 기준으로.
+
+    해독된 신호의 중앙값은 거리와 함께 줄거나 절단 바닥에 머물 뿐 커지지 않는다.
+    그런데 먼 구간 표본은 <b>신고 위치만 먼</b> 사칭·순간이동·유령 선박이 차지해(실제
+    송신은 가깝다) 중앙값이 오히려 오른다 — ds_006 에서 100~228 km 구간 중앙값이
+    −89~−91 dBm 로 35 km 구간(−102)보다 셌다. 그래서 바깥쪽은 누적 최솟값으로 누른다.
+
+    기준 구간을 맨 앞(가장 가까운 구간)으로 두면 안 된다(2026-10-06 수정). ds_008 하루치
+    에서 홍수 선박 하나(440056090)가 수신소 1 km 앞 좌표로 −92 dBm 를 3,082행 보내
+    0.85~1.08 km 구간 중앙값을 −92 로 만들었고, 누적 최솟값이 그 값으로 1~10 km 구간
+    전부(적합 행의 77%)를 눌러 위치 보고 잔차 중앙값이 +11 dB 로 밀렸다. 표본이 가장
+    많은 구간은 정직한 통항이 지배하므로 거기서 바깥으로는 누적 최솟값, 안쪽으로는
+    누적 최댓값(가까울수록 약하지 않다)을 건다. 이미 단조인 표는 값이 바뀌지 않는다.
+    """
+    med = np.asarray(medians, float).copy()
+    a = int(np.argmax(counts))
+    med[a:] = np.minimum.accumulate(med[a:])
+    med[:a + 1] = np.maximum.accumulate(med[:a + 1][::-1])[::-1]
+    return med
 
 
 def expected_rssi(dist_km, model: dict) -> np.ndarray:
