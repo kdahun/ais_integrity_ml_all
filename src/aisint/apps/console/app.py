@@ -172,6 +172,35 @@ def compare(version: str = "G"):
             "known_bad": doc.get("known_bad"), "commands": RUN_COMMANDS}
 
 
+# ── 거리 공식 비교 탭 (2026-10-06) — compare_knn_metrics.py 산출물을 버전별로 ─────────
+KNN_METRICS_JSON = config.OUTPUT / "datagen" / "knn_metric_compare.json"
+# 결과가 없으면 화면에 보여 줄 명령 — docs/datagen/2026-10-06-knn-metric-compare-RUN.md 와 같다
+KNN_METRICS_COMMANDS = [
+    "# 학습표·평가표(ml_table_ds007/ds008)는 모델 성능 탭 때 만든 것을 그대로 쓴다",
+    "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py",
+    "# 오래 걸리면 공식 하나씩 (결과 파일에 합쳐진다):",
+    "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py --metrics nca",
+]
+
+
+@app.get("/api/knn_metrics")
+def knn_metrics(version: str = "G"):
+    """거리 공식 비교 — 한 버전의 19코드 × 6공식 × (gated·ungated) 지표."""
+    if version not in ("G", "R"):
+        raise HTTPException(422, "version 은 G 또는 R")
+    if not KNN_METRICS_JSON.exists():
+        raise HTTPException(404, {"message": "아직 거리 공식 비교 전 — 아래 명령을 실행하세요",
+                                  "commands": KNN_METRICS_COMMANDS})
+    doc = json.loads(KNN_METRICS_JSON.read_text(encoding="utf-8"))
+    summary = [s for s in doc.get("summary", []) if s.get("version") == version]
+    order = doc.get("meta", {}).get("metrics_order", [])
+    present = {s["metric"] for s in summary}
+    return {"version": version, "meta": doc.get("meta", {}),
+            "metrics": [m for m in order if m in present],
+            "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
+            "summary": summary, "commands": KNN_METRICS_COMMANDS}
+
+
 @app.get("/api/dossier/{did}")
 def dossier_detail(did: str):
     for item in dossiers()["dossiers"]:
