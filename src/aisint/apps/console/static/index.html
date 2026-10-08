@@ -121,7 +121,9 @@ pre.cmds{font-size:12px;background:var(--card2);border:1px solid var(--line);bor
 /* 위험 해역 · ML 결과 탭 (2026-10-08, /static/risk.js) */
 .rctl{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12.5px;margin:6px 0}
 .rctl label{white-space:nowrap}
-.rctl select,.rctl input[type=number]{font-size:12.5px;padding:2px 4px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+.rctl select,.rctl input[type=number]{font-size:12.5px;padding:2px 4px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;max-width:100%}
+.band{overflow-wrap:anywhere}
+#rkTbl td:first-child,#rkCell td:first-child{white-space:nowrap}
 .rmaps{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
 .rmap{flex:1 1 420px;min-width:300px}
 .rmap canvas{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--bg);display:block;cursor:grab}
@@ -740,7 +742,11 @@ $('#btnRetrain').onclick=async()=>{
   }finally{b.disabled=false;b.textContent='재학습 실행';loadState();}
 };
 
-loadState().then(()=>showMap());
+// 주소 해시로 탭 바로 열기 — #risk(위험 해역) · #summary(ML 결과) · #compare · #metrics. 없으면 군집 지도.
+// #risk?dataset=real 처럼 ?뒤에 데이터 벌을 주면 그 벌로 연다.
+const HASH_TAB={'#risk':()=>showRisk(),'#summary':()=>showSummary(),'#compare':()=>showCompare(),'#metrics':()=>showMetrics()};
+const hashTab=location.hash.split('?')[0];      // ?dataset= 은 risk.js 가 읽는다
+loadState().then(()=>(HASH_TAB[hashTab]||showMap)());
 </script>
 <script src="/static/risk.js"></script>
 </body>

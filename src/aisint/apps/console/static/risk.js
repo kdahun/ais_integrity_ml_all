@@ -17,6 +17,8 @@ const MAPS={};                                 // side → {cv, ctx, W, H}
 const TILES=new Map();                         // 타일 이미지 캐시
 const RT={judge:'any',threat:'all',code:'all',pmin:'',pmax:'',date:'all',hour:'all',diff:false,unrev:false,sort:'hour_s',desc:true,page:1,size:50,mmsi:null,cells:null,hours:null};
 let RTD=null;
+// 주소 #risk?dataset=real · #summary?dataset=real — 처음 열 데이터 벌
+{const q=new URLSearchParams((location.hash.split('?')[1])||'');const d=q.get('dataset');if(d){RM.dataset=d;}}
 
 async function rget(url){
   const r=await fetch(url);
@@ -33,6 +35,12 @@ const x2lon=(x,z)=>x/(TS*Math.pow(2,z))*360-180;
 const y2lat=(y,z)=>{const n=Math.PI-2*Math.PI*y/(TS*Math.pow(2,z));return 180/Math.PI*Math.atan(0.5*(Math.exp(n)-Math.exp(-n)));};
 function toScreen(lat,lon,M){return [M.W/2+lon2x(lon,VIEW.z)-lon2x(VIEW.lon,VIEW.z), M.H/2+lat2y(lat,VIEW.z)-lat2y(VIEW.lat,VIEW.z)];}
 function toGeo(sx,sy,M){return [y2lat(lat2y(VIEW.lat,VIEW.z)+sy-M.H/2,VIEW.z), x2lon(lon2x(VIEW.lon,VIEW.z)+sx-M.W/2,VIEW.z)];}
+function denseBounds(D){
+  // 처음 보기는 표본이 충분한(배 ≥ 최소) 칸들만 담는다 — 먼 바다의 사칭 좌표 한두 칸이 전국 보기로 만들지 않게
+  const g=D.grid,cs=D.cells.filter(c=>!c.thin);if(cs.length<3)return null;
+  const xs=cs.map(c=>c.ix).sort((a,b)=>a-b),ys=cs.map(c=>c.iy).sort((a,b)=>a-b),q=(a,t)=>a[Math.floor((a.length-1)*t)];
+  return {lat_min:g.lat0+q(ys,.02)*g.dlat,lat_max:g.lat0+(q(ys,.98)+1)*g.dlat,lon_min:g.lon0+q(xs,.02)*g.dlon,lon_max:g.lon0+(q(xs,.98)+1)*g.dlon};
+}
 function fitBounds(b,M){
   if(!b)return;
   VIEW.lat=(b.lat_min+b.lat_max)/2;VIEW.lon=(b.lon_min+b.lon_max)/2;
@@ -149,7 +157,7 @@ function initMaps(){
     cv.onwheel=e=>{e.preventDefault();const p=pos(e),g=toGeo(p[0],p[1],M);const nz=Math.max(6,Math.min(16,VIEW.z+(e.deltaY<0?0.25:-0.25)));
       VIEW.z=nz;const q=toScreen(g[0],g[1],M);
       VIEW.lon=x2lon(lon2x(VIEW.lon,nz)+(q[0]-p[0]),nz);VIEW.lat=y2lat(lat2y(VIEW.lat,nz)+(q[1]-p[1]),nz);drawRiskMaps();};
-    cv.ondblclick=()=>{fitBounds(RMD&&RMD.bounds,M);drawRiskMaps();};
+    cv.ondblclick=()=>{fitBounds(RMD&&(denseBounds(RMD)||RMD.bounds),M);drawRiskMaps();};
     cv.onclick=e=>{if(moved)return;const c=cellAt(pos(e),M);if(c)openCell(c);};
   }
 }
@@ -231,7 +239,7 @@ async function loadRiskMap(fit){
     RMD=await rget('/api/risk_map?'+rq({dataset:RM.dataset,site:RM.site,date:RM.date,grid:RM.grid,hour:RM.hour,judge:RM.judge,version:RM.version,filter:RM.filter}));
   }catch(e){RQ('#rkBand').innerHTML=`<div class="band warn"><div class="w">집계 실패: ${e.message}</div></div>`;return;}
   riskBand();
-  if(fit)fitBounds(RMD.bounds,MAPS.L);
+  if(fit)fitBounds(denseBounds(RMD)||RMD.bounds,MAPS.L);
   drawRiskMaps();
 }
 
@@ -404,7 +412,7 @@ async function review(mmsi,code,hour,verdict){
 }
 
 // ── 📋 ML 결과 (위협 종별 집계, §f) ────────────────────────────────
-const RSM={dataset:'ds_008',version:'G',model:'xgb'};let RSMD=null;
+const RSM={dataset:RM.dataset,version:'G',model:'xgb'};let RSMD=null;
 async function showSummary(){
   try{ if(!RS)RS=await rget('/api/risk_state'); }catch(e){RQ('#detail').innerHTML=`<p class="hint">${e.message}</p>`;return;}
   const dsOpts=Object.entries(RS.datasets).map(([k,v])=>`<option value="${k}" ${k===RSM.dataset?'selected':''}>${v.label}</option>`).join('');
@@ -421,7 +429,7 @@ async function showSummary(){
   const S=RSMD,m=S.meta;
   const band=`<div class="band">${S.has_truth?'':'<b>정답 없음 — 룰/ML 판정만.</b> '}데이터 <b>${S.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 행 ${rfmt(S.n_rows)} · 선박 ${rfmt(S.n_ships)}척 · 모델 ${ {xgb:'XGBoost',knn:'kNN',rule:'룰'}[S.model]} ${S.model==='rule'?'':S.version}${S.knn_unknown_rate!=null?' · kNN Unknown '+rpct(S.knn_unknown_rate)+'(위반 아님으로 셈)':''} · 표 ${m.created} · 커밋 ${m.commit||'?'}</div>`;
   // 막대: 위협별 배 비율·배 수·행
-  const items=S.threats.map(t=>({label:`위협 ${t.threat} ${t.title} (${t.impact})`,value:t.ship_rate,extra:`${rfmt(t.ships)}척 · ${rfmt(t.rows)}행`}));
+  const items=S.threats.map(t=>({label:`위협 ${t.threat} (${t.impact})`,value:t.ship_rate,extra:`${t.title} · ${rfmt(t.ships)}척 · ${rfmt(t.rows)}행`}));
   const bars=_hbars(items,{unit:'%',fmtv:v=>v==null?'–':(v*100).toFixed(1),max:1});
   const trs=S.threats.map(t=>{const tr=t.truth,ra=t.rule_agree;
     return `<tr><td style="text-align:left"><b>위협 ${t.threat}</b> ${t.title}<br><span class="hint">${t.codes.map(c=>c+(RS.codes.find(x=>x.code===c)?.provisional?'(잠정)':'')).join(', ')}</span></td><td>${t.impact}</td><td>${rfmt(t.rows)}</td><td>${rfmt(t.ships)}</td><td>${rpct(t.ship_rate)}</td>

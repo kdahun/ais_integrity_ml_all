@@ -41,9 +41,10 @@ const document = {
 const window = { devicePixelRatio: 1, open() {}, XMLSerializer: function () { this.serializeToString = () => '<svg></svg>'; } };
 class Image { set src(v) { setTimeout(() => this.onload && this.onload(), 0); } }
 const ctx = {
+  location: { hash: '' },
   document, window, Image, fetch: (u, o) => fetch(BASE + u, o), console, setTimeout, Math, Number, String, Object, Array, Set, Map, JSON, Date,
   getComputedStyle: () => ({ color: '#111', backgroundColor: '#fff', getPropertyValue: () => '#fff' }),
-  alert: m => { throw new Error('alert: ' + m); }, prompt: () => '', URL: { createObjectURL: () => 'blob:' }, Blob: function () {}, XMLSerializer: window.XMLSerializer,
+  alert: m => { throw new Error('alert: ' + m); }, prompt: () => '', URL: { createObjectURL: () => 'blob:' }, Blob: function () {}, XMLSerializer: window.XMLSerializer, URLSearchParams,
   _hbars: () => '<svg viewBox="0 0 640 200"></svg>',           // index.html 의 가로 막대 — 여기서는 대역
 };
 vm.createContext(ctx);
