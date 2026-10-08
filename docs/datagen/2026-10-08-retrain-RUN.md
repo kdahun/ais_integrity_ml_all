@@ -68,11 +68,12 @@ $G = "output\datagen\ship_groups.json"
 
 ```powershell
 $T = "output\datagen\ml_table_train.parquet"
-.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target truth --table $T
-.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target rule  --table $T
-.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --table $T
-.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --table $T
-.\venv\Scripts\python.exe scripts\datagen\valid_report.py --round 1 --note "기본값"
+# 최종(4겹 OOF 로 고른 값, CHANGES §3-4): G = spw cap50 + 세 코드 depth4·mcw5(xgb_params_G.json) · R = depth4·mcw5 · 둘 다 --refit-all(전 가족 재학습)
+.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target truth --table $T --spw cap:50 --params-json output\datagen\xgb_params_G.json --refit-all
+.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target rule  --table $T --max-depth 4 --min-child-weight 5 --refit-all
+.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --table $T --refit-all      # (+ --metric/--gate-pct 는 §3-4 채택값)
+.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --table $T --refit-all
+.\venv\Scripts\python.exe scripts\datagen\valid_report.py --round 3 --note "최종"
 ```
 
 조정 가능 항목(각 근거는 CHANGES §3): `train_ml.py --max-depth/--eta/--min-child-weight/--subsample/--colsample/--spw/--params-json(코드별)`,

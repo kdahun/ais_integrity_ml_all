@@ -36,9 +36,25 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "src"))
 
 import dbconf  # noqa: E402
+from aisint import dbenv  # noqa: E402
 
 # 규칙엔진의 db.py 는 환경변수 폴백을 본다. dbconf 가 정한 값을 그리로 넘긴다.
-_dsn = dbconf.dsn()
+# 2026-10-09 A2: `--real` 이면 실해역 DB(AIS_REAL_DB_NAME) — 실해역 표에 동결 룰베이스 9코드를 붙이기 위해(build_ml_table --real --rules-dir).
+# build_ml_table._pick_db 와 같은 규칙: 실해역 모드에서 생성 DB 이름이면 거부한다. 산출은 --out-dir 로 따로(기본 output/datagen 은 안 쓴다).
+_REAL = "--real" in sys.argv
+
+
+def _pick_dsn() -> dict:
+    if not _REAL:
+        return dbconf.dsn()
+    p = dbenv.db_params(dbenv.REAL)
+    datagen_name = os.environ.get("AIS_DB_NAME", "").strip() or dbenv.DEFAULT_DATAGEN_DB
+    if p["dbname"] == datagen_name or p["dbname"].startswith("ais_datagen"):
+        raise SystemExit(f"--real 인데 AIS_REAL_DB_NAME 이 생성 데이터 DB({p['dbname']})입니다 — .env.local 의 AIS_REAL_DB_NAME 을 확인하세요.")
+    return p
+
+
+_dsn = _pick_dsn()
 os.environ.update(AIS_DB_HOST=_dsn["host"], AIS_DB_PORT=str(_dsn["port"]),
                   AIS_DB_USER=_dsn["user"], AIS_DB_PASSWORD=_dsn["password"],
                   AIS_DB_NAME=_dsn["dbname"])
@@ -121,6 +137,8 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, default=OUT,
                     help="산출 폴더 (기본 output/datagen). 벌마다 따로 두려면 예: "
                          "output/datagen/rules_ds007 — 28코드 학습표(build_ml_table --rules-dir)가 읽는다")
+    ap.add_argument("--real", action="store_true",
+                    help="실해역 DB(AIS_REAL_DB_NAME)에 돌린다 — --out-dir 를 꼭 줄 것(예 output/datagen/rules_real)")
     ap.add_argument("--no-fatdma", action="store_true",
                     help="FATDMA_INTRUSION 판정을 건너뛴다. 이 라벨은 생성기 Msg 20 "
                          "결함(66슬롯 예약을 644슬롯으로 선언) 때문에 build_ml_table 의 "
@@ -129,7 +147,9 @@ def main() -> int:
     a = ap.parse_args()
 
     out = a.out_dir
-    print(f"DB      {_dsn['user']}@{_dsn['host']}:{_dsn['port']}/{_dsn['dbname']}")
+    if a.real and out == OUT:
+        raise SystemExit("--real 은 --out-dir 를 따로 줄 것 (예 output/datagen/rules_real) — 생성 데이터 산출을 덮어쓰지 않게")
+    print(f"DB      {_dsn['user']}@{_dsn['host']}:{_dsn['port']}/{_dsn['dbname']}" + ("  (실해역 --real)" if a.real else ""))
     print(f"산출    {out}")
     narrow(a.since, a.until)
     if a.no_fatdma:
