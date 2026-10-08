@@ -90,3 +90,17 @@ node tests\datagen_view\risk_render_check.js http://localhost:8765     # 가짜 
 | 지도용 표 ds_008 / 실해역 | 11초 / 26초 |
 | 콘솔 집계 응답(실해역 1 km 전체 합산, 첫 요청) | 0.10~0.15초 (캐시 후 0) |
 | 표(§e) 첫 요청(실해역, 긴 표 만들기) | 0.5~0.6초 (캐시 후 0.05) |
+
+## 6. 후속(2026-10-08 저녁) — 칸 진하기 · 배 점 · 분 단위 창 · 원인 나누기
+
+변경 정리 `2026-10-08-risk-map-2-CHANGES.md`. 지도용 표를 **다시 만들어야** SNR 잔차(`snr_resid`) 열이 생긴다(없으면 화면이 그 층을 비워 둔다):
+
+```powershell
+.\venv\Scripts\python.exe scripts\datagen\build_risk_map.py --dataset real      # 27초 — "SNR 잔차: … 정상 배(213척) -1.00 dB" 줄과 거리 구간별 표가 뜬다
+.\venv\Scripts\python.exe scripts\datagen\build_risk_map.py --dataset ds_008    # 12초
+.\run_console.ps1                                                               # 🌊 위험 해역 → 시간 모드 "분" 단추
+```
+
+- 분 모드: 데이터·수신소·날짜마다 배×분 요약표(`/api/risk_minutes`, 실해역 1.6 MB GZip)를 한 번 받고 슬라이더는 브라우저가 집계한다(서버 요청 0). 바로 열기 `http://localhost:8765/#risk?dataset=real&mode=min&win=10&minute=432&ships=1&alpha=0.55`.
+- 검사(서버를 띄운 채): `node tests\datagen_view\risk_render_check.js http://localhost:8765` (후속 항목 포함 — 브라우저 창 집계 = `/api/risk_window` 오차 0, 집계 시간, 배 점, 원인 패널) · `.\venv\Scripts\python.exe tests\datagen_view\cause_share_check.py`(설명 몫 합성) · `.\venv\Scripts\python.exe tests\datagen_view\minute_vs_hour_check.py --dataset real`(시간 vs 분 창 차이 표, 서버 불필요).
+- 소요: 요약표 첫 요청 1.2초(실해역, 캐시 후 0.4) · 원인 나누기 0.4초 · 분 슬라이더 다시 그리기 10분 창 ≈2 ms / 60분 ≈9 ms.
