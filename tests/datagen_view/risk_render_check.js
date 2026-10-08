@@ -1,10 +1,12 @@
-// 위험 해역 · ML 결과 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08).
+// 위험 해역 · ML 결과 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08, 후속 §3·§4 검사 추가).
 //
 //   node tests/datagen_view/risk_render_check.js [http://127.0.0.1:8765]
 //
 // 콘솔 서버가 떠 있어야 한다(실제 /api/risk_* 응답을 쓴다). 가짜 DOM(최소한의 querySelector·innerHTML·
 // canvas 2d 컨텍스트 흉내)에 /static/risk.js 를 물려 showRisk()·showSummary()·칸 상세·산점도·표가
 // HTML 을 만들어 내는지, 숫자가 API 응답과 맞는지 본다. 그림의 생김새는 보지 못한다 — 실제 화면은 브라우저로.
+// 후속(저녁): 분 모드 — 브라우저 집계(aggWindowCells) = 서버 /api/risk_window (같은 요약표·같은 정의) 오차 0,
+// 집계 함수 시간(10·60분 창), 배 점 수 = /api/risk_ships, 원인 패널(설명 몫 합 = 1), 진하기 슬라이더.
 'use strict';
 const BASE = process.argv[2] || 'http://127.0.0.1:8765';
 const fs = require('fs');
@@ -38,12 +40,17 @@ const document = {
   querySelectorAll() { return []; },
   createElement(tag) { const e = makeEl('_' + tag); if (tag === 'canvas') e.toDataURL = () => 'data:image/png;base64,'; return e; },
 };
-const window = { devicePixelRatio: 1, open() {}, XMLSerializer: function () { this.serializeToString = () => '<svg></svg>'; } };
+const window = { devicePixelRatio: 1, open() {}, XMLSerializer: function () { this.serializeToString = () => '<svg></svg>'; },
+  matchMedia: () => ({ matches: false }) };
+const store = {};
+const localStorage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+const performance = { now: () => Number(process.hrtime.bigint()) / 1e6 };
 class Image { set src(v) { setTimeout(() => this.onload && this.onload(), 0); } }
 const ctx = {
   location: { hash: '' },
   document, window, Image, fetch: (u, o) => fetch(BASE + u, o), console, setTimeout, Math, Number, String, Object, Array, Set, Map, JSON, Date,
   getComputedStyle: () => ({ color: '#111', backgroundColor: '#fff', getPropertyValue: () => '#fff' }),
+  localStorage, performance, clearTimeout, setInterval, clearInterval, isFinite,
   alert: m => { throw new Error('alert: ' + m); }, prompt: () => '', URL: { createObjectURL: () => 'blob:' }, Blob: function () {}, XMLSerializer: window.XMLSerializer, URLSearchParams,
   _hbars: () => '<svg viewBox="0 0 640 200"></svg>',           // index.html 의 가로 막대 — 여기서는 대역
 };
@@ -55,6 +62,96 @@ const G = expr => vm.runInContext(expr, ctx);   // const/let 전역은 ctx 속�
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let fails = 0;
 function check(name, ok, info = '') { console.log((ok ? '  ✔ ' : '  ✘ ') + name + (info ? ' — ' + info : '')); if (!ok) fails++; }
+
+// ── 후속 §1~§4 ─────────────────────────────────────────────────────
+const RJ = u => fetch(BASE + u).then(r => r.json());
+function sameVal(a, b) {
+  if (a == null || b == null) return a == null && b == null;
+  if (typeof a === 'boolean' || typeof b === 'boolean') return Boolean(a) === Boolean(b);
+  return a === b;                                            // 수치: 마지막 비트까지 같아야 한다(오차 0)
+}
+async function followUp(ds) {
+  console.log(`\n== 후속 — ${ds}: 진하기 · 배 점 · 분 창 · SNR 잔차 · 원인 나누기`);
+  const RMD = G('RMD');
+  // §1 진하기
+  ctx.setAlpha(0.7); ctx.drawRiskMaps();
+  check('칸 진하기 슬라이더 → 범례에 값', G('RM.alpha') === 0.7 && elements['rkLegL']._html.includes('진하기 0.70') && store['aisint.risk.alpha'] === '0.7');
+  ctx.setAlpha(0.55);
+  // §4 SNR 잔차 층 · 위치 효과 층
+  G(`RM.layerL=${JSON.stringify('snr_resid_med')}`); ctx.drawRiskMaps();
+  check('SNR 잔차 층(칸 값·범례)', RMD.cells.some(c => c.snr_resid_med != null) && elements['rkLegL']._html.includes('SNR 잔차'));
+  G(`RM.layerL=${JSON.stringify('pos_effect')}`); ctx.drawRiskMaps();
+  check('위치 효과 층(전체 기간 고정 칸·범례)', RMD.pos_cells.length > 0 && elements['rkLegL']._html.includes('전체 기간 고정'), `고정 칸 ${RMD.pos_cells.length}`);
+  check('띠: SNR 잔차 모델 검증값', elements['rkBand']._html.includes('SNR 잔차 모델'), (elements['rkBand']._html.match(/SNR 잔차 모델[^<]*/) || [''])[0]);
+  G(`RM.layerL=${JSON.stringify('snr_med')}`);
+  // §2 배 점(시간 모드) = /api/risk_ships
+  await ctx.loadShips();
+  const api = await RJ('/api/risk_ships?' + ctx.rq({ dataset: ds, site: G('RM.site'), date: 'all', hour: 'all', judge: 'rule', version: 'G', filter: 'all' }));
+  check('배 점(시간 모드) 수 = API', G('RSHIPS') && G('RSHIPS').length === api.n_ships, `${G('RSHIPS') && G('RSHIPS').length}척 (위반 ${api.n_viol})`);
+  ctx.hoverShip(G('RSHIPS')[0]);
+  check('배 올림 글(mmsi·코드·행·SNR·잔차)', ['mmsi', '행', 'SNR', '잔차'].every(k => elements['rkHover']._html.includes(k)) || elements['rkHover']._html.includes(String(G('RSHIPS')[0].mmsi)));
+  await ctx.selectShip(G('RSHIPS')[0].mmsi);
+  check('배 클릭 → 항적 + 표 거르기', G('RTRACK') && G('RTRACK').length > 0 && G('RT.mmsi') === G('RSHIPS')[0].mmsi, `항적 점 ${G('RTRACK') && G('RTRACK').length}`);
+  ctx.clearShip();
+  // §3 분 모드 — 요약표 받고 창 집계 = 서버 risk_window (오차 0)
+  G(`RM.mode=${JSON.stringify('min')}`); G('RM.minute=null');
+  await ctx.enterMinuteMode(true);
+  const MIN = G('RMIN');
+  check('배×분 요약표 수신', !!MIN && MIN.n > 0, MIN && `${MIN.n}행 · ${MIN.n_minutes}분 · ${Math.round(MIN.load_ms)} ms(받기+파싱) · 풀린 글자 ${(MIN.bytes / 1e6).toFixed(1)} MB · 서버 생성 ${MIN.seconds}s`);
+  const WIN = G('RWIN');
+  check('창 집계(브라우저) 칸·배', WIN && WIN.cells.length > 0 && WIN.ships.length > 0, WIN && `창 [${WIN.m0},${WIN.m1}) 칸 ${WIN.cells.length} · 배 ${WIN.ships.length} · 배×분 ${WIN.n_ship_minutes}`);
+  check('띠: 분 모드 정의 문구', elements['rkBand']._html.includes('배별 분 중앙값의 중앙값') && elements['rkBand']._html.includes('서버 요청 0'));
+  const judges = [['rule', 'G'], ['knn', 'G'], ['xgb', 'R']].concat(ds === 'ds_008' ? [['truth', 'G']] : []);
+  for (const [j, v] of judges) {
+    for (const win of [10, 60]) {
+      G(`RM.judge=${JSON.stringify(j)}`); G(`RM.version=${JSON.stringify(v)}`); G(`RM.win=${win}`); G('RM.filter="all"');
+      ctx.aggWindow();
+      const W = G('RWIN');
+      const S = await RJ('/api/risk_window?' + ctx.rq({ dataset: ds, site: G('RM.site'), date: 'all', grid: G('RM.grid'), m0: W.m0, m1: W.m1, judge: j, version: v, filter: 'all' }));
+      const js = new Map(W.cells.map(c => [c.ix + ',' + c.iy, c]));
+      let bad = 0, nf = 0, fields = 0; const ex = [];
+      for (const sc of S.cells) {
+        const jc = js.get(sc.ix + ',' + sc.iy); if (!jc) { bad++; ex.push('없음 ' + sc.ix + ',' + sc.iy); continue; }
+        for (const k of Object.keys(sc)) { if (k === 'ix' || k === 'iy') continue; fields++; if (!sameVal(sc[k], jc[k])) { nf++; if (ex.length < 3) ex.push(`${sc.ix},${sc.iy}.${k} 서버 ${sc[k]} vs 브라우저 ${jc[k]}`); } }
+      }
+      check(`분 창 ${win}분 · ${j} ${v}: 브라우저 집계 = 서버 risk_window (오차 0)`, S.n_cells === W.cells.length && bad === 0 && nf === 0, `칸 ${S.n_cells} · 값 ${fields}개 비교 · 불일치 ${nf + bad}${ex.length ? ' · ' + ex.join(' | ') : ''}`);
+    }
+  }
+  // 위협 필터로도 한 번
+  G('RM.judge="rule"'); G('RM.version="G"'); G('RM.win=10'); G('RM.filter="T3"'); ctx.aggWindow();
+  { const W = G('RWIN'); const S = await RJ('/api/risk_window?' + ctx.rq({ dataset: ds, site: G('RM.site'), date: 'all', grid: G('RM.grid'), m0: W.m0, m1: W.m1, judge: 'rule', version: 'G', filter: 'T3' }));
+    const js = new Map(W.cells.map(c => [c.ix + ',' + c.iy, c])); let nf = 0;
+    for (const sc of S.cells) { const jc = js.get(sc.ix + ',' + sc.iy); if (!jc) { nf++; continue; } for (const k of Object.keys(sc)) if (!sameVal(sc[k], jc[k])) nf++; }
+    check('분 창 · 필터 T3: 브라우저 = 서버', nf === 0 && S.n_cells === W.cells.length, `칸 ${S.n_cells} 불일치 ${nf}`); }
+  G('RM.filter="all"');
+  // 속도 — 집계 함수만(가짜 DOM 이라 그리기는 못 잰다; 실제 브라우저 값은 CHANGES)
+  for (const win of [10, 60]) {
+    G(`RM.win=${win}`); const ts = [];
+    for (let i = 0; i < 30; i++) { const m = 10 + Math.floor(i * (MIN.n_minutes - 20) / 30); G(`RM.minute=${m}`); const t = performance.now(); ctx.aggWindow(); ts.push(performance.now() - t); }
+    ts.sort((a, b) => a - b);
+    check(`집계 함수 ${win}분 창 중앙값 ≤ 30 ms`, ts[15] <= 30, `중앙 ${ts[15].toFixed(1)} ms · 최대 ${ts[29].toFixed(1)} ms (30회, 서버 요청 0)`);
+  }
+  G('RM.win=10'); G(`RM.minute=${Math.floor(MIN.n_minutes / 2)}`); ctx.redrawMinute();
+  // 분 모드 산점도·칸 상세·항적 — 브라우저 계산
+  ctx.scatterFromWindow(); ctx.drawScatter();
+  check('분 모드 산점도 = 창 안 칸', G('RSC').window && elements['rkScatter']._html.includes('창 안 칸'), `점 ${G('RSC').n_points}`);
+  const W2 = G('RWIN'); const big = W2.cells.reduce((a, b) => (b.n_ships > a.n_ships ? b : a));
+  await ctx.openCell(big);
+  check('분 모드 칸 상세(브라우저) 배 수 = 창 집계', G('RCELL') && G('RCELL').window && G('RCELL').n_ships === big.n_ships && elements['rkCell']._html.includes('분별'), `칸 (${big.ix},${big.iy}) 배 ${big.n_ships}`);
+  check('분 모드 배 점 = 창 안 배', G('RSHIPS').length === W2.ships.length && G('RSHIPS').every(s => typeof s.viol === 'boolean'));
+  check('분 모드 항적(요약표)', ctx.trackFromMinutes(W2.ships[0].mmsi).length > 0);
+  // 재생 단추 — 한 번 눌렀다 멈춤
+  ctx.togglePlay(); check('재생 단추', G('RPLAY') != null); ctx.stopPlay(); check('재생 멈춤', G('RPLAY') == null);
+  G(`RM.mode=${JSON.stringify('hour')}`); G('RWIN=null'); G('RSHIPS=null');
+  // §4 원인 나누기
+  await ctx.loadCause();
+  const CA = G('RCAUSE'); const ch = elements['rkCause']._html;
+  check('원인 패널(설명 몫·구간 선·시간대 선·한계 문구)', CA && ch.includes('SNR 저하 분산') && ch.includes('rkCauseSvg1') && ch.includes('rkCauseSvg2') && ch.includes('밤의 전파 환경'), CA && ch.replace(/<[^>]+>/g, '').slice(0, 110));
+  for (const k of ['site_ships', 'near_ships']) { const sh = CA.shares[k]; if (sh.pos == null) { check(`설명 몫 ${k} 계산`, false, 'null'); continue; }
+    check(`설명 몫 ${k} 합 = 100%`, Math.abs(sh.pos + sh.cong + sh.rest - 1) < 1e-9, `위치 ${(sh.pos * 100).toFixed(1)} · 혼잡 ${(sh.cong * 100).toFixed(1)} · 나머지 ${(sh.rest * 100).toFixed(1)} (n=${sh.n}, 구간 ${sh.bins.length})`); }
+  check('띠: 설명 몫 한 줄', elements['rkBand']._html.includes('SNR 저하 분산'));
+  G('RM.causeX="near_ships"'); ctx.drawCause(); check('x 전환(반경 3 km)', elements['rkCause']._html.includes('반경'), ''); G('RM.causeX="site_ships"');
+}
 
 (async () => {
   for (const ds of ['ds_008', 'real']) {
@@ -104,6 +201,7 @@ function check(name, ok, info = '') { console.log((ok ? '  ✔ ' : '  ✘ ') + n
       check('ds_008 오탐 지도 층', G('RMD').cells.some(c => c.fp != null) && elements['rkLegR']._html.includes('오탐'));
       G(`RM.layerR=${JSON.stringify('viol_rate')}`); G(`RM.judge=${JSON.stringify('rule')}`);
     }
+    await followUp(ds);
   }
   console.log('\n== 📋 ML 결과');
   for (const [ds, model] of [['ds_008', 'xgb'], ['real', 'knn'], ['real', 'rule']]) {
