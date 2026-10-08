@@ -1,8 +1,27 @@
 # 다음 세션 인수인계 — 생성데이터 파이프라인 · ASM
 
-> 작성 2026-08-24 · 갱신 2026-10-08(ML 통합 1 — 29코드·SHAP·문턱 감사·룰 보완).
+> 작성 2026-08-24 · 갱신 2026-10-09(ML 통합 2 — 항적 가족 분할·4겹 OOF·ds_011 채점·코드별 원인).
 
-## ⓪-4 2026-10-08 밤 — ML 통합 1 완료 (개발자 A) · 다음은 A2 (최신)
+## ⓪-5 2026-10-09 새벽 — ML 통합 2 (A2) 완료 (개발자 A) · ds_011 채점 2회(1회차 결함 무효) (최신)
+
+- **읽을 것**: `docs/datagen/2026-10-08-retrain-CHANGES.md`(결정·표·근거 전부, §5 가 코드별 이유) · 실행 `2026-10-08-retrain-RUN.md` · 지시서 `2026-10-08-retrain-spec-A2.md`.
+- **무엇이 됐나**: ds_009~011 적재(누적, ds_009 는 `-Force`·기존 결함) → 동결 룰베이스 3벌 → **항적 가족**(manifest `track_mmsi`) 단위 배 무리
+  (`ship_groups.py`, 평가 가족 60%: A 195 / B 288 가족) → 5벌 표(`build_ml_table --groups`) → 학습표 `ml_table_train`(ds_007~010, A+F) · 벌 교차표 `ml_table_xval` →
+  feature 105개 + SHAP **더하기** 모드(배 단위 27개 제외, 교차표 +0.5p 기준) → **가족 4겹 OOF**(`cv_eval.py`·`cv_compare.py`) 로 XGB(G spw cap50 + 세 코드 depth4·mcw5 / R depth4·mcw5)·kNN(k7 **cosine** p99) 채택 →
+  `--refit-all`(전 가족 재학습) → **ds_011 채점** → 콘솔(📊 띠 "시험지 채점 2회", 전체배 소칸, 🌊·📋 ds_011) → 실해역 29코드 재예측.
+- **ds_011 결과(정식 B+F 911척)**: 평균 F1 룰 66.7 · G XGB 76.6 · G kNN 75.4 · R XGB 70.0 · R kNN 71.5. 다섯 열 모두 90 이상 6코드. 90 미만 원인은 셋으로 갈린다(CHANGES §5):
+  ① 라벨 배치(사칭당한 **정식 기지국**은 사칭 행만 라벨인데 학습 벌엔 그런 배가 없음 → SPOOF_BASE_STATION 18.4 · INTERROGATION_FLOOD 응답 국 라벨 · TIMEOUT 쌍 구간 라벨 · 순간이동 복귀 행)
+  ② kNN Unknown 관문·29코드 공유 공간(SLOT_FLOOD 홍수 배 2척 99% Unknown · CH_ALTERNATION_FAIL 과속 배 이웃) ③ 단일 수신소·동결 룰 설계(INTRUSION 0 · FATDMA 룰 0.1 · RI_TOO_FAST 룰 3.7 = 홍수 배).
+  **정답 라벨이 완전히 같은 코드 쌍 4개**(RI_DIST_SLOW=RI_UNDER_REPORT · TIMEOUT_DIST_BAD=REINIT · SLOT_SYNC_OFFSET_DIST=SLOT_NUM_OFFSET_SYNC · RI_TOO_FAST=RI_DIST_BAD) — 생성기가 한 고장에 두 코드.
+- **채점 2회인 이유**: `train_ml.py --refit-all` 이 재학습 라운드를 `best_iteration+1` 로 잡아 쉬운 코드가 1트리 모델(전 행 양성)이 됐다. valid 3회차 표에서 드러났고 코디네이터 승인 뒤
+  한 줄 수정(라운드 = 1차 모델 트리 수) → 재채점. 1회차는 `output/datagen/_backup_20261008/ds011_r1_defect/`, 원장 `eval_scoring_log.jsonl` 2행(2행째 `note`). 룰·kNN 행 116개는 두 회차가 완전히 같음.
+- **열린 결정(사용자·코디네이터)**: ① 한 고장 두 코드(쌍 4개)를 둘 다 둘지 ② 피해자(응답 국) 라벨·TIMEOUT 구간 라벨·순간이동 복귀 행의 라벨 정의 ③ 학습 벌에 "정식 국 사칭(일부 행)" 시나리오 추가(생성기)
+  ④ FATDMA 예약표를 수신 Msg 20 이 아니라 예약 원장에서 ⑤ hold 정책(⓪-4 ① 그대로 미확정) ⑥ kNN 관문을 코드별로 / 투표 높으면 Unknown 무시(조정 — 다음 회차 OOF 로).
+- **다음 회차에 OOF 로 볼 것(ds_011 보고 고친 것 아님)**: FOREIGN 손 목록에 `mid_korea`·`callsign_foreign_kr` · 순간이동 복귀 feature · 짧은 유령 feature · kNN k11/p99.5 CV · kNN 코드군별 공간.
+- **환경 메모**: 룰엔진 캐시 삭제 → `data/datagen_old/data_cache_backup_20261008/`(24개)로 복원해 둠(사용자 실해역 캐시 8개 그대로). 임시 :8799 내림. 백그라운드 남긴 것 없음.
+  브라우저 도구가 localhost 콘솔을 못 열어 **탭 캡처 파일은 없다**(API·node 렌더 검사로 대신, CHANGES §7).
+
+## ⓪-4 2026-10-08 밤 — ML 통합 1 완료 (개발자 A) · 다음은 A2
 
 - **읽을 것**: `docs/datagen/2026-10-08-ml-unify-CHANGES.md`(표·근거 전부) · 실행 `2026-10-08-ml-unify-RUN.md` · feature `2026-10-01-model-features.md` §5.
 - **무엇이 됐나**: 위협 엔진 19(+RI_DIST_SLOW 신설 = 20) + 동결 룰베이스 EVENT9 = **29코드**를 XGBoost·kNN(G 정답/R 룰)이 배우고 ds_008 로 채점(`model_compare.json`).

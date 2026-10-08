@@ -68,11 +68,11 @@ $G = "output\datagen\ship_groups.json"
 
 ```powershell
 $T = "output\datagen\ml_table_train.parquet"
-# 최종(4겹 OOF 로 고른 값, CHANGES §3-4): G = spw cap50 + 세 코드 depth4·mcw5(xgb_params_G.json) · R = depth4·mcw5 · 둘 다 --refit-all(전 가족 재학습)
+# 최종(4겹 OOF 로 고른 값, CHANGES §3-4): G = spw cap50 + 세 코드 depth4·mcw5(xgb_params_G.json) · R = depth4·mcw5 · 둘 다 --refit-all(전 가족 재학습, 라운드 = 1차 모델 트리 수 — CHANGES §3-5-0)
 .\venv\Scripts\python.exe scripts\datagen\train_ml.py --target truth --table $T --spw cap:50 --params-json output\datagen\xgb_params_G.json --refit-all
 .\venv\Scripts\python.exe scripts\datagen\train_ml.py --target rule  --table $T --max-depth 4 --min-child-weight 5 --refit-all
-.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --table $T --refit-all      # (+ --metric/--gate-pct 는 §3-4 채택값)
-.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --table $T --refit-all
+.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --table $T --metric cosine --refit-all      # §3-4 채택: k7 · cosine · 관문 p99
+.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --table $T --metric cosine --refit-all
 .\venv\Scripts\python.exe scripts\datagen\valid_report.py --round 3 --note "최종"
 ```
 
@@ -100,11 +100,25 @@ Copy-Item output\datagen\model_compare.json output\datagen\_backup_20261008\mode
 .\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --map-only --eval-table output\datagen\ml_table_ds011.parquet
 .\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --map-only --eval-table output\datagen\ml_table_ds011.parquet
 .\venv\Scripts\python.exe scripts\datagen\compare_models.py --train-table $T --eval-table output\datagen\ml_table_ds011.parquet
+# 재채점이 불가피할 때(결함 수정 등)는 반드시 사유를 원장에 남긴다 — 1회차 결과는 _backup 에 먼저 복사한다
+# .\venv\Scripts\python.exe scripts\datagen\compare_models.py --train-table $T --eval-table output\datagen\ml_table_ds011.parquet --note "사유"
 .\venv\Scripts\python.exe scripts\datagen\compare_knn_metrics.py --fresh                                   # 기본이 ml_table_train · ds_011
 .\venv\Scripts\python.exe scripts\datagen\predict_ml.py --table output\datagen\ml_table_ds011.parquet --version G
 .\venv\Scripts\python.exe scripts\datagen\predict_ml.py --table output\datagen\ml_table_ds011.parquet --version R
 .\venv\Scripts\python.exe scripts\datagen\build_risk_map.py --dataset ds_011
 ```
+
+## 6-1. 실해역 (동결 룰베이스 → 29코드 표 → 예측 → 위험 해역 표 · 룰 20분 · 표 2분 · 예측 5분)
+
+```powershell
+.\venv\Scripts\python.exe scripts\datagen\run_rules.py --real --out-dir output\datagen\rules_real      # .env.local 의 실해역 DB · 캐시 백업/복원은 §2 와 같음
+.\venv\Scripts\python.exe scripts\datagen\build_ml_table.py --real --name real --site 1 --rules-dir output\datagen\rules_real
+.\venv\Scripts\python.exe scripts\datagen\predict_ml.py --table output\datagen\ml_table_real.parquet --version G
+.\venv\Scripts\python.exe scripts\datagen\predict_ml.py --table output\datagen\ml_table_real.parquet --version R
+.\venv\Scripts\python.exe scripts\datagen\build_risk_map.py --dataset real
+```
+
+모델을 다시 학습했으면 실해역 예측·위험 해역 표도 다시 만든다(예측 parquet 은 학습 당시 모델의 결과를 담는다).
 
 ## 7. 콘솔 (:8765 는 사용자 · 확인용 임시는 :8799)
 
