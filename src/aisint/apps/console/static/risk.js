@@ -131,7 +131,7 @@ async function reloadRisk(){await loadRiskMap(false);loadScatter();loadRiskTable
 function riskBand(){
   const m=RMD.meta, st=RMD.settings, ds=RS.datasets[RM.dataset];
   const note=m.real?`<b>정답 없음 — 룰/ML 판정만.</b>`:`<b>생성기 RSSI·SNR 은 거리+잡음만 — 수신 상태 지도가 평평한 것이 정상.</b>`;
-  const tiles=RS.tiles_ok?'':' · <span style="color:var(--no)">타일 서버 없음 — 육지 격자만 회색</span>';
+  const tiles=tilesOn()?` · 타일 ${tileUrl().split('/styles/')[1]||tileUrl()}`:' · <span style="color:var(--no)">타일 서버 없음 — 육지 격자만 회색</span>';
   RQ('#rkBand').innerHTML=`<div class="band">${note} 데이터 <b>${RMD.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 수신소 ${RM.site} · 행 ${rfmt(m.rows)}(위치 있는 행 ${rfmt(m.rows_with_pos)}) · 선박 ${rfmt(m.n_mmsi)}척(위치 ${rfmt(m.mmsi_with_pos)}) · 위치 조인율 ${rpct(m.latlon_rate_all)} (위치 메시지 ${rpct(m.latlon_rate_pos)})<br>
     표 만든 시각 ${m.created} · 커밋 ${m.commit||'?'} · 예측 G ${m.preds&&m.preds.G?m.preds.G.created:'없음'} / R ${m.preds&&m.preds.R?m.preds.R.created:'없음'}${tiles}<br>
     이번 보기: ${RM.date==='all'?'전체 날짜':RM.date} · ${RM.hour==='all'?'전체 합산':RM.hour+'시'} · 격자 ${RM.grid} km · 칸 ${rfmt(RMD.n_cells)}(표본 부족 ${rfmt(RMD.cells.filter(c=>c.thin).length)}) · 배 ${rfmt(RMD.n_ships)}척 · 행 ${rfmt(RMD.n_rows)} · 집계 ${RMD.seconds}s</div>`;
@@ -178,22 +178,27 @@ function hoverText(c){
   el.innerHTML=`칸 (${c.ix},${c.iy}) · 배 <b>${c.n_ships}</b>척${c.thin?' <span style="color:var(--no)">표본 부족</span>':''} · 행 ${rfmt(c.n_rows)} · ${L.label} <b>${v(RM.layerL,L.unit)}</b> · ${R.label} <b>${v(RM.layerR,R.unit)}</b>`
     +(c.truth_rate!=null?` · 정답 위반 배 비율 ${rpct(c.truth_rate)}`:'')+(c.unknown!=null?` · Unknown ${rpct(c.unknown)}`:'');
 }
+// 테마별 타일 — 다크는 AISINT_TILE_URL(dark-matter), 라이트는 AISINT_TILE_URL_LIGHT(positron)가 있고 살아 있으면 그것
+function tileUrl(){const dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+  return (!dark&&RS.settings.tile_url_light&&RS.tiles_ok_light)?RS.settings.tile_url_light:RS.settings.tile_url;}
+function tilesOn(){const dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+  return (!dark&&RS.settings.tile_url_light&&RS.tiles_ok_light)?true:RS.tiles_ok;}
 function tileFor(z,x,y){
-  const n=Math.pow(2,z);x=((x%n)+n)%n;const k=z+'/'+x+'/'+y;
+  const n=Math.pow(2,z);x=((x%n)+n)%n;const k=tileUrl()+'|'+z+'/'+x+'/'+y;
   if(TILES.has(k))return TILES.get(k);
   const im=new Image();im.crossOrigin='anonymous';im._ok=false;im.onload=()=>{im._ok=true;drawRiskMaps();};im.onerror=()=>{im._err=true;};
-  im.src=RS.settings.tile_url.replace('{z}',z).replace('{x}',x).replace('{y}',y);TILES.set(k,im);return im;
+  im.src=tileUrl().replace('{z}',z).replace('{x}',x).replace('{y}',y);TILES.set(k,im);return im;
 }
 function drawBackground(M){
   const {ctx,W,H}=M,css=getComputedStyle(document.body);
   ctx.fillStyle=css.getPropertyValue('--bg')||'#fff';ctx.fillRect(0,0,W,H);
-  if(RS.tiles_ok){
+  if(tilesOn()){
     const zt=Math.max(6,Math.min(16,Math.floor(VIEW.z))),s=Math.pow(2,VIEW.z-zt),size=TS*s;
     const cx=lon2x(VIEW.lon,VIEW.z),cy=lat2y(VIEW.lat,VIEW.z);
     const x0=Math.floor((cx-W/2)/size),x1=Math.floor((cx+W/2)/size),y0=Math.floor((cy-H/2)/size),y1=Math.floor((cy+H/2)/size);
     for(let tx=x0;tx<=x1;tx++)for(let ty=y0;ty<=y1;ty++){const im=tileFor(zt,tx,ty);
       if(im._ok)ctx.drawImage(im,W/2+tx*size-cx,H/2+ty*size-cy,size+0.5,size+0.5);}
-    ctx.fillStyle='rgba(0,0,0,0.12)';ctx.fillRect(0,0,W,H);
+    const dk=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;ctx.fillStyle=dk?'rgba(0,0,0,0.12)':'rgba(255,255,255,0.25)';ctx.fillRect(0,0,W,H);
   }else{
     // 타일 없음 — 바다 격자(0.005°)만 밝게, 나머지(육지)는 회색
     ctx.fillStyle='#a9a9a9';ctx.fillRect(0,0,W,H);

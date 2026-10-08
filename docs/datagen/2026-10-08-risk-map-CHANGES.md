@@ -19,7 +19,7 @@
 | `src/aisint/apps/console/app.py:105` static 마운트 · `:201~` `/api/risk_state`·`risk_map`·`risk_scatter`·`risk_cell`·`risk_table`(json/csv)·`risk_review`(GET/POST)·`risk_summary` | 기존 라우트 불변 |
 | `src/aisint/apps/console/static/risk.js` (신규) | 🌊 탭: 조작(데이터·수신소·날짜·격자·시간 슬라이더+전체 합산·층 2·판정기·버전·필터), 데이터 범위 띠, canvas 지도 2장(같은 보기, 타일/육지 격자, 마우스 올림 동기 강조, 클릭 상세), 칸 상세(시간별 SNR 선+배 수 막대, 잔차 히스토그램, 코드별 위반 배 수, 배 목록→표 필터), 칸×시간대 산점도(영역 드래그→지도 강조+표 필터+CSV), 내보내기(지도 PNG·칸 CSV·산점도 PNG), ML 결과 표(§e)와 확인 표시. 📋 탭: 위협별 막대·위협×등급 표·코드별 표·PNG/CSV |
 | `static/index.html:121~` CSS · `:134` 단추 2개 · 끝 `<script src="/static/risk.js">` · 해시 라우팅(`#risk`·`#summary`·`#risk?dataset=real`) | 기존 탭 3개 코드 불변 |
-| `.env.example` | `AISINT_TILE_URL`·`AISINT_SNR_THRESHOLD_DB`·`AISINT_SNR_THRESHOLD_SRC` 주석으로 추가 |
+| `.env.example` | `AISINT_TILE_URL`(다크, dark-matter)·`AISINT_TILE_URL_LIGHT`(라이트, positron — 코디네이터 후속 지시, 있고 살아 있으면 라이트 화면에서 자동 선택, `risk.js tileUrl()`)·`AISINT_SNR_THRESHOLD_DB`·`AISINT_SNR_THRESHOLD_SRC` 주석으로 추가 |
 | `tests/datagen_view/risk_render_check.js` (신규) | node 가짜 DOM 으로 두 탭 렌더·숫자 대조(서버 필요) |
 
 ## 2. 실해역 표 (`ml_table_real`, 32초)
@@ -93,7 +93,7 @@
 3. **불변**: `output/knn/homes/realsea` 전 파일 22개 + `test_eval_log.jsonl` + `ml_features_percode.json` + `model_compare.json` md5 작업 전후 동일. `git diff 9b689d7 -- src/aisint/engines/knn src/aisint/core src/aisint/engines/rulebase src/aisint/engines/xgb src/aisint/engines/threat` **0줄**(엔진 본체 전부). `run_test_eval.py`·재학습 안 돌림. 유일한 `src/aisint` 엔진 밖 수정은 `risk/threats.py`(코디네이터 결정)와 콘솔.
 4. **호스트·절대경로·비밀번호**: 추가 줄에서 `192.168`·드라이브 경로·`/Users`·password 검색 0건. 타일 주소는 `.env.local`(기본값만 `localhost`, 지시서 §1-7 대로).
 5. **탭 2개 — API + node 가짜 DOM**(`tests/datagen_view/risk_render_check.js`, 임시 콘솔 :8799): ds_008·실해역 각각 탭 뼈대, 칸 집계(ds_008 1,480칸·297척 / 실해역 2,438칸·631척), 띠 문구(정답 없음 / 생성기 RSSI), 범례, SNR 문턱 미정 문구, 환경 지수 X, 산점도(점 323 / 7,258), 칸 상세(배 수가 집계와 같음), 표(3,652행 / 8,838행)와 필터(룰≠ML·XGB → 2,405 / 4,013행), 판정기 xgb·knn 전환, ds_008 오탐 지도, 📋 탭 3조합(띠·막대·표·F1 열·룰 일치율·수동 확인·잠정 배지) — **전부 통과**.
-6. **실제 브라우저**: Chrome 확장은 이 PC 의 localhost 를 여전히 못 열어(오류 페이지), 설치된 chrome.exe 를 헤드리스로 돌려 찍었다(타일 서버가 켜져 있어 배경 지도 포함). `output/datagen/screenshots/console_risk_light.png`(ds_008, 라이트) · `console_risk_dark.png` · `console_risk_mobile.png`(420px 폭) · `console_risk_real_light.png`(실해역) · `console_summary_light.png`(📋 ds_008 XGB) · `console_summary_real_knn.png`. 마우스 올림·드래그·클릭·PNG 저장 단추는 헤드리스로 못 눌렀다 — node 검사와 함수 호출로만 확인.
+6. **실제 브라우저**: Chrome 확장은 이 PC 의 localhost 를 여전히 못 열어(오류 페이지), 설치된 chrome.exe 를 헤드리스로 돌려 찍었다(타일 서버가 켜져 있어 배경 지도 포함). `output/datagen/screenshots/console_risk_light.png`(ds_008, 라이트) · `console_risk_dark.png` · `console_risk_mobile.png`(420px 폭) · `console_risk_real_light.png`(실해역) · `console_summary_light.png`(📋 ds_008 XGB) · `console_summary_real_knn.png` · `console_risk_real_light_positron.png`(라이트 타일 positron, `AISINT_TILE_URL_LIGHT`). 마우스 올림·드래그·클릭·PNG 저장 단추는 헤드리스로 못 눌렀다 — node 검사와 함수 호출로만 확인.
 7. **집계 1초 이내**: 실해역 1 km 전체 합산 첫 요청 0.10~0.15초(룰·XGB·kNN), 0.5 km 0.12초, 산점도 0.11초, 칸 상세 0.08초, 📋 집계 0.04~0.07초, §e 표 첫 요청 0.5초(캐시 후 0.05) — curl 실측 `/api/risk_map` 0.15초·365 KB.
 8. 기존 탭 3개: `/api/compare`·`/api/knn_metrics`·`/api/map` 200, 코드 불변.
 9. 임시 콘솔(:8799)은 확인 후 내렸다. 백그라운드에 남긴 것 없음.

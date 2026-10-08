@@ -77,6 +77,7 @@ _tiles: dict = {"at": 0.0, "ok": None, "url": None}
 def settings() -> dict:
     load_env()
     url = os.environ.get("AISINT_TILE_URL", "").strip() or DEFAULT_TILE
+    url_light = os.environ.get("AISINT_TILE_URL_LIGHT", "").strip() or None   # 라이트 테마용(예: positron). 없으면 url
     thr_raw = os.environ.get("AISINT_SNR_THRESHOLD_DB", "").strip()
     src = os.environ.get("AISINT_SNR_THRESHOLD_SRC", "").strip()
     thr = None
@@ -88,7 +89,7 @@ def settings() -> dict:
     note = ("문턱 미정 — 표준에 SNR 값 없음(ITU-R M.1371-5 Table 7 은 감도 −107 dBm·D/U 10 dB 로 적음). "
             ".env.local AISINT_SNR_THRESHOLD_DB 에 출처 있는 값을 넣으면 반영" if thr is None else
             (f"문턱 {thr:g} dB (출처: {src})" if src else f"문턱 {thr:g} dB — ⚠ 출처 미기재(AISINT_SNR_THRESHOLD_SRC)"))
-    return {"tile_url": url, "snr_threshold_db": thr, "snr_threshold_src": src or None, "snr_note": note,
+    return {"tile_url": url, "tile_url_light": url_light, "snr_threshold_db": thr, "snr_threshold_src": src or None, "snr_note": note,
             "resid_x_db": RESID_X_DB, "impact_weights": IMPACT_W, "min_ships": MIN_SHIPS,
             "grids_km": list(GRIDS), "default_grid_km": DEFAULT_GRID}
 
@@ -738,6 +739,7 @@ def risk_state() -> dict:
             ds[name] = {"ready": False, "label": DATASETS[name]["label"], "commands": run_commands(name)}
     m = _mask()
     return {"datasets": ds, "settings": st, "tiles_ok": tiles_ok(st["tile_url"]),
+            "tiles_ok_light": tiles_ok(st["tile_url_light"]) if st["tile_url_light"] else None,
             "codes": code_info(), "threats": threat_list(), "judges": JUDGES,
             "layers_l": LAYERS_L, "layers_r": LAYERS_R,
             "sea_mask": {"cell_deg": m["cell_deg"], "lat0": m["lat0"], "lon0": m["lon0"], "cells": m["cells"]},
