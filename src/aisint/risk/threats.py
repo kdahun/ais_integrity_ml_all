@@ -108,7 +108,7 @@ THREATS: tuple[Threat, ...] = (
         codes=tuple(EVENT9) + (
             # 잠정(2026-10-08, PROVISIONAL_CODES) — rules.py "위협 5 · 룰베이스가 못 잡는 셋" 절
             "SLOT_RESELECT_OUT_OF_SI", "SLOT_SYNC_OFFSET_DIST",
-            "TIMEOUT_DIST_BAD", "RI_DIST_BAD"),
+            "TIMEOUT_DIST_BAD", "RI_DIST_BAD", "RI_DIST_SLOW"),
         note="룰베이스 9코드가 전부 여기. G1181 Table 1 에서 이 계층은 별개의 "
              "위협원 2개다 — ㉠오작동 장비 / ㉡잘못된 설정·설치. 위협 엔진의 분포 기반 "
              "4코드는 2026-10-08 잠정 배정(PROVISIONAL_CODES).",
@@ -128,7 +128,7 @@ PROVISIONAL_CODES: frozenset[str] = frozenset({
     "SLOT_FLOOD", "INTERROGATION_FLOOD", "GHOST_FLEET",            # 위협 2 DOS
     "ON_LAND", "CH_ALTERNATION_FAIL",                               # 위협 3 스푸핑
     "SLOT_RESELECT_OUT_OF_SI", "SLOT_SYNC_OFFSET_DIST",            # 위협 5 오작동·설정
-    "TIMEOUT_DIST_BAD", "RI_DIST_BAD",
+    "TIMEOUT_DIST_BAD", "RI_DIST_BAD", "RI_DIST_SLOW",              # RI_DIST_SLOW: 2026-10-08 §4-2 신설(㉡ 잘못된 설정)
 })
 
 IMPACT_ORDER = {"L": 0, "M": 1, "H": 2}

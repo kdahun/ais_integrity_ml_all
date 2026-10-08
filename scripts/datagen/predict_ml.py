@@ -146,7 +146,12 @@ def verify(P: pd.DataFrame, E: pd.DataFrame, version: str, compare_json: Path) -
                 if int(P[f"{model}__{c}"].sum()) != 0:
                     res["mismatch"].append({"model": model, "code": c, "why": "기준은 학습 불가인데 판정 양성이 있음"})
                 continue
-            m = CM.metrics(P[f"{model}__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy())
+            # 비교 행이 hold 제외(룰베이스 코드·버전 R)로 채점됐으면 같은 행만 — compare_models 와 같은 정책
+            keep = np.ones(len(E), dtype=bool)
+            hc = f"hold_{MF.HOLD_GROUP[c]}" if c in MF.HOLD_GROUP else None
+            if r.get("hold_policy") == "exclude" and hc and hc in E.columns:
+                keep = ~E[hc].astype(bool).to_numpy()
+            m = CM.metrics(P[f"{model}__{c}"].to_numpy()[keep], E[f"y_truth__{c}"].to_numpy()[keep])
             diff = {k: (m[k], r[k]) for k in ("tp", "fp", "fn", "tn") if m[k] != r[k]}
             if diff:
                 res["mismatch"].append({"model": model, "code": c, "diff": diff})

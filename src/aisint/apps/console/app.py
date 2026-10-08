@@ -198,7 +198,7 @@ def _feature_summary() -> dict | None:
         share = r.get("shap_share") or {}
         kept = r.get("kept") or []
         top = sorted(((f, share.get(f, 0.0)) for f in kept), key=lambda x: -x[1])[:5]
-        rows.append({"code": c, "trained": r.get("trained", True), "reason": r.get("reason"),
+        rows.append({"code": c, "trained": r.get("trained") is not False, "reason": r.get("reason"),
                      "n_candidates": len(r.get("candidates") or cfg.get("candidates") or []),
                      "n_kept": len(kept), "kept_share": round(sum(share.get(f, 0.0) for f in kept), 4) if share else None,
                      "top": [{"feature": f, "share": round(v, 4)} for f, v in top],

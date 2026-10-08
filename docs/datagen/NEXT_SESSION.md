@@ -1,6 +1,22 @@
 # 다음 세션 인수인계 — 생성데이터 파이프라인 · ASM
 
-> 작성 2026-08-24 · 갱신 2026-08-26(AIS 라벨 수리 — RESULTS §13).
+> 작성 2026-08-24 · 갱신 2026-10-08(ML 통합 1 — 29코드·SHAP·문턱 감사·룰 보완).
+
+## ⓪-4 2026-10-08 밤 — ML 통합 1 완료 (개발자 A) · 다음은 A2 (최신)
+
+- **읽을 것**: `docs/datagen/2026-10-08-ml-unify-CHANGES.md`(표·근거 전부) · 실행 `2026-10-08-ml-unify-RUN.md` · feature `2026-10-01-model-features.md` §5.
+- **무엇이 됐나**: 위협 엔진 19(+RI_DIST_SLOW 신설 = 20) + 동결 룰베이스 EVENT9 = **29코드**를 XGBoost·kNN(G 정답/R 룰)이 배우고 ds_008 로 채점(`model_compare.json`).
+  코드 목록 한 곳 `risk/threats.ml_codes()`. 룰베이스 판정은 `run_rules.py --out-dir rules_<벌>` → `build_ml_table --name` 이 동결 `core/labels` 로 조인(hold 열 포함).
+  feature 후보 100개(새 35) · `select_features.py`(전부 넣고 TreeSHAP 거르기) · `audit_thresholds.py`(문턱 출처·분포·sweep) · RI_DIST_BAD 는 Table 1 전체(정박 180 s·변침) ·
+  RI_DIST_SLOW(과소 보고, 유실 구분 근거 측정). 콘솔 📊 29코드 + 핵심 feature 표, 🌊·📋 29코드.
+- **열린 결정(사용자)**: ① hold 정책 — 룰·버전 R 은 hold 제외, 버전 G 는 포함(제외 수치 나란히). CLAUDE.md 불변 규칙과 닿아 코디네이터 잠정 → **사용자 확정 필요**(CHANGES §6).
+  ② "전부 넣고 SHAP" 결과가 손 목록보다 ds_008 에서 나쁘다(G xgb 19코드 평균 84.2→64.8; 배 단위 상수 feature 가 주입 배를 외움). 설정의 selection 은 지시서 산출물로 남겼고
+  `train_ml.py --no-selection` 이 손 목록 학습. A2 에서 후보에서 배 단위 상수를 빼거나 벌 교차로 고를 것. ③ RI_DIST_BAD 문턱은 0.5·60·0.5 유지(갈림 구간 안), 비율 0.3 은 A2 후보.
+- **A2 로 넘길 것**: `2026-10-08-retrain-spec-A2.md` — ds_009~011 적재 뒤 5벌 표·valid 조정·ds_011 1회 채점·90 미만 이유. 지금 29코드 ds_008 F1 (룰/G xgb/G kNN) 중 85 미만: SLOT_RESELECT(SHAP 0.5·손 73.9),
+  SLOT_SYNC_OFFSET_DIST(1.4·손 96.9), RI_DIST_BAD(58·손 89), SPOOF_CLONE 44, SPOOF_TELEPORT 0.7(kNN 78), CH_ALTERNATION_FAIL 1.4(손 53), SPOOF_STATIC_DATA 48, TIMEOUT_DIST_BAD 54, RI_DIST_SLOW 55/룰 29,
+  RI_INTERVAL_BAD 12, INTRUSION_OFFENSE 0, FATDMA_INTRUSION 1(룰 0 — 동결 룰은 Msg 20 offset 을 절대 슬롯으로 봄). 원인 후보는 CHANGES §5·§7.
+- **환경 메모**: 룰엔진이 `src/aisint/data_cache/*.parquet` 를 실행마다 지운다(git 추적 16개는 백업에서 되돌려 둠). 룰베이스 한 벌 28분·16 GB. ds_007·008 룰 산출은 `output/datagen/rules_ds007|008/`(git 제외).
+  실해역 표는 100 feature 로 다시 만들었고(룰베이스 9코드 없음) 예측·위험 해역 표도 갱신. 임시 콘솔 :8799 는 내렸다. 백그라운드에 남긴 것 없음.
 
 ## ⓪-3 2026-09-29 저녁 — 내일 검토할 것 (최신)
 

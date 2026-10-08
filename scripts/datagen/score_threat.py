@@ -52,6 +52,8 @@ CODE_TO_CRITERION = {
     "SPOOF_CLONE":               "SPOOF_CLONE",
     "SPOOF_TELEPORT":            "SPOOF_TELEPORT",
     "CH_ALTERNATION_FAIL":       "CH_ALTERNATION_FAIL",
+    # 2026-10-08 ML 통합 §4-2 — 동결 RI_UNDER_REPORT 의 분포 기반 짝
+    "RI_DIST_SLOW":              "RI_UNDER_REPORT",
 }
 
 # 조인 키. VDO 는 VSI 가 없어 slot 이 비므로 슬롯을 뺀 키를 쓴다.

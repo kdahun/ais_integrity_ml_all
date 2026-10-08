@@ -55,6 +55,7 @@ TRUTH_CRITERION: dict[str, str] = {
     "SPOOF_BASE_STATION:FOREIGN": "SPOOF_BASE_STATION:FOREIGN", "UNAUTH_ASSIGNMENT": "UNAUTH_ASSIGNMENT",
     "UNAUTH_CHANNEL_MGMT": "UNAUTH_CHANNEL_MGMT", "UNAUTH_RESERVATION": "UNAUTH_RESERVATION",
     "SPOOF_CLONE": "SPOOF_CLONE", "SPOOF_TELEPORT": "SPOOF_TELEPORT", "CH_ALTERNATION_FAIL": "CH_ALTERNATION_FAIL",
+    "RI_DIST_SLOW": "RI_UNDER_REPORT",
     # 동결 룰베이스 EVENT9 ↔ 생성기 라벨 (ds_007·008 에 라벨이 있는 9개)
     "RI_TOO_FAST": "RI_TOO_FAST", "RI_INTERVAL_BAD": "RI_INTERVAL_BAD", "RI_UNDER_REPORT": "RI_UNDER_REPORT",
     "TIMEOUT_NOT_DECREMENTED": "TIMEOUT_NOT_DECREMENTED", "TIMEOUT_REINIT_OUT_OF_RANGE": "TIMEOUT_OUT_OF_RANGE",
@@ -369,6 +370,13 @@ XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
         ("mmsi_chA_share", "배 전체로는 교대하나"),
         ("mt_pos", "위치 보고만"),
         ("slots_in_frame", "홍수 프레임은 룰이 제외"),
+    ],
+    "RI_DIST_SLOW": [
+        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
+        ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
+        ("ri_p10_ratio_10", "최근 10개 p10 / 공칭 — 룰의 유실 구분 축"),
+        ("ri_slow_rate_60", "공칭×1.5 초과 비율 창 — 룰의 판정 축"),
+        ("rssi_resid_mean_1h", "세기가 약하면 못 받은 것"), ("snr_resid_mean_1h", "잡음비 잔차"),
     ],
     # ── 동결 룰베이스 EVENT9 (2026-10-08 ML 통합 §1) — "손으로 고른 목록". 실제 학습 feature 는
     #    select_features.py 가 전부 넣고 SHAP 으로 거른 결과(설정 JSON 의 selection)가 우선한다.

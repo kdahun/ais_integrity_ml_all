@@ -82,6 +82,13 @@ THRESHOLDS = {
     # 호출자(build_ml_table.load_window)가 붙여 줄 때만 쓰고, 없으면 예전처럼 SOG 만 본다.
     "ri_table1_status": True,        # 정박·계류(status 1·5) & SOG ≤ 3 kn → 공칭 180 s
     "ri_table1_turning": True,       # 변침(선수 30 s 원형 평균에서 5° 초과) → 공칭 3⅓·2 s
+    # 2026-10-08 ML 통합 §4-2 — RI_DIST_SLOW(과소 보고, 분포 기반). 근거(분포 측정·F1)는 CHANGES §4-2.
+    "ri_slow_factor": 1.5,           # 간격이 공칭의 이 배를 넘으면 "느린 보고" (동결 RI_UNDER_REPORT 의 UNDER_FLOOR_RATIO 와 같은 값)
+    "ri_slow_p10": 1.5,              # 창 안 (간격/공칭) 의 p10 이 이 이상 — 유실은 최소 간격을 늘리지 않는다(동결 룰과 같은 전제). 측정: 주입 배 창 p10 ≥1.5, 정상 배는 90% 이상 유실 창에서만
+    "ri_slow_rate": 0.5,             # 창 안 느린 보고 비율 — 주입 배 p1 0.87, 정상 배 p50 0.83 (혼자서는 못 가른다 → 아래 두 근거와 함께)
+    "ri_slow_dom_share": 0.4,        # 창 안 "지배 배수(k≥2)" 몫 — 설정이 느린 배는 간격이 k×공칭(k 고정)이라 몫이 크고(주입 창 p10 0.32·p50 0.64), 유실은 들쭉날쭉(정상 창 p99 0.25). 갈림 0.25~0.32 안
+    "ri_slow_snr_min": 15.0,         # 창 안 평균 SNR — 이보다 낮으면 수신 한계(못 받은 것). 정상 유실 창 p99 18.0 ↔ 주입 창 p10 26.6 의 갈림 안
+    "ri_slow_grid_dev": 0.2,         # 창 안 |간격/공칭 − 반올림 배수| 의 중앙값 상한 — 과소 보고는 정수배 격자 위(0 근처), 보고주기 부적합(RI_INTERVAL_BAD)은 격자 밖(0.3~0.45). 동결 룰베이스 grid_tol 0.2(SOTDMA 선택구간 ±0.2·NI) 와 같은 값
     # ── 2026-09-30 사칭·무허가 (지시서 §2 (b)~(d)) ──
     # VDO 짝 허용오차(초). 진짜 송신의 VDM↔VDO 시각 차는 ds_006 최대 4 ms, 사칭 행은
     # 최소 24 ms 였다 — 옛 0.5 초는 사칭 행 31.5% 를 남의 VDO 에 짝지었다.
@@ -146,6 +153,8 @@ CODES = [
     "SPOOF_CLONE",
     "SPOOF_TELEPORT",
     "CH_ALTERNATION_FAIL",
+    # 2026-10-08 ML 통합 §4-2 — 동결 RI_UNDER_REPORT 의 분포 기반 짝(과소 보고). 수신 손실과 가르는 근거는 함수 주석.
+    "RI_DIST_SLOW",
 ]
 
 # 기지국 전용 메시지. 선박이 쏘면 권한 없는 송신이다 (16 = 할당 명령, 2026-09-30 추가)
@@ -1149,6 +1158,63 @@ def ri_dist_bad(df: pd.DataFrame, thr: dict,
     return out
 
 
+def ri_dist_slow(df: pd.DataFrame, thr: dict, ctx: dict | None = None,
+                 exclude_mmsi: set | None = None,
+                 drop: pd.Series | None = None) -> pd.Series:
+    """보고 간격이 공칭 주기보다 꾸준히 길다 — 과소 보고 설정(동결 RI_UNDER_REPORT 의 분포 기반 짝, 2026-10-08 §4-2).
+
+    창(`ri_window` 건 중심)마다 네 가지를 본다 — 수신 유실("못 받은 것")과 가르는 근거는 ②③④.
+      ① 느린 보고 비율: 간격 > 공칭×`ri_slow_factor` 인 비율 ≥ `ri_slow_rate`
+      ② 창 안 (간격/공칭) 의 p10 ≥ `ri_slow_p10`: 유실은 간격을 늘리기만 하고 <b>가장 짧은 간격</b>은 남긴다 — 동결 룰베이스
+         RI_UNDER_REPORT 의 전제(achieved_ratio_floor)와 같다. 생성기도 2·3·4배 정수배로 주입한다.
+      ③ 지배 배수 몫 ≥ `ri_slow_dom_share`(k≥2): 설정이 느린 배는 간격이 늘 같은 배수(k×공칭)라 반올림 배수 하나가 창을 지배하고,
+         유실은 1×·2×·3× 가 섞여 어느 배수도 지배하지 못한다 — ds_007 측정 정상 유실 창 p99 0.25 ↔ 주입 창 p10 0.32.
+      ④ 창 안 평균 SNR ≥ `ri_slow_snr_min`: 수신 한계에서 못 받은 배는 SNR 이 낮다 — 정상 유실 창 p99 18 ↔ 주입 창 p10 27.
+      ⑤ 창 안 격자 편차 중앙값 ≤ `ri_slow_grid_dev`: 과소 보고는 정수배 격자 위, 보고주기 부적합(RI_INTERVAL_BAD, k±0.3~0.45)은 격자 밖 —
+         이 조건이 없으면 ds_008 에서 부적합 배 603행을 과소 보고로 잘못 집는다.
+    근거 수치는 CHANGES §4-2. RSSI 잔차(거리 모델 기준)는 가르지 못해 쓰지 않는다(측정: 정상 유실 창과 주입 창의 잔차 분포가 겹침).
+    홍수 프레임·유령 선박은 뺀다.
+    """
+    d = df[df.msg_type.isin((1, 2, 3))]
+    if exclude_mmsi:
+        d = d[~d.mmsi.isin(exclude_mmsi)]
+    if drop is not None:
+        d = d[~drop.reindex(d.index, fill_value=False)]
+    d = d.sort_values(["mmsi", "vsi_time"])
+    if d.empty:
+        return _empty(df)
+    dt = d.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
+    nominal = table1_nominal(d, thr)
+    ratio = dt / nominal
+    w = thr["ri_window"]
+    g = d.mmsi
+
+    def roll(s: pd.Series, fn="mean"):
+        r = s.groupby(g).transform(lambda x: getattr(x.rolling(w, min_periods=w // 2, center=True), fn)())
+        return r
+
+    valid = dt > 0
+    slow = pd.Series(np.where(valid, (ratio > thr["ri_slow_factor"]).astype(float), np.nan), index=d.index)
+    rate = roll(slow)
+    p10 = ratio.where(valid).groupby(g).transform(lambda x: x.rolling(w, min_periods=w // 2, center=True).quantile(0.10))
+    k = np.round(ratio)
+    shares = np.column_stack([roll(pd.Series(np.where(valid, (k == kk).astype(float), np.nan), index=d.index)).to_numpy()
+                              for kk in range(1, 7)])
+    with np.errstate(invalid="ignore"):
+        dom_share = np.nanmax(np.where(np.isnan(shares), -1, shares), axis=1)
+        dom_k = np.argmax(np.where(np.isnan(shares), -1, shares), axis=1) + 1
+    snr_w = roll(d.vsi_snr.astype(float)) if "vsi_snr" in d.columns else pd.Series(np.nan, index=d.index)
+    gdev = (ratio - k).abs().where(valid).groupby(g).transform(
+        lambda x: x.rolling(w, min_periods=w // 2, center=True).median())
+    hit = (rate.notna() & (rate >= thr["ri_slow_rate"]) & (p10 >= thr["ri_slow_p10"])
+           & (dom_k >= 2) & (dom_share >= thr["ri_slow_dom_share"])
+           & (snr_w.isna() | (snr_w >= thr["ri_slow_snr_min"]))
+           & (gdev <= thr["ri_slow_grid_dev"]))
+    out = _empty(df)
+    out.loc[d.index[hit]] = True
+    return out
+
+
 # ── 전체 실행 ───────────────────────────────────────────────────────
 def build_rssi_context(df: pd.DataFrame, ctx: dict | None,
                        exclude_mmsi: set | None = None) -> dict:
@@ -1247,4 +1313,6 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None,
         "SPOOF_TELEPORT":            teleport,
         "CH_ALTERNATION_FAIL":       ch_alternation_fail(df, t, exclude_mmsi=ghost_mmsi,
                                                          drop=flood_rows),
+        "RI_DIST_SLOW":              ri_dist_slow(df, t, ctx, exclude_mmsi=ghost_mmsi | flood_mmsi,
+                                                  drop=flood_rows),
     }, index=df.index)

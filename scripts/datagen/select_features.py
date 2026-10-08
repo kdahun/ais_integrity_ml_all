@@ -187,6 +187,7 @@ def main() -> int:
         bst, f1_all, th_all = fit_eval(T, y, trc, vac, cands, a.rounds)
         share = shap_share(bst, T, cands, trc, a.sample)
         rec["shap_share"] = {f: round(float(v), 6) for f, v in share.items()}
+        rec["trained"] = True
         rec["f1_all"] = f1_all
         rec["by_cutoff"] = {}
         for cut in cutoffs:

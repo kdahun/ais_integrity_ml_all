@@ -63,6 +63,8 @@ def main() -> int:
                     help="truth = 버전 G(생성기 정답) · rule = 버전 R(위협 엔진 판정). "
                          "주면 19코드 표(ml_table_<name>.parquet)를 코드별 feature 로 학습한다")
     ap.add_argument("--out", type=Path, help="--target 모드 모델 폴더 (기본 output/datagen/models_G|R)")
+    ap.add_argument("--no-selection", action="store_true",
+                    help="설정의 selection(SHAP 거르기·절단)을 무시하고 손 목록(XGB_PER_CODE)으로 학습 — 전/후 비교 실험용")
     a = ap.parse_args()
     if a.target:
         if a.table == OUT / "ml_table.parquet":
@@ -178,6 +180,9 @@ def main_versioned(a) -> int:
     out = a.out or (OUT / f"models_{ver}")
     X = pd.read_parquet(a.table)
     cfg = MF.load_config()
+    if getattr(a, "no_selection", False):
+        cfg = {k: v for k, v in cfg.items() if k != "selection"}
+        print("  (selection 무시 — 손 목록으로 학습)")
     tr, va = X.split == "train", X.split == "valid"
     print(f"버전 {ver} (정답 = {'생성기 정답' if ver == 'G' else '위협 엔진 판정'}) · 표 {a.table.name} "
           f"{X.shape} · train {tr.sum():,} / valid {va.sum():,} 행 · "
