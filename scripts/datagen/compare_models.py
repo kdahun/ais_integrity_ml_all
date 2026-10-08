@@ -128,6 +128,7 @@ def main() -> int:
                     help="정식 채점에 쓸 배 무리(grp 열, 예 B,F). 기본: 평가표 meta 의 groups_kept 가 B,F 가 아니고 표에 A 가 섞여 있으면 B,F. "
                          "주면 전체 배 집계(all_ships)를 나란히 낸다")
     ap.add_argument("--out", type=Path, default=OUT / "model_compare.json")
+    ap.add_argument("--note", default=None, help="채점 원장(eval_scoring_log.jsonl)에 남길 사유 — 재채점일 때 반드시 적는다")
     a = ap.parse_args()
 
     E_full = pd.read_parquet(a.eval_table)
@@ -281,7 +282,8 @@ def main() -> int:
     truth_name = (em and em.get("truth")) or a.eval_table.stem
     with log.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"created": doc["meta"]["created"], "eval_truth": truth_name, "eval_table": a.eval_table.name,
-                             "train_table": a.train_table.name, "commit": commit, "out": a.out.name}, ensure_ascii=False) + "\n")
+                             "train_table": a.train_table.name, "commit": commit, "out": a.out.name,
+                             **({"note": a.note} if a.note else {})}, ensure_ascii=False) + "\n")
     n_scored = sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.strip()
                    and json.loads(line).get("eval_truth") == truth_name)
     doc["meta"]["eval_scorings"] = {"eval_truth": truth_name, "count": n_scored, "log": log.name}

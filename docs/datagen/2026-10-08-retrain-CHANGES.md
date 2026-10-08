@@ -393,7 +393,145 @@ TIMEOUT_NOT_DEC −4(std 안). 2026-10-06 거리 공식 비교(ds_008 +5.8%p)와
 
 ### 3-5. 최종 모델의 valid 표 (참고 — 전 가족 재학습이라 valid 도 학습에 들어감)
 
-(채움 — valid_report_r3.json)
+#### 3-5-0. 결함과 수정 — `train_ml.py --refit-all` 의 재학습 라운드 (2026-10-09 03:20, 코디네이터 승인 뒤 ds_011 재채점)
+
+- **증상**: 최종 모델(전 가족 재학습)의 valid 3회차 표에서 XGB 열이 무너졌다 — G xgb 평균 **47.0**, R xgb **29.5**(1·2회차 85 안팎).
+  쉬운 코드가 **전 행 양성**(UNAUTH_BASE_STATION valid F1 1.6 · 예측 = 전 행, SPOOF_STATIC 5.4, GHOST 26.5 …) 또는 **전 행 음성**(SLOT_FLOOD R 0.0,
+  SLOT_NUM_MISMATCH R 0.0, FATDMA R 0.0). 재학습에 쓴 valid 행에서조차 그러니 모델 자체가 깨진 것.
+- **원인**: 재학습 라운드를 `best_iteration + 1` 로 잡았다. 1차 모델(train 만, 조기 종료 20)은 `best_iteration + 20` 그루까지 다 갖고 있고,
+  임계(`best_threshold`)와 4겹 OOF(`cv_eval`)는 모두 `iteration_range` 없이 **그 트리 전부**로 예측해 정한 값이다. xgboost 3.4 의 `Booster.predict` 는
+  `best_iteration` 을 자동 적용하지 않는다. 그래서 조기 종료가 0~9 라운드에서 걸린 쉬운 코드는 재학습본이 트리 1~10개가 되어 확률이
+  0.30~0.41(UNAUTH_BASE_STATION, 임계 0.10) 또는 0.16~0.27(SPOOF_BASE_STATION, 임계 0.05)에 뭉쳤고 — 임계보다 전부 위(전 행 양성)거나,
+  반대로 전부 아래(전 행 음성)가 됐다.
+- **발견 경로**: ds_011 1회 채점(02:39) 결과를 코디네이터 검토용으로 정리하다 XGB 열이 1~3 인 것을 보고 → valid 3회차 표(ds_011 보기 전 단계)를
+  다시 확인하니 같은 증상 → 모델 파일의 트리 수(1·1·10·8)와 확률 분포로 원인 확정.
+- **수정**(한 줄): 재학습 라운드 = `bst.num_boosted_rounds()`(1차 모델의 실제 트리 수). 보고 JSON 에 `best_iteration` 과 `n_trees` 를 따로 적는다.
+  ds_011 의 어떤 정보도 쓰지 않았다(어느 코드가 틀렸는지가 아니라 "모델이 전 행 양성"이라는 valid 상의 사실만 봄).
+- **코디네이터 답(ask, 03:25)**: 조정이 아니라 결함 수정으로 인정. 조건 ① 재학습 뒤 valid 3회차 XGB 가 OOF(겹 std) 안인지 먼저 보이고 ds_011 로 간다
+  ② 원장 2회, 사유 명기, 1회차 결과는 `_backup_20261008/ds011_r1_defect/` 에 보존 ③ 2회차의 룰·kNN 행은 1회차와 tp/fp/fn/tn 완전 동일해야 한다
+  ④ 그 외 모델·임계·feature·게이트 불변 ⑤ CHANGES 에 원인·증상·발견 경로 기록. → 아래 3-5-1 · §4.
+- kNN 의 `--refit-all` 은 이 결함과 무관하다(참조 집합만 다시 만들고 임계·게이트는 1차 값 유지 — valid 표에서 G kNN 평균 89.8 로 정상).
+
+#### 3-5-1. 수정 뒤 valid 3회차 표 (XGB 재학습 · kNN 그대로) — 조건 ①
+
+valid_report_r3.json(`--round 3 --note "최종(결함 수정 뒤)"`) — 채점 기준은 두 버전 모두 생성기 정답. 전 가족 재학습이라 valid 행도 학습에 들어갔으므로
+**이 표는 "모델이 깨지지 않았다"는 확인용**이지 일반화 성능이 아니다(그건 §3-4 OOF 와 §4 ds_011).
+
+```
+코드                           valid 배 │      룰 │  G xgb  G knn │  R xgb  R knn  (90 미만 *)
+UNAUTH_BASE_STATION               20 │  100.0 │  100.0  100.0 │  100.0  100.0
+SPOOF_BASE_STATION                 1 │  100.0 │  100.0  100.0 │  100.0  100.0 (거칠게 읽힘)
+SLOT_FLOOD                        10 │   90.7 │   99.3   99.4 │   90.7   90.6 (거칠게 읽힘)
+GHOST_FLEET                       39 │   91.0 │   99.1  100.0 │   91.0   95.2
+INTERROGATION_FLOOD                5 │   95.3 │  100.0   99.9 │   97.5   98.9 (거칠게 읽힘)
+SPOOF_POSITION_RSSI               22 │   76.2 │  100.0  100.0 │   81.0   80.3 *
+SPOOF_STATIC_DATA                 21 │   95.6 │  100.0  100.0 │   95.6   95.4
+ON_LAND                            8 │   93.1 │   99.9   99.9 │   93.1   93.3 (거칠게 읽힘)
+SLOT_RESELECT_OUT_OF_SI           11 │   96.4 │   86.6   97.3 │   82.8   92.8 * (거칠게 읽힘)
+SLOT_SYNC_OFFSET_DIST              5 │   99.8 │   99.9   99.9 │   99.7   99.7 (거칠게 읽힘)
+TIMEOUT_DIST_BAD                  14 │   53.2 │   56.7   61.1 │   53.2   54.2 * (거칠게 읽힘)
+RI_DIST_BAD                       14 │   91.0 │   99.1   99.1 │   91.4   88.1 * (거칠게 읽힘)
+SPOOF_BASE_STATION:FOREIGN         1 │  100.0 │  100.0  100.0 │  100.0  100.0 (거칠게 읽힘)
+UNAUTH_ASSIGNMENT                 20 │  100.0 │  100.0  100.0 │  100.0  100.0
+UNAUTH_CHANNEL_MGMT               20 │  100.0 │  100.0  100.0 │  100.0  100.0
+UNAUTH_RESERVATION                20 │  100.0 │  100.0  100.0 │  100.0  100.0
+SPOOF_CLONE                        7 │   85.1 │  100.0  100.0 │   85.2   85.5 * (거칠게 읽힘)
+SPOOF_TELEPORT                    15 │   96.7 │   96.8   97.7 │   95.4   96.6 (거칠게 읽힘)
+CH_ALTERNATION_FAIL                7 │   75.8 │   95.2   94.5 │   75.8   73.1 * (거칠게 읽힘)
+RI_DIST_SLOW                       6 │   32.5 │   78.4   87.2 │   71.1   57.7 * (거칠게 읽힘)
+RI_TOO_FAST                       14 │    8.2 │   98.4   99.1 │    0.9    7.5 * (거칠게 읽힘)
+RI_INTERVAL_BAD                   11 │    0.0 │   80.6   96.8 │      —      — * (거칠게 읽힘)
+RI_UNDER_REPORT                    6 │    0.0 │   94.1   87.2 │      —      — * (거칠게 읽힘)
+SLOT_NUM_MISMATCH                 13 │   59.9 │   99.9   98.6 │   59.4   59.3 * (거칠게 읽힘)
+SLOT_NUM_OFFSET_SYNC               5 │   94.1 │   99.9   99.9 │   97.2   94.1 (거칠게 읽힘)
+TIMEOUT_NOT_DECREMENTED            8 │      — │   88.0   99.7 │      —      — * (거칠게 읽힘)
+TIMEOUT_REINIT_OUT_OF_RANGE       14 │    0.0 │   55.3   61.1 │      —      — * (거칠게 읽힘)
+INTRUSION_OFFENSE                 11 │    0.0 │    8.4   11.5 │      —      — * (거칠게 읽힘)
+FATDMA_INTRUSION                  21 │    0.0 │   59.8   15.0 │    0.0    0.3 *
+
+평균: rule  69.1 · G_xgb  89.5 · G_knn  89.8 · R_xgb  81.7 · R_knn  81.8 · 90 미만 코드 15: SPOOF_POSITION_RSSI, SLOT_RESELECT_OUT_OF_SI, TIMEOUT_DIST_BAD, RI_DIST_BAD, SPOOF_CLONE, CH_ALTERNATION_FAIL, RI_DIST_SLOW, RI_TOO_FAST, RI_INTERVAL_BAD, RI_UNDER_REPORT, SLOT_NUM_MISMATCH, TIMEOUT_NOT_DECREMENTED, TIMEOUT_REINIT_OUT_OF_RANGE, INTRUSION_OFFENSE, FATDMA_INTRUSION
+```
+
+- 재학습 전(결함) 같은 표: G xgb 47.0 · R xgb 29.5 → 재학습 뒤 **89.5 · 81.7**. 룰·kNN 열은 두 표가 완전히 같다(모델 불변).
+- R xgb 의 valid 값이 룰 값과 거의 같은 것(CH_ALTERNATION_FAIL 75.8 = 룰 75.8 등)은 버전 R 이 룰 판정을 목표로 배우므로 당연 — 정답 기준으로는 룰의 한계를 그대로 물려받는다.
+
+**조건 ① — OOF(겹 std) 대조.** G 는 생성기 정답 기준, R 은 **자기 목표(룰 판정) 기준**으로 cv_eval 과 같은 잣대로 비교했다(valid_report 의 R 열은 정답 기준이라 OOF 와 직접 비교하면 안 된다).
+
+G (`spw50`, 세 코드는 `d4m5` — 최종 설정과 같은 조합):
+
+| 코드 | valid F1 | OOF F1 (조합) | 겹 std | 판정 |
+|---|---|---|---|---|
+| `UNAUTH_BASE_STATION` | 100.0 | 99.8 (spw50) | ±0.4 | OK |
+| `SPOOF_BASE_STATION` | 100.0 | 100.0 (spw50) | ±0.0 | OK |
+| `SLOT_FLOOD` | 99.3 | 98.9 (spw50) | ±0.7 | OK |
+| `GHOST_FLEET` | 99.1 | 99.3 (spw50) | ±0.6 | OK |
+| `INTERROGATION_FLOOD` | 100.0 | 99.9 (spw50) | ±0.1 | OK |
+| `SPOOF_POSITION_RSSI` | 100.0 | 88.3 (spw50) | ±10.1 | OK |
+| `SPOOF_STATIC_DATA` | 100.0 | 100.0 (spw50) | ±0.0 | OK |
+| `ON_LAND` | 99.9 | 97.2 (spw50) | ±2.2 | OK |
+| `SLOT_RESELECT_OUT_OF_SI` | 86.6 | 82.7 (spw50) | ±13.4 | OK |
+| `SLOT_SYNC_OFFSET_DIST` | 99.9 | 98.5 (spw50) | ±6.8 | OK |
+| `TIMEOUT_DIST_BAD` | 56.7 | 55.9 (spw50) | ±0.3 | OK |
+| `RI_DIST_BAD` | 99.1 | 98.5 (spw50) | ±0.4 | OK |
+| `SPOOF_BASE_STATION:FOREIGN` | 100.0 | 68.1 (spw50) | ±43.3 | OK |
+| `UNAUTH_ASSIGNMENT` | 100.0 | 100.0 (spw50) | ±0.0 | OK |
+| `UNAUTH_CHANNEL_MGMT` | 100.0 | 100.0 (spw50) | ±0.0 | OK |
+| `UNAUTH_RESERVATION` | 100.0 | 99.9 (spw50) | ±0.2 | OK |
+| `SPOOF_CLONE` | 100.0 | 92.7 (spw50) | ±6.7 | OK |
+| `SPOOF_TELEPORT` | 96.8 | 93.0 (spw50) | ±3.5 | OK |
+| `CH_ALTERNATION_FAIL` | 95.2 | 89.9 (spw50) | ±9.2 | OK |
+| `RI_DIST_SLOW` | 78.4 | 60.1 (d4m5) | ±13.5 | OK |
+| `RI_TOO_FAST` | 98.4 | 98.3 (spw50) | ±0.7 | OK |
+| `RI_INTERVAL_BAD` | 80.6 | 67.6 (d4m5) | ±3.8 | OK |
+| `RI_UNDER_REPORT` | 94.1 | 70.1 (d4m5) | ±18.6 | OK |
+| `SLOT_NUM_MISMATCH` | 99.9 | 97.2 (spw50) | ±2.2 | OK |
+| `SLOT_NUM_OFFSET_SYNC` | 99.9 | 98.5 (spw50) | ±6.8 | OK |
+| `TIMEOUT_NOT_DECREMENTED` | 88.0 | 94.9 (spw50) | ±3.9 | **아래** |
+| `TIMEOUT_REINIT_OUT_OF_RANGE` | 55.3 | 54.1 (spw50) | ±0.7 | OK |
+| `INTRUSION_OFFENSE` | 8.4 | 1.6 (spw50) | ±0.7 | OK |
+| `FATDMA_INTRUSION` | 59.8 | 63.8 (spw50) | ±3.8 | **아래** |
+
+→ 27/29 OK. TIMEOUT_NOT_DECREMENTED(valid 8척·거칠게 읽힘) 와 FATDMA_INTRUSION(0.2p 초과) 둘이 std 를 조금 넘지만 2σ 안이고, 결함 증상(전 행 양성 1~3 / 전 행 음성 0)과는 무관.
+
+R (`d4m5`, 예측 vs 룰 판정):
+
+| 코드 | valid F1(vs 룰) | OOF F1 | 겹 std | 판정 |
+|---|---|---|---|---|
+| `UNAUTH_BASE_STATION` | 100.0 | 99.8 | ±0.4 | OK |
+| `SPOOF_BASE_STATION` | 100.0 | 100.0 | ±0.0 | OK |
+| `SLOT_FLOOD` | 100.0 | 89.8 | ±2.0 | OK |
+| `GHOST_FLEET` | 100.0 | 91.9 | ±1.2 | OK |
+| `INTERROGATION_FLOOD` | 97.6 | 98.2 | ±0.6 | OK |
+| `SPOOF_POSITION_RSSI` | 89.5 | 88.4 | ±3.1 | OK |
+| `SPOOF_STATIC_DATA` | 100.0 | 98.2 | ±0.9 | OK |
+| `ON_LAND` | 99.9 | 90.7 | ±6.0 | OK |
+| `SLOT_RESELECT_OUT_OF_SI` | 86.1 | 81.7 | ±12.8 | OK |
+| `SLOT_SYNC_OFFSET_DIST` | 99.7 | 98.6 | ±6.8 | OK |
+| `TIMEOUT_DIST_BAD` | 100.0 | 53.1 | ±0.4 | OK |
+| `RI_DIST_BAD` | 99.4 | 92.9 | ±2.4 | OK |
+| `SPOOF_BASE_STATION:FOREIGN` | 100.0 | 68.1 | ±43.3 | OK |
+| `UNAUTH_ASSIGNMENT` | 100.0 | 100.0 | ±0.0 | OK |
+| `UNAUTH_CHANNEL_MGMT` | 100.0 | 100.0 | ±0.0 | OK |
+| `UNAUTH_RESERVATION` | 100.0 | 99.9 | ±0.2 | OK |
+| `SPOOF_CLONE` | 100.0 | 80.8 | ±10.3 | OK |
+| `SPOOF_TELEPORT` | 98.5 | 88.4 | ±5.4 | OK |
+| `CH_ALTERNATION_FAIL` | 100.0 | 94.2 | ±2.3 | OK |
+| `RI_DIST_SLOW` | 42.1 | 55.5 | ±18.5 | OK |
+| `RI_TOO_FAST` | 83.4 | 0.2 | ±0.3 | OK |
+| `RI_INTERVAL_BAD` | — | — | — | 학습 불가 |
+| `RI_UNDER_REPORT` | — | — | — | 학습 불가 |
+| `SLOT_NUM_MISMATCH` | 98.5 | 51.3 | ±21.8 | OK |
+| `SLOT_NUM_OFFSET_SYNC` | 96.9 | 94.9 | ±6.3 | OK |
+| `TIMEOUT_NOT_DECREMENTED` | — | — | — | 학습 불가 |
+| `TIMEOUT_REINIT_OUT_OF_RANGE` | — | — | — | 학습 불가 |
+| `INTRUSION_OFFENSE` | — | — | — | 학습 불가 |
+| `FATDMA_INTRUSION` | 6.6 | 0.1 | ±0.1 | OK |
+
+R: OOF−std 보다 낮은 코드: 0
+
+→ 24/24 OK (학습 불가 5코드 제외). 코디네이터에게 이 표를 보이고(ask 03:50) ds_011 재채점 승인을 받았다 → §4.
+
+
 
 ## 4. 최종 채점 ds_011 (지시서 §1 (c)) — 1회
 

@@ -271,7 +271,11 @@ def main_versioned(a) -> int:
             bst = xgb.train(params, dtr, min(hp["rounds"], 100), verbose_eval=False)
             f1, th = None, 0.5
             note = "valid 양성 없음 — 100라운드·임계 0.5 고정"
-        n_round = int(getattr(bst, "best_iteration", 0) or 0) + 1 if vpos > 0 else min(hp["rounds"], 100)
+        best_it = int(getattr(bst, "best_iteration", 0) or 0) if vpos > 0 else None
+        # 전 가족 재학습 라운드 = 1차 모델이 실제로 가진 트리 수(조기 종료 지점 + 20). 임계(best_threshold)와 교차검증(cv_eval)이
+        # 모두 iteration_range 없이 '트리 전부'로 예측해 정한 값이므로, best_iteration+1 로 줄이면 확률 분포가 달라져 임계가 맞지 않는다
+        # (2026-10-09 결함: best_iteration 0 인 쉬운 코드가 1트리 모델이 되어 전 행 양성 — CHANGES §3-5).
+        n_round = int(bst.num_boosted_rounds())
         if getattr(a, "refit_all", False):
             allc = (tr.to_numpy() | va.to_numpy()) & ~held
             dall = xgb.DMatrix(MF.apply_winsor(X.loc[allc, feats], bounds), label=y[allc])
@@ -284,7 +288,7 @@ def main_versioned(a) -> int:
                                 "mmsi": int(X.loc[allc & (y == 1).to_numpy(), "mmsi"].nunique()), "scale_pos_weight": params_all["scale_pos_weight"]}
         bst.save_model(str(out / f"{safe_name(c)}.json"))
         rec.update(trained=True, valid_f1=f1, threshold=th, note=note,
-                   best_iteration=n_round - 1,
+                   best_iteration=best_it, n_trees=n_round,
                    model_file=f"{safe_name(c)}.json")
         report.append(rec)
         f1s = f"{f1:.3f}" if f1 is not None else "  —  "
