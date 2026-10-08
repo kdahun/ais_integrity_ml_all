@@ -643,7 +643,25 @@ G 셋(룰·XGB·kNN) 기준으로는 여기에 `SLOT_FLOOD`(룰 90.9·XGB 99.6, 
 
 ## 6. 거리 공식 비교 (§1 (c)-9)
 
-(채움)
+`compare_knn_metrics.py --fresh`(학습 `ml_table_train` · 평가 `ml_table_ds011` 정식 B+F, 04:33~05:15) — 6종 공식을 **같은 feature·같은 k7·같은 관문 규칙(valid 정상 p99)** 으로
+학습표의 train 행만 참조로 다시 만들어 ds_011 에 댄 것. §4 의 최종 kNN(전 가족 재학습 참조, cosine)과는 참조 집합이 달라 숫자가 §4 보다 낮다 — **공식끼리 비교용**이다.
+`output/datagen/knn_metric_compare.json`, 콘솔 📐 탭.
+
+| 버전 · 모드 | 유클리드 | 맨해튼 | 체비쇼프 | **코사인** | 마할라노비스 | NCA |
+|---|---|---|---|---|---|---|
+| G gated 평균 F1 | 62.5 | 61.6 | 59.3 | **68.5** | 62.6 | 50.2 |
+| G ungated 평균 F1 | 65.9 | 66.3 | 63.9 | 65.6 | 65.6 | 50.3 |
+| G macro F1(위반·정상, gated) | 80.9 | 80.4 | 79.3 | **83.9** | 80.9 | 74.7 |
+| G Unknown 비율 | 15.1 | 15.1 | 15.3 | **11.1** | 17.7 | 17.7 |
+| R gated 평균 F1 | 65.6 | 67.2 | 62.8 | **72.9** | 65.5 | 57.6 |
+| R ungated 평균 F1 | 68.6 | 69.4 | 67.5 | 68.6 | 68.3 | 60.9 |
+| R Unknown 비율 | 14.5 | 13.1 | 13.6 | **9.4** | 17.6 | 11.7 |
+| 소요(초, G/R) | 38/36 | 251/228 | 315/292 | 534/487 | 38/37 | 651/335 |
+
+- **코사인이 관문을 켠 상태에서 가장 좋고(G 68.5 · R 72.9) Unknown 도 가장 적다(11.1 · 9.4%)** — §3-4 의 4겹 OOF 결론(euclid 71.3 → cosine 72.4, Unknown 6.9 → 3.6%)과 같은 방향. 관문을 끄면 맨해튼이 0.7p 앞서지만 관문 없는 kNN 은 계약(§3 Unknown 비율)에 못 쓴다.
+- NCA 는 어느 모드에서도 10p 이상 뒤진다(학습 시간도 가장 김). 마할라노비스는 유클리드와 같고 Unknown 만 는다.
+- 코드별로는 공식이 바꾸는 게 아니다: SPOOF_BASE_STATION 18.4(전 공식 동일 — §5-1 라벨 배치), RI_TOO_FAST·RI_DIST_SLOW·SLOT_NUM_MISMATCH·FATDMA 는 전 공식 10 이하(R). 공식 차이는 SLOT_FLOOD(79~95)·RI_DIST_BAD(21~60)·SLOT_RESELECT(79~91)에서 난다.
+
 
 ## 7. 콘솔 (§1 (d))
 
@@ -730,10 +748,13 @@ kNN 은 실해역 행의 **77%(G)·72%(R) 가 Unknown**(cosine 관문이 생성 
 - §5 의 "필요한 것" 중 생성기·라벨 쪽(한 고장 두 코드, 피해자 라벨, 사칭당한 정식 기지국 시나리오의 학습 벌 부재)은 사용자·코디네이터 결정 사항.
 
 
-## 9. 커밋
+## 9. 커밋 (feat/datagen-viewer, 출발점 bfe2e5c)
 
-| 커밋 | 내용 |
-|---|---|
-| `4c75157` | (a) 1/2 — track_mmsi 보존 · ship_groups.py · build_ml_table --groups · merge_ml_tables.py · compare_models 이중 집계 |
-| `589fedb` | 준비 2/2 — select_features mode add · train_ml/train_knn 조정 옵션 · valid_report · 채점 횟수 원장 · 콘솔 ds_011 |
-| `6a65e19` | 3회차 feature 5개 · cv_eval.py · RUN/CHANGES 초안 |
+- `57b6f4b` docs(datagen): A2 — CHANGES §4 ds_011 2회 채점 표·§5 코드별 원인(라벨 배치·kNN 관문·단일 수신소)·§7 콘솔·실해역 표·§8 불변 · RUN 재채점 사유·실해역 순서 · NEXT_SESSION ⓪-5
+- `e1eb605` fix(datagen): A2 — train_ml --refit-all 재학습 라운드 = 1차 모델 트리 수(best_iteration+1 이면 쉬운 코드가 1트리 모델이 되어 전 행 양성) · compare_models --note(채점 원장 사유) · CHANGES §3-5 결함·수정·valid 3회차·OOF 대조
+- `da83bed` feat(datagen): A2 — run_rules.py --real(실해역 DB 에 동결 룰베이스, --out-dir 필수) · CHANGES §3-4 4겹 OOF 표·채택 근거 · RUN 최종 명령
+- `e10fdf6` feat(datagen): A2 — cv_compare.py(조합별 OOF 표) · cv_eval 겹 안 전부 결측 열 보정·학습 불가 코드 평균 제외 · train_ml/train_knn --refit-all(전 가족 재학습) · CHANGES 배 수 표·1회차 분석
+- `6a65e19` feat(datagen): A2 3회차 feature(정식 국 FATDMA 예약·예약 배치 합집합·체인 첫 time-out·격자 편차 창) · 가족 4겹 교차검증 cv_eval.py · RUN/CHANGES 초안
+- `589fedb` feat(datagen): A2 준비 2/2 — SHAP '더하기' 모드(배 단위 feature 제외·벌 교차표 판단) · XGB/kNN 조정 옵션 · valid 회차 표 · 채점 횟수 원장 · 콘솔 ds_011
+- `4c75157` feat(datagen): A2 (a) 1/2 — 정답지 track_mmsi 보존 · 항적 가족 단위 배 무리(ship_groups.py, 평가 60%) · 5벌 학습표 합치기 · ds_011 정식/전체배 이중 집계
+- (마지막) 이 문서 §6·§9 마무리 커밋
