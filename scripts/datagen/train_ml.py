@@ -65,6 +65,15 @@ def main() -> int:
     ap.add_argument("--out", type=Path, help="--target 모드 모델 폴더 (기본 output/datagen/models_G|R)")
     ap.add_argument("--no-selection", action="store_true",
                     help="설정의 selection(SHAP 거르기·절단)을 무시하고 손 목록(XGB_PER_CODE)으로 학습 — 전/후 비교 실험용")
+    # 2026-10-08 A2 §1-4 — 조정 가능 항목(전 코드 공통 CLI + 코드별 JSON). 바꾼 값과 근거는 report.json·CHANGES 에.
+    ap.add_argument("--max-depth", type=int, default=6)
+    ap.add_argument("--eta", type=float, default=0.1)
+    ap.add_argument("--min-child-weight", type=float, default=1.0)
+    ap.add_argument("--subsample", type=float, default=0.8)
+    ap.add_argument("--colsample", type=float, default=0.8)
+    ap.add_argument("--spw", default="auto", help="scale_pos_weight — auto(음성/양성)·숫자·'cap:N'(auto 를 N 으로 상한)")
+    ap.add_argument("--params-json", type=Path,
+                    help="코드별 덮어쓰기 JSON {코드: {max_depth, eta, min_child_weight, subsample, colsample, spw, rounds}} — valid 로 정한 값")
     a = ap.parse_args()
     if a.target:
         if a.table == OUT / "ml_table.parquet":
@@ -168,6 +177,25 @@ def best_threshold(p: np.ndarray, y: np.ndarray) -> tuple[float, float]:
     return best
 
 
+def resolve_params(a, code: str, n_train: int, pos: int) -> dict:
+    """코드별 하이퍼파라미터 — CLI 기본값 위에 --params-json 의 코드 항목을 덮는다. spw 는 auto/숫자/cap:N."""
+    hp = {"max_depth": a.max_depth, "eta": a.eta, "min_child_weight": a.min_child_weight,
+          "subsample": a.subsample, "colsample": a.colsample, "spw": a.spw, "rounds": a.rounds}
+    if getattr(a, "_params_override", None) is None:
+        a._params_override = (json.loads(a.params_json.read_text(encoding="utf-8")) if getattr(a, "params_json", None) else {})
+    hp.update({k: v for k, v in (a._params_override.get(code) or {}).items() if k in hp})
+    auto = max(1.0, (n_train - pos) / max(pos, 1))
+    s = str(hp["spw"])
+    if s == "auto":
+        hp["spw"] = auto
+    elif s.startswith("cap:"):
+        hp["spw"] = min(auto, float(s[4:]))
+    else:
+        hp["spw"] = float(s)
+    hp["spw_auto"] = auto
+    return hp
+
+
 def main_versioned(a) -> int:
     import datetime
     import subprocess
@@ -223,20 +251,21 @@ def main_versioned(a) -> int:
 
         Xtr = MF.apply_winsor(X.loc[trc, feats], bounds)
         dtr = xgb.DMatrix(Xtr, label=y[trc])
-        spw = max(1.0, (int(trc.sum()) - pos) / max(pos, 1))
+        hp = resolve_params(a, c, int(trc.sum()), pos)
         params = {"objective": "binary:logistic", "eval_metric": "aucpr",
-                  "max_depth": 6, "eta": 0.1, "subsample": 0.8,
-                  "colsample_bytree": 0.8, "scale_pos_weight": spw,
+                  "max_depth": hp["max_depth"], "eta": hp["eta"], "min_child_weight": hp["min_child_weight"],
+                  "subsample": hp["subsample"], "colsample_bytree": hp["colsample"], "scale_pos_weight": hp["spw"],
                   "nthread": 8, "seed": 42}
+        rec["params"] = hp
         if vpos > 0:
             dva = xgb.DMatrix(MF.apply_winsor(X.loc[vac, feats], bounds), label=y[vac])
-            bst = xgb.train(params, dtr, a.rounds, evals=[(dva, "valid")],
+            bst = xgb.train(params, dtr, hp["rounds"], evals=[(dva, "valid")],
                             early_stopping_rounds=20, verbose_eval=False)
             f1, th = best_threshold(bst.predict(dva), y[vac].to_numpy())
             note = ""
         else:
             # valid 에 양성 배가 없다 — 조기 종료·임계 선택을 못 한다. 고정 라운드·임계 0.5.
-            bst = xgb.train(params, dtr, min(a.rounds, 100), verbose_eval=False)
+            bst = xgb.train(params, dtr, min(hp["rounds"], 100), verbose_eval=False)
             f1, th = None, 0.5
             note = "valid 양성 없음 — 100라운드·임계 0.5 고정"
         bst.save_model(str(out / f"{safe_name(c)}.json"))
@@ -259,6 +288,9 @@ def main_versioned(a) -> int:
             "table_meta": json.loads(tmeta.read_text(encoding="utf-8")) if tmeta.exists() else None,
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "commit": commit, "min_pos": a.min_pos, "rounds": a.rounds,
+            "params_default": {"max_depth": a.max_depth, "eta": a.eta, "min_child_weight": a.min_child_weight,
+                               "subsample": a.subsample, "colsample": a.colsample, "spw": a.spw},
+            "params_json": str(a.params_json) if a.params_json else None, "no_selection": bool(getattr(a, "no_selection", False)),
             "feature_selection": (cfg.get("selection") or {}).get("meta"), "codes": report}
     (out / "report.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
                                      encoding="utf-8")

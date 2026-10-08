@@ -317,10 +317,12 @@ def main() -> int:
                     help="truth = 버전 G · rule = 버전 R · both = 둘 다(기본)")
     ap.add_argument("--metrics", default=",".join(METRICS),
                     help=f"쉼표로 — 기본 6종 전부: {','.join(METRICS)}")
-    ap.add_argument("--table", type=Path, default=OUT / "ml_table_ds007.parquet",
-                    help="학습표 (train/valid) — 학습·임계·게이트·변환 학습")
-    ap.add_argument("--eval-table", type=Path, default=OUT / "ml_table_ds008.parquet",
-                    help="평가표 — 판정·채점에만")
+    ap.add_argument("--table", type=Path, default=OUT / "ml_table_train.parquet",
+                    help="학습표 (train/valid) — 학습·임계·게이트·변환 학습 (기본 5벌 합친 ml_table_train, 2026-10-08 A2)")
+    ap.add_argument("--eval-table", type=Path, default=OUT / "ml_table_ds011.parquet",
+                    help="평가표 — 판정·채점에만 (기본 ds_011)")
+    ap.add_argument("--eval-groups", default=None,
+                    help="정식 채점 무리(grp 열, 예 B,F). 기본: 표에 A 가 섞여 있으면 B,F (compare_models 와 같다)")
     ap.add_argument("--min-pos", type=int, default=30,
                     help="train 양성이 이보다 적은 코드는 학습 불가 — train_knn.py 와 같은 기준")
     ap.add_argument("--out", type=Path, default=OUT / "knn_metric_compare.json")
@@ -357,6 +359,14 @@ def main() -> int:
         raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 표인지 확인")
     if "split" in E.columns and (E.split != "eval").any():
         print("⚠ 평가표에 eval 이 아닌 split 이 있다 — 표를 확인할 것")
+    # 정식 평가 무리 — 학습쪽 가족(A)이 섞인 표면 B+F 만 (2026-10-08 A2; compare_models 와 같은 규칙)
+    if "grp" in E.columns:
+        present = set(E.grp.unique())
+        groups = set(a.eval_groups.split(",")) if a.eval_groups else ({"B", "F"} if present - {"B", "F"} else None)
+        if groups:
+            n0 = len(E)
+            E = E[E.grp.isin(groups)].reset_index(drop=True)
+            print(f"정식 채점 무리 {sorted(groups)} — 평가표 {n0:,} → {len(E):,}행 (학습쪽 가족 제외)")
     print(f"학습 {a.table.name} {T.shape} · 평가 {a.eval_table.name} {E.shape} · "
           f"공식 {mets} · 버전 {[VERSIONS[t] for t in targets]}")
     pre = Preprocessor(feats).fit(T[tr])          # 정답 종류와 무관 — train 행만으로 fit
@@ -372,8 +382,8 @@ def main() -> int:
                   "pos_cap": TK.POS_CAP, "normal_cap": TK.NORMAL_CAP, "gate_pct": TK.GATE_PCT,
                   "min_pos": a.min_pos, "n_features": len(feats),
                   "n_dims": len(pre.out_cols_), "features": feats},
-        "per_metric": {"threshold": "코드별 투표 임계 = ds_007 valid F1 최대 (0.05~0.95, 0.05 간격)",
-                       "gate": f"Unknown 게이트 = ds_007 valid 정상 행 평균 거리 p{TK.GATE_PCT:g}"},
+        "per_metric": {"threshold": f"코드별 투표 임계 = 학습표({a.table.name}) valid F1 최대 (0.05~0.95, 0.05 간격)",
+                       "gate": f"Unknown 게이트 = 학습표 valid 정상 행 평균 거리 p{TK.GATE_PCT:g}"},
         "modes": {"gated": "운영 판정 — Unknown 게이트에 걸린 행은 판정 0",
                   "ungated": "이웃 품질 — 게이트 없이 투표 임계만"},
         "accuracy_note": "정확도는 참고용 — 위반 행이 드물어 늘 높다. 비교는 F1 로.",

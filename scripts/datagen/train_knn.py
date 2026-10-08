@@ -180,8 +180,18 @@ def pick_gate(sv: np.ndarray, yv: np.ndarray) -> tuple[float, int]:
     return gate, int(normal_v.sum())
 
 
+def make_nn(metric: str, k: int):
+    """거리 공식별 NearestNeighbors — compare_knn_metrics.make_nn 과 같은 설정(코사인은 brute)."""
+    from sklearn.neighbors import NearestNeighbors
+    if metric == "euclidean":
+        return NearestNeighbors(n_neighbors=k, n_jobs=-1)
+    if metric == "cosine":
+        return NearestNeighbors(n_neighbors=k, metric="cosine", algorithm="brute", n_jobs=-1)
+    return NearestNeighbors(n_neighbors=k, metric=metric, n_jobs=-1)
+
+
 def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
-          min_pos: int = 30) -> None:
+          min_pos: int = 30, k: int = K, metric: str = "euclidean", gate_pct: float = GATE_PCT) -> None:
     codes = [c for c in cfg["codes"] if f"y_{target}__{c}" in T.columns]
     if len(codes) < len(cfg["codes"]):
         print(f"  ⚠ 표에 정답 열이 없는 코드 {[c for c in cfg['codes'] if c not in codes]} — 뺀다")
@@ -196,10 +206,9 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
 
     ref_i, n_pos, n_ref_pos, n_normal = select_reference(Y, tr, codes, held=H)
 
-    from sklearn.neighbors import NearestNeighbors
     pre = Preprocessor(feats).fit(T[tr])
     Xref = pre.transform(T.iloc[ref_i])
-    nn = NearestNeighbors(n_neighbors=K, n_jobs=-1).fit(Xref)
+    nn = make_nn(metric, k).fit(Xref)
     ref_y = Y[ref_i]
     print(f"[참조] {len(ref_i):,}행 (양성 행 {n_ref_pos:,} · 정상 {n_normal:,}) · "
           f"feature {len(feats)} → 전처리 {len(pre.out_cols_)}차원")
@@ -215,8 +224,11 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
         f1s = f"{r['valid_f1']:.3f}" if r.get("valid_f1") is not None else "—"
         print(f"  {c:28s} {n_pos[c]:>10,} {r['valid_pos']:>10,} {f1s:>9s} {r['threshold']:>5.2f}"
               + ("  학습 불가" if not r["trained"] else ""))
-    gate, n_cal = pick_gate(sv, yv)
-    print(f"\n[게이트] valid 정상 {n_cal:,}행 거리 p{GATE_PCT:g} = {gate:.3f}")
+    normal_v = yv.sum(axis=1) == 0
+    gate = float(np.percentile(sv[normal_v], gate_pct)) if normal_v.any() else float("inf")
+    n_cal = int(normal_v.sum())
+    unk_valid = float((sv > gate).mean())
+    print(f"\n[게이트] valid 정상 {n_cal:,}행 거리 p{gate_pct:g} = {gate:.3f} · valid Unknown {unk_valid:.1%} · k={k} · 공식 {metric}")
 
     (home / "artifacts").mkdir(parents=True, exist_ok=True)
     (home / "shared").mkdir(parents=True, exist_ok=True)
@@ -227,13 +239,14 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     (home / "artifacts" / "thresholds.json").write_text(
         json.dumps(thresholds, ensure_ascii=False, indent=2), encoding="utf-8")
     (home / "artifacts" / "gate.json").write_text(json.dumps(
-        {"threshold": gate, "percentile": GATE_PCT, "n_calibration": n_cal},
+        {"threshold": gate, "percentile": gate_pct, "n_calibration": n_cal, "valid_unknown_rate": unk_valid,
+         "k": k, "metric": metric},
         indent=2), encoding="utf-8")
     (home / "artifacts" / "model_version.json").write_text(json.dumps(
         {"version": 1, "kind": "datagen", "target": target}, indent=2), encoding="utf-8")
     (home / "shared" / "train_meta.json").write_text(json.dumps({
         "feature_cols": feats, "target": target, "version": VERSION_OF[target],
-        "table": table_name, "codes": list(codes), "k": K, "pos_cap": POS_CAP,
+        "table": table_name, "codes": list(codes), "k": k, "metric": metric, "gate_pct": gate_pct, "pos_cap": POS_CAP,
         "normal_cap": NORMAL_CAP, "min_pos": min_pos, "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "feature_selection": (cfg.get("selection") or {}).get("meta"),
         "hold_policy": "exclude" if target == "rule" else "include",
@@ -307,6 +320,10 @@ def main() -> int:
     ap.add_argument("--map-only", action="store_true", help="학습은 건너뛰고 지도만 다시 만든다")
     ap.add_argument("--min-pos", type=int, default=30,
                     help="train 양성이 이보다 적은 코드는 학습 불가(판정 안 함) — XGBoost 와 같은 기준")
+    # 2026-10-08 A2 §1-4 — 조정 가능 항목. 기본은 실해역 kNN 과 같은 k=7·유클리드·p99.
+    ap.add_argument("--k", type=int, default=K)
+    ap.add_argument("--metric", default="euclidean", help="euclidean(기본)·cosine·manhattan·chebyshev")
+    ap.add_argument("--gate-pct", type=float, default=GATE_PCT, help="Unknown 게이트 백분위(기본 99)")
     a = ap.parse_args()
 
     ver = VERSION_OF[a.target]
@@ -315,7 +332,7 @@ def main() -> int:
     if not a.map_only:
         T = pd.read_parquet(a.table)
         print(f"버전 {ver} · 표 {a.table.name} {T.shape} → 홈 {home}")
-        train(T, a.target, home, cfg, a.table.name, a.min_pos)
+        train(T, a.target, home, cfg, a.table.name, a.min_pos, k=a.k, metric=a.metric, gate_pct=a.gate_pct)
     if a.eval_table:
         E = pd.read_parquet(a.eval_table)
         build_map(home, E, a.eval_table.name)

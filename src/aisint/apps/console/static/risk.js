@@ -506,7 +506,7 @@ async function loadRiskTable(){
       <td style="text-align:left;white-space:nowrap">${r.review?`<b>${{correct:'맞음',wrong:'틀림',hold:'보류'}[r.review]}</b>${r.review_memo?' <span class="hint" title="${r.review_memo}">메모</span>':''} <a href="#" onclick="review(${key},'clear');return false">×</a>`:
         `<a href="#" onclick="review(${key},'correct');return false">맞음</a> · <a href="#" onclick="review(${key},'wrong');return false">틀림</a> · <a href="#" onclick="review(${key},'hold');return false">보류</a>`}</td></tr>`;}).join('');
   const pages=Math.max(1,Math.ceil(RTD.total/RT.size));
-  box.innerHTML=`<p class="hint">${rfmt(RTD.total)}행 (확인 표시 ${rfmt(RTD.n_reviewed)}) · ${RTD.page}/${pages}쪽 · 확인 표시는 ${RS.review_file} 에 append-only 로 저장${RM.dataset==='ds_008'?' · <b>ds_008 의 확인 표시는 보고서 검증용이며 라벨 수정 근거가 아닙니다</b>':''} · "우선 처리 점수"는 2단계(승격 규칙) 자리</p>
+  box.innerHTML=`<p class="hint">${rfmt(RTD.total)}행 (확인 표시 ${rfmt(RTD.n_reviewed)}) · ${RTD.page}/${pages}쪽 · 확인 표시는 ${RS.review_file} 에 append-only 로 저장${RM.dataset!=='real'?' · <b>생성 벌의 확인 표시는 보고서 검증용이며 라벨 수정 근거가 아닙니다</b>':''} · "우선 처리 점수"는 2단계(승격 규칙) 자리</p>
     <div class="tw"><table class="cmp"><thead><tr>${th}</tr></thead><tbody>${rows||'<tr><td colspan="18" class="hint">해당 행 없음</td></tr>'}</tbody></table></div>
     <div class="btnrow"><button class="mapbtn" ${RT.page<=1?'disabled':''} onclick="RT.page--;loadRiskTable()">◀ 이전</button><button class="mapbtn" ${RT.page>=pages?'disabled':''} onclick="RT.page++;loadRiskTable()">다음 ▶</button>
       <select onchange="RT.size=+this.value;RT.page=1;loadRiskTable()">${[25,50,100,200].map(n=>`<option ${n===RT.size?'selected':''}>${n}</option>`).join('')}</select><span class="hint">행/쪽</span></div>`;
@@ -734,7 +734,7 @@ async function showSummary(){
   try{ if(!RS)RS=await rget('/api/risk_state'); }catch(e){RQ('#detail').innerHTML=`<p class="hint">${e.message}</p>`;return;}
   const dsOpts=Object.entries(RS.datasets).map(([k,v])=>`<option value="${k}" ${k===RSM.dataset?'selected':''}>${v.label}</option>`).join('');
   RQ('#detail').innerHTML=`<h2>📋 ML 결과 — 위협 종별 집계</h2>
-    <p class="hint">위협 1~5 × 영향등급 H/M/L 로 탐지 건수(행)·배 수·배 비율을 모읍니다. ds_008 은 정답지로 위협별 정밀도·재현율·F1, 실해역은 <b>룰 일치율</b>(ML∧룰 ÷ ML∨룰)과 <b>수동 확인 대비</b>(지도 탭 표에서 맞음/틀림으로 표시한 것). 위협 배정이 "잠정"인 코드는 배지로 표시.</p>
+    <p class="hint">위협 1~5 × 영향등급 H/M/L 로 탐지 건수(행)·배 수·배 비율을 모읍니다. 생성 벌(ds_011·ds_008)은 정답지로 위협별 정밀도·재현율·F1, 실해역은 <b>룰 일치율</b>(ML∧룰 ÷ ML∨룰)과 <b>수동 확인 대비</b>(지도 탭 표에서 맞음/틀림으로 표시한 것). 위협 배정이 "잠정"인 코드는 배지로 표시.</p>
     <div class="rctl"><label>데이터 <select onchange="RSM.dataset=this.value;showSummary()">${dsOpts}</select></label>
       <label>버전 <select onchange="RSM.version=this.value;showSummary()"><option ${RSM.version==='G'?'selected':''}>G</option><option ${RSM.version==='R'?'selected':''}>R</option></select></label>
       <label>모델 <select onchange="RSM.model=this.value;showSummary()">${[['xgb','XGBoost'],['knn','kNN'],['rule','룰']].map(([k,l])=>`<option value="${k}" ${k===RSM.model?'selected':''}>${l}</option>`).join('')}</select></label>

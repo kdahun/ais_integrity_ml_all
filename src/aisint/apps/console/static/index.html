@@ -517,7 +517,8 @@ async function showCompare(version,method){
   const nCodes=C.ready?[...new Set(C.rows.map(r=>r.code))].length:null;
   let html=`<h2>📊 모델 성능 — 룰 · XGBoost · kNN${nCodes?` <span class="hint">(${nCodes}코드 = 위협 엔진 ${(C.meta&&C.meta.threat_codes||[]).length||19} + 동결 룰베이스 ${(C.meta&&C.meta.rule_codes||[]).length})</span>`:''}</h2>
     <div style="margin:6px 0 4px">${vbtn}</div>
-    <p class="hint">두 버전은 <b>같은 feature·같은 학습 데이터(ds_007)</b>를 쓰고 정답 종류만 다릅니다. 채점은 두 버전 모두 <b>평가 데이터(ds_008)의 생성기 정답</b> — 메시지 단위·수신 행 기준. 룰은 학습하지 않으므로 두 버전에 같은 값입니다. 룰베이스 코드(RI_*·SLOT_NUM_*·TIMEOUT_*·INTRUSION_OFFENSE·FATDMA_INTRUSION)의 "룰"은 <b>동결 룰베이스 엔진</b> 판정이고, 그 코드는 룰이 판정을 보류한 행(hold)을 채점에서 뺍니다.</p>`;
+    ${C.band?`<div class="band"><b>${C.band.text}</b>${C.band.eval_groups?` · 평가 무리 ${C.band.eval_groups.join('+')} (항적 가족 단위, 평가 가족 ${C.band.group_eval_share!=null?Math.round(C.band.group_eval_share*100)+'%':'?'} · 배 ${fmt(C.band.eval_ships)}/${fmt(C.band.eval_ships_in_table)})`:''}</div>`:''}
+    <p class="hint">두 버전은 <b>같은 feature·같은 학습 데이터${C.band?' ('+C.band.train+')':''}</b>를 쓰고 정답 종류만 다릅니다. 채점은 두 버전 모두 <b>평가 데이터${C.band?' ('+C.band.eval+')':''}의 생성기 정답</b> — 메시지 단위·수신 행 기준. 평가표에 학습쪽 항적 가족이 섞여 있으면 정식 점수는 평가 무리만이고, 같은 예측을 전체 배로 집계한 값(외운 몫 대조)은 F1 칸 아래 작은 글씨. 룰은 학습하지 않으므로 두 버전에 같은 값입니다. 룰베이스 코드(RI_*·SLOT_NUM_*·TIMEOUT_*·INTRUSION_OFFENSE·FATDMA_INTRUSION)의 "룰"은 <b>동결 룰베이스 엔진</b> 판정이고, 그 코드는 룰이 판정을 보류한 행(hold)을 채점에서 뺍니다.</p>`;
   if(!C.ready){
     html+=`<div class="sum"><b>${C.message}</b><br><span class="hint">PowerShell 에서 저장소 폴더 기준으로 위에서부터 차례로 — 자세한 설명은 docs/datagen/2026-10-01-model-compare-RUN.md</span>
       <pre class="cmds">${C.commands.join('\n')}</pre></div>`;
@@ -550,7 +551,8 @@ function compareTable(C){
       if(!r||!r.trained)return `<td colspan="4" class="untrained" title="${(r&&r.reason)||''}">학습 불가${r&&r.reason?' — '+r.reason:''}</td>`;
       const hl=best>0&&f1s[i]===best?' hl':'';
       const other=r.hold_included||r.hold_excluded, otherLabel=r.hold_included?'hold 포함':'hold 제외';
-      const sub=other?`<br><span class="hint" title="${otherLabel} 시 F1 (TP ${other.tp} · FP ${other.fp} · FN ${other.fn})">${otherLabel} ${pct(other.f1)}</span>`:'';
+      let sub=other?`<br><span class="hint" title="${otherLabel} 시 F1 (TP ${other.tp} · FP ${other.fp} · FN ${other.fn})">${otherLabel} ${pct(other.f1)}</span>`:'';
+      if(r.all_ships)sub+=`<br><span class="hint" title="같은 예측을 전체 배(학습쪽 가족 포함)로 집계 — 참고(외운 몫), 조정에 쓰지 않음 (TP ${r.all_ships.tp} · FP ${r.all_ships.fp} · FN ${r.all_ships.fn})">전체배 ${pct(r.all_ships.f1)}</span>`;
       return `<td>${pct(r.accuracy)}</td><td>${pct(r.precision)}</td><td>${pct(r.recall)}</td><td class="f1${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}${r.n_hold?' · hold '+(r.hold_policy==='exclude'?'제외':'포함')+' '+fmt(r.n_hold)+'행':''}">${pct(r.f1)}${sub}</td>`;}).join('')+`</tr>`;}).join('');
   return `<h2>코드별 지표 (버전 ${CMPVER}, %)</h2>
     <p class="hint">칸 색 = 그 코드에서 F1 이 가장 높은 모델. F1 칸에 마우스를 올리면 TP·FP·FN. <b>*정확도는 참고용</b> — 위반 행이 드물어 "전부 정상"이라고만 해도 99% 가 넘습니다. 비교는 F1 로 하세요(합격선 F1 ≥ 85%). "학습 불가" = 학습 데이터에 그 코드 양성이 너무 적어 모델을 만들지 않음. 룰베이스 코드의 hold 행(룰이 다음 프레임을 못 들어 판정 보류, R1-2 는 행의 약 85%)은 <b>룰·버전 R 채점에서 제외</b>, 버전 G 는 포함이 기본이며 다른 쪽 값을 작은 글씨로 나란히 둡니다(코디네이터 잠정 — 사용자 확정 필요).</p>
@@ -639,7 +641,7 @@ async function showMetrics(version,mode,stat){
   let html=`<h2>📏 거리 공식 비교 — kNN 거리 공식 6종</h2>
     <div style="margin:6px 0 4px">${vbtn}</div>
     <div style="margin:4px 0 4px">${mbtn}<span style="margin-left:12px;font-size:12.5px">지표 ${sel}</span></div>
-    <p class="hint">거리 공식만 바꿨습니다 — k=7·1/거리 가중 투표·참조 표본·feature 는 같습니다. 공식마다 거리 단위가 달라서 <b>코드별 투표 임계</b>와 <b>Unknown 게이트</b>만 학습 데이터(ds_007) valid 로 다시 정했습니다. 채점은 두 버전 모두 평가 데이터(ds_008)의 생성기 정답.<br>
+    <p class="hint">거리 공식만 바꿨습니다 — k=7·1/거리 가중 투표·참조 표본·feature 는 같습니다. 공식마다 거리 단위가 달라서 <b>코드별 투표 임계</b>와 <b>Unknown 게이트</b>만 학습 데이터 valid 로 다시 정했습니다. 채점은 두 버전 모두 평가 데이터의 생성기 정답(학습·평가 벌은 위 띠).<br>
     <b>gated = 운영 판정</b>(게이트를 넘은 행은 Unknown 이라 판정 0) · <b>ungated = 이웃 품질</b>(게이트 없이 투표만 — 공식 자체가 비슷한 사례를 잘 찾는가). <b>*정확도는 참고용</b> — 위반 행이 드물어 늘 높습니다. 비교는 F1 로.<br>
     <b>macro F1</b> = 코드마다 (위반 F1 + 정상 F1) ÷ 2 — 위반만 보는 F1 과 달리 정상 행을 정상으로 맞힌 것도 같은 무게로 셉니다. 정상 행이 압도적으로 많아 정상 F1 은 거의 100% 라 값이 대개 50~100% 입니다. 지표 선택에서 고르면 막대·1등 횟수·표가 모두 macro F1 기준으로 바뀝니다.</p>`;
   if(!r.ok){
@@ -649,6 +651,7 @@ async function showMetrics(version,mode,stat){
     $('#detail').innerHTML=html;return;
   }
   const M=await r.json(), m=M.meta;
+  if(M.band)html+=`<div class="band"><b>${M.band.text}</b></div>`;
   html+=metricsBand(M)+metricsBars(M)+metricsWins(M);
   html+=`<div class="sum">학습 <b>${m.train.table}</b> (${m.train.since||'?'} ~ ${m.train.until||'?'}, 무리 ${(m.train.groups||[]).join('+')||'?'}) ·
     평가 <b>${m.eval.table}</b> ${fmt(m.eval.rows)}행 (${m.eval.since||'?'} ~ ${m.eval.until||'?'}, 무리 ${(m.eval.groups||[]).join('+')||'?'})<br>

@@ -276,6 +276,15 @@ def main() -> int:
         },
         "rows": rows, "fidelity": fidelity, "known_bad": known_bad,
     }
+    # 시험지 채점 횟수 — 평가 벌마다 append-only 원장(ds_011 은 한 번만 채점한다는 규칙의 증거, 2026-10-08 A2 §0)
+    log = OUT / "eval_scoring_log.jsonl"
+    truth_name = (em and em.get("truth")) or a.eval_table.stem
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"created": doc["meta"]["created"], "eval_truth": truth_name, "eval_table": a.eval_table.name,
+                             "train_table": a.train_table.name, "commit": commit, "out": a.out.name}, ensure_ascii=False) + "\n")
+    n_scored = sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line.strip()
+                   and json.loads(line).get("eval_truth") == truth_name)
+    doc["meta"]["eval_scorings"] = {"eval_truth": truth_name, "count": n_scored, "log": log.name}
     a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def pct(x):

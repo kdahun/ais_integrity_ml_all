@@ -197,6 +197,35 @@ FEATURES: dict[str, tuple[str, str]] = {
 FORWARD = {"dt_next", "promise_kept_next"}
 LOG1P = {k for k, (_, d) in FEATURES.items() if "†" in d}
 
+# ── 배 단위 feature (2026-10-08 A2 §5 메모 2) — SHAP "더하기" 후보에서 뺀다 ─────────────────
+# 배 안에서 값이 (거의) 변하지 않거나 재적 길이·행 수를 세는 것 — 코드의 물리량이 아니라 "주입된 배·벌"을 외우는 축이 된다
+# (1단계 ds_008 에서 G xgb 19코드 평균 84→65 의 원인). 코드 정의에 꼭 필요한 것(mmsi_*_fmt·wl_* 등)은 손 목록(XGB_PER_CODE)에
+# 이미 있어 그대로 쓰고, 여기 적힌 것은 손 목록에 없는 코드에 "더해지지" 않는다. select_features.py 가 학습표에서
+# "배별 표준편차 0 인 배 비율" 로 상수를 따로 측정해 합친다(feature_selection_G.json 의 ship_level_audit).
+SHIP_LEVEL: dict[str, str] = {
+    "residency_min": "첫·끝 프레임 간격 — 재적 길이(배 상수)",
+    "rssi_resid_n_24h": "24시간 창의 행 수 — 행 수 계열",
+    "mmsi_n_msg4": "구간 전체 Msg 4 건수 — 행 수 계열",
+    "mmsi_m20_frames": "구간 전체 Msg 20 프레임 수 — 행 수 계열",
+    "birth_crowd": "처음 나타난 프레임의 동반 출현 수 — 배 상수",
+    "mmsi_chA_share": "구간 전체 A 채널 비율 — 배 상수",
+    "on_land_rate": "구간 전체 격자 밖 비율 — 배 상수",
+    "timeout_hi_all": "그 배 전체 time-out ≥3 비율 — 배 상수",
+    "sync_mult_rate": "그 배 전체 37.5 배수 비율 — 배 상수",
+    "slot_num_mismatch_rate": "그 배 전체 슬롯 번호 불일치 비율 — 배 상수",
+    "static_name_n": "24시간 칸 선명 가짓수 — 배 상수", "static_dest_n": "24시간 칸 목적지 가짓수 — 배 상수",
+    "static_dims_n": "24시간 칸 치수 가짓수 — 배 상수",
+    "has_msg5": "Msg 5 유무 — 배 상수", "callsign_foreign_kr": "호출부호 모순 유무 — 배 상수",
+    "mmsi_split_run": "구간 전체 최장 연속 길이 — 배 상수",
+    "single_ch_run_share": "연속 길이 / 들린 프레임 수 — 재적 길이 계열",
+    "rssi_resid_mean_24h": "24시간 중심창 평균 — 하루 벌에서 배 상수에 가깝다",
+    "rssi_resid_z_24h": "24시간 창 유의성 — 행 수 × 평균", "snr_resid_mean_24h": "24시간 중심창 평균 SNR 잔차",
+    "station_has_vdo": "국 자체 속성", "wl_listed": "MMSI 자체 속성", "wl_adjacent": "MMSI 자체 속성",
+    "mid_korea": "MMSI 자체 속성", "mmsi_ship_fmt": "MMSI 자체 속성", "mmsi_base_fmt": "MMSI 자체 속성",
+    "m20_layout_share": "그 국 Msg 20 배치 비율 — 국 단위",
+}
+assert set(SHIP_LEVEL) <= set(FEATURES), sorted(set(SHIP_LEVEL) - set(FEATURES))
+
 # ── XGBoost 코드별 목록 — (feature, 그 코드에 왜 필요한가) ────────────
 _MSG_ALL = ["mt_4", "mt_16", "mt_20", "mt_2223"]
 XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {

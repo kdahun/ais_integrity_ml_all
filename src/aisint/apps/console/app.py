@@ -74,18 +74,33 @@ FEATURE_JSON = config.OUTPUT / "datagen" / "ml_features_percode.json"   # select
 # 학습·평가 전이면 화면에 그대로 보여 줄 명령 — docs/datagen/2026-10-01-model-compare-RUN.md 와 같다
 RUN_COMMANDS = [
     "# 설정은 저장소 뿌리 .env.local 에서 읽는다 — 없으면: Copy-Item .env.example .env.local",
-    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds007 --truth ds_007 "
-    "--role train --since '2020-03-12 09:00' --until '2020-03-13 09:00'",
-    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds008 --truth ds_008 "
-    "--role eval --since '2020-03-13 09:00' --until '2020-03-14 09:00'",
-    "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target truth",
-    "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target rule",
-    "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target truth "
-    "--eval-table output/datagen/ml_table_ds008.parquet",
-    "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target rule "
-    "--eval-table output/datagen/ml_table_ds008.parquet",
-    "./venv/Scripts/python.exe scripts/datagen/compare_models.py",
+    "# 전체 순서(5벌 학습 ds_007~010 · 평가 ds_011)는 docs/datagen/2026-10-08-retrain-RUN.md — 요지:",
+    "./venv/Scripts/python.exe scripts/datagen/ship_groups.py --unit family --eval-share 0.6",
+    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds011 --truth ds_011 --role eval "
+    "--since '2020-03-16 09:00' --until '2020-03-17 09:00' --groups output/datagen/ship_groups.json --keep-groups A,B,F",
+    "./venv/Scripts/python.exe scripts/datagen/merge_ml_tables.py --tables ds007,ds008,ds009,ds010 --name train",
+    "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target truth --table output/datagen/ml_table_train.parquet",
+    "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target rule --table output/datagen/ml_table_train.parquet",
+    "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target truth --table output/datagen/ml_table_train.parquet "
+    "--eval-table output/datagen/ml_table_ds011.parquet",
+    "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target rule --table output/datagen/ml_table_train.parquet "
+    "--eval-table output/datagen/ml_table_ds011.parquet",
+    "./venv/Scripts/python.exe scripts/datagen/compare_models.py --train-table output/datagen/ml_table_train.parquet "
+    "--eval-table output/datagen/ml_table_ds011.parquet",
 ]
+
+
+def _band(meta: dict) -> dict:
+    """띠 — 학습 벌 · 평가 벌 · 시험지 채점 횟수 (2026-10-08 A2 §1-10). model_compare.json 의 meta 에서."""
+    tr, ev = meta.get("train") or {}, meta.get("eval") or {}
+    sc = meta.get("eval_scorings") or {}
+    runs = lambda s: (s or "").replace("+", "·")
+    return {"train": runs(tr.get("truth")) or tr.get("table"), "eval": runs(ev.get("truth")) or ev.get("table"),
+            "eval_scorings": sc.get("count"), "eval_groups": ev.get("groups"), "eval_ships": ev.get("ships"),
+            "eval_ships_in_table": ev.get("ships_in_table"), "group_unit": ev.get("group_unit"),
+            "group_eval_share": ev.get("group_eval_share"),
+            "text": f"학습 {runs(tr.get('truth')) or tr.get('table')} · 평가 {runs(ev.get('truth')) or ev.get('table')}"
+                    + (f" · 시험지 채점 {sc['count']}회" if sc.get("count") else "")}
 
 
 def _datagen_home(home: str):
@@ -177,7 +192,7 @@ def compare(version: str = "G"):
                 "commands": RUN_COMMANDS}
     doc = json.loads(COMPARE_JSON.read_text(encoding="utf-8"))
     return {"ready": True, "version": version, "home": home, "map_ready": map_ready,
-            "meta": doc.get("meta", {}),
+            "meta": doc.get("meta", {}), "band": _band(doc.get("meta", {})),
             "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
             "fidelity": [r for r in doc.get("fidelity", []) if r.get("version") == version],
             "known_bad": doc.get("known_bad"), "commands": RUN_COMMANDS,
@@ -215,8 +230,8 @@ def _feature_summary() -> dict | None:
 KNN_METRICS_JSON = config.OUTPUT / "datagen" / "knn_metric_compare.json"
 # 결과가 없으면 화면에 보여 줄 명령 — docs/datagen/2026-10-06-knn-metric-compare-RUN.md 와 같다
 KNN_METRICS_COMMANDS = [
-    "# 학습표·평가표(ml_table_ds007/ds008)는 모델 성능 탭 때 만든 것을 그대로 쓴다",
-    "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py",
+    "# 학습표·평가표(ml_table_train/ds011)는 모델 성능 탭 때 만든 것을 그대로 쓴다",
+    "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py --fresh",
     "# 오래 걸리면 공식 하나씩 (결과 파일에 합쳐진다):",
     "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py --metrics nca",
 ]
@@ -231,10 +246,11 @@ def knn_metrics(version: str = "G"):
         raise HTTPException(404, {"message": "아직 거리 공식 비교 전 — 아래 명령을 실행하세요",
                                   "commands": KNN_METRICS_COMMANDS})
     doc = json.loads(KNN_METRICS_JSON.read_text(encoding="utf-8"))
+    cmp_meta = json.loads(COMPARE_JSON.read_text(encoding="utf-8")).get("meta", {}) if COMPARE_JSON.exists() else {}
     summary = [s for s in doc.get("summary", []) if s.get("version") == version]
     order = doc.get("meta", {}).get("metrics_order", [])
     present = {s["metric"] for s in summary}
-    return {"version": version, "meta": doc.get("meta", {}),
+    return {"version": version, "meta": doc.get("meta", {}), "band": _band(cmp_meta) if cmp_meta else None,
             "metrics": [m for m in order if m in present],
             "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
             "summary": summary, "fair": doc.get("fair", {}),

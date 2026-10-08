@@ -52,11 +52,13 @@ from aisint.risk import threats as TH
 
 OUT = config.OUTPUT / "datagen"
 REVIEW_JSONL = OUT / "risk_review.jsonl"
-DATASETS = {"ds_008": {"key": "ds008", "label": "생성 데이터 ds_008"},
+DATASETS = {"ds_011": {"key": "ds011", "label": "생성 데이터 ds_011 (평가 — 학습 ds_007~010)"},   # 2026-10-08 A2
+            "ds_008": {"key": "ds008", "label": "생성 데이터 ds_008 (ML 통합 1 평가, 학습 ds_007)"},
             "real": {"key": "real", "label": "부산 실해역"}}
+TRUTH_DATASETS = ("ds_011", "ds_008")      # 정답지가 있는 벌
 CODES = TH.ml_codes()            # 위협 엔진 19 + 동결 룰베이스 EVENT9 (2026-10-08 ML 통합)
 VERSIONS = ("G", "R")
-JUDGES = {"rule": "룰(위협 엔진)", "xgb": "XGBoost", "knn": "kNN", "truth": "정답지(ds_008)"}
+JUDGES = {"rule": "룰(위협 엔진)", "xgb": "XGBoost", "knn": "kNN", "truth": "정답지(생성 벌)"}
 GRIDS = (0.5, 1.0, 2.0)
 DEFAULT_GRID = 1.0
 MIN_SHIPS = 3
@@ -80,8 +82,8 @@ LAYERS_R = {
     "viol_rate": {"label": "위반 선박 비율", "unit": "%", "desc": "위반 1건 이상인 배 ÷ 칸의 배 (필터: 위협/코드)"},
     "impact":    {"label": "영향등급 가중 점수", "unit": "", "desc": "배별 최고 등급 H=3·M=2·L=1 의 합 ÷ 배 수 (임시 가중치)"},
     "unknown":   {"label": "kNN Unknown 비율", "unit": "%", "desc": "행 중 Unknown 인 비율의 배별 평균 → 칸 평균 (kNN 판정기일 때)"},
-    "fp":        {"label": "오탐 지도 (ds_008)", "unit": "%", "desc": "판정기 위반·정답 정상인 배 비율"},
-    "fn":        {"label": "미탐 지도 (ds_008)", "unit": "%", "desc": "정답 위반·판정기 정상인 배 비율"},
+    "fp":        {"label": "오탐 지도 (생성 벌)", "unit": "%", "desc": "판정기 위반·정답 정상인 배 비율"},
+    "fn":        {"label": "미탐 지도 (생성 벌)", "unit": "%", "desc": "정답 위반·판정기 정상인 배 비율"},
 }
 
 _lock = threading.Lock()
@@ -217,7 +219,7 @@ def run_commands(dataset: str) -> list[str]:
     if dataset == "real":
         cmds.append("./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --real --name real --site 1")
     else:
-        cmds.append("# ml_table_ds008.parquet 는 모델 성능 탭 때 만든 것을 그대로 쓴다")
+        cmds.append(f"# ml_table_{k}.parquet 는 모델 성능 탭 때 만든 것을 그대로 쓴다 (docs/datagen/2026-10-08-retrain-RUN.md)")
     cmds += [f"./venv/Scripts/python.exe scripts/datagen/predict_ml.py --table output/datagen/ml_table_{k}.parquet --version G",
              f"./venv/Scripts/python.exe scripts/datagen/predict_ml.py --table output/datagen/ml_table_{k}.parquet --version R",
              f"./venv/Scripts/python.exe scripts/datagen/build_risk_map.py --dataset {dataset}"]
@@ -275,7 +277,7 @@ def _check(df: pd.DataFrame, judge: str, version: str, meta: dict) -> dict[str, 
     missing = [v for v in cols.values() if v not in df.columns]
     if missing:
         if judge == "truth":
-            raise HTTPException(422, "정답지(truth)는 ds_008 에만 있습니다")
+            raise HTTPException(422, f"정답지(truth)는 생성 벌({'·'.join(TRUTH_DATASETS)})에만 있습니다")
         raise HTTPException(422, f"예측 열이 없습니다({missing[0]} …) — predict_ml.py --version {version} 을 먼저")
     return cols
 
