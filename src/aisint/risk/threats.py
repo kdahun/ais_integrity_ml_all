@@ -73,11 +73,13 @@ THREATS: tuple[Threat, ...] = (
         key="DOS", rank=2, title="DOS 공격",
         impact="H", likelihood="L", difficulty="H", detector="rulebase",
         implemented=True,
-        codes=("UNAUTH_RESERVATION",),
+        codes=("UNAUTH_RESERVATION",
+               # 잠정(2026-10-08, PROVISIONAL_CODES) — rules.py "위협 2 · DOS" 절의 셋
+               "SLOT_FLOOD", "INTERROGATION_FLOOD", "GHOST_FLEET"),
         note="⚑사전 대응 계획. 선박×시간창 요청 빈도 카운터, 슬롯 점유 절대량, "
              "신규 MMSI 출현률, 채널 load 감시(G1181 §6.1). 2026-09-30 매핑은 "
-             "예약 점거(Msg 4 없는 Msg 20) 하나 — SLOT_FLOOD·GHOST_FLEET·"
-             "INTERROGATION_FLOOD 의 위협 배정은 이번 범위 밖(지시서 §2-13 에 없음).",
+             "예약 점거(Msg 4 없는 Msg 20) 하나. SLOT_FLOOD·GHOST_FLEET·"
+             "INTERROGATION_FLOOD 은 2026-10-08 잠정 배정(PROVISIONAL_CODES).",
     ),
     Threat(
         key="SPOOFING", rank=3, title="스푸핑",
@@ -85,7 +87,9 @@ THREATS: tuple[Threat, ...] = (
         implemented=True,
         codes=("SPOOF_POSITION_RSSI", "SPOOF_STATIC_DATA", "SPOOF_ASM_RSSI",
                "SPOOF_CLONE", "SPOOF_TELEPORT",
-               "SPOOF_BASE_STATION", "SPOOF_BASE_STATION:FOREIGN"),
+               "SPOOF_BASE_STATION", "SPOOF_BASE_STATION:FOREIGN",
+               # 잠정(2026-10-08, PROVISIONAL_CODES) — rules.py "위협 3 · 스푸핑" 절
+               "ON_LAND", "CH_ALTERNATION_FAIL"),
         note="⚑사전 대응 계획. 이동 물리량 검사(속도·거리 정합)와 RSSI-거리 "
              "정합 검사. ⚠ 실해역 3일치에서 SPOOF_POSITION_RSSI 는 정상 선박 "
              "396척을 잡는다(배별 세기 편차) — 등급 산정 전 재검토 필요.",
@@ -100,13 +104,32 @@ THREATS: tuple[Threat, ...] = (
     Threat(
         key="EQUIPMENT_FAULT", rank=5, title="오작동 장비·잘못된 설정·설치",
         impact="L", likelihood="M", difficulty="L", detector="rulebase+ml",
-        implemented=True, codes=tuple(EVENT9),
-        note="현재 9코드가 전부 여기. G1181 Table 1 에서 이 계층은 별개의 "
-             "위협원 2개다 — ㉠오작동 장비 / ㉡잘못된 설정·설치.",
+        implemented=True,
+        codes=tuple(EVENT9) + (
+            # 잠정(2026-10-08, PROVISIONAL_CODES) — rules.py "위협 5 · 룰베이스가 못 잡는 셋" 절
+            "SLOT_RESELECT_OUT_OF_SI", "SLOT_SYNC_OFFSET_DIST",
+            "TIMEOUT_DIST_BAD", "RI_DIST_BAD"),
+        note="룰베이스 9코드가 전부 여기. G1181 Table 1 에서 이 계층은 별개의 "
+             "위협원 2개다 — ㉠오작동 장비 / ㉡잘못된 설정·설치. 위협 엔진의 분포 기반 "
+             "4코드는 2026-10-08 잠정 배정(PROVISIONAL_CODES).",
     ),
 )
 
 BY_KEY: dict[str, Threat] = {t.key: t for t in THREATS}
+
+# ── 2026-10-08 콘솔 위협 집계용 잠정 배정 — 사용자 확정 전 ─────────────
+# 위협 엔진 19코드 중 아래 9개는 위배 기준 문서(2026-08-20)에 배정이 없었다. 위험 해역
+# 지도·ML 결과 집계 탭이 19코드 전부에 위협을 요구해 `engines/threat/rules.py` 의 절
+# 머리글(위협 2 DOS · 위협 3 스푸핑 · 위협 5)을 그대로 따라 넣었다(코디네이터 결정,
+# 지시서 2026-10-08-risk-map-spec-A §0 보정). CH_ALTERNATION_FAIL 은 2026-09-30 사칭 룰
+# 지시서 (d)가 "한 채널만 쓰는 사칭 송신기의 지문"으로 넣은 룰이라 위협 3 이다.
+# 화면은 이 코드들 옆에 "잠정" 배지를 단다. 확정되면 이 집합을 비운다.
+PROVISIONAL_CODES: frozenset[str] = frozenset({
+    "SLOT_FLOOD", "INTERROGATION_FLOOD", "GHOST_FLEET",            # 위협 2 DOS
+    "ON_LAND", "CH_ALTERNATION_FAIL",                               # 위협 3 스푸핑
+    "SLOT_RESELECT_OUT_OF_SI", "SLOT_SYNC_OFFSET_DIST",            # 위협 5 오작동·설정
+    "TIMEOUT_DIST_BAD", "RI_DIST_BAD",
+})
 
 IMPACT_ORDER = {"L": 0, "M": 1, "H": 2}
 

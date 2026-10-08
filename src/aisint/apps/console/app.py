@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from aisint.core import config
@@ -98,6 +99,10 @@ def _home_dossiers(home: str) -> dict:
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+# 탭별 스크립트(risk.js 등)는 /static 아래서 — 외부 CDN 없음(사내망)
+app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 
 @app.get("/api/state")
@@ -200,6 +205,86 @@ def knn_metrics(version: str = "G"):
             "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
             "summary": summary, "fair": doc.get("fair", {}),
             "commands": KNN_METRICS_COMMANDS}
+
+
+# ── 위험 해역 지도 · ML 결과 표 · 위협 종별 집계 (2026-10-08) — 데이터 층은 risk.py ─────────
+from . import risk as RK  # noqa: E402
+from fastapi.responses import PlainTextResponse  # noqa: E402
+
+
+@app.get("/api/risk_state")
+def risk_state():
+    """탭 초기화 — 데이터 벌 준비 상태·타일 서버·설정(.env.local)·코드/위협 목록·육지 격자."""
+    return RK.risk_state()
+
+
+@app.get("/api/risk_map")
+def risk_map(dataset: str = "ds_008", site: int | None = None, date: str | None = "all",
+             grid: float = RK.DEFAULT_GRID, hour: str | None = "all", judge: str = "rule",
+             version: str = "G", filter: str | None = "all"):
+    """칸 집계 JSON — 왼쪽(수신 상태)·오른쪽(위반) 층 값을 칸마다 한 번에. 캐시: 표 mtime + 파라미터."""
+    return RK.risk_map(dataset, site, date, float(grid), hour, judge, version, filter)
+
+
+@app.get("/api/risk_scatter")
+def risk_scatter(dataset: str = "ds_008", site: int | None = None, date: str | None = "all",
+                 grid: float = RK.DEFAULT_GRID, judge: str = "rule", version: str = "G",
+                 filter: str | None = "all", layer_l: str = "snr_med", layer_r: str = "viol_rate"):
+    """칸×시간대 산점도 점."""
+    return RK.risk_scatter(dataset, site, date, float(grid), judge, version, filter, layer_l, layer_r)
+
+
+@app.get("/api/risk_cell")
+def risk_cell(dataset: str, ix: int, iy: int, site: int | None = None, date: str | None = "all",
+              grid: float = RK.DEFAULT_GRID, judge: str = "rule", version: str = "G", filter: str | None = "all"):
+    """칸 클릭 상세."""
+    return RK.risk_cell(dataset, site, date, float(grid), ix, iy, judge, version, filter)
+
+
+@app.get("/api/risk_table")
+def risk_table(dataset: str = "ds_008", version: str = "G", judge: str | None = "any", threat: str | None = "all",
+               code: str | None = "all", p_min: float | None = None, p_max: float | None = None,
+               date: str | None = "all", hour: str | None = "all", grid: float = RK.DEFAULT_GRID,
+               cell: str | None = None, mmsi: int | None = None, diff_only: bool = False,
+               unreviewed_only: bool = False, sort: str | None = None, desc: bool = False,
+               page: int = 1, size: int = 50, format: str = "json", hours: str | None = None):
+    """ML 결과 표(§e) — 행 = 배 × 코드 × 시간대. format=csv 면 필터 적용분 CSV. cell 은 ";" 로 여럿, hours 는 "," 로 여럿."""
+    out = RK.risk_table(dataset, version, judge, threat, code, p_min, p_max, date, hour, float(grid), cell, mmsi,
+                        diff_only, unreviewed_only, sort, desc, max(1, page), max(1, min(size, 2000)), format, hours)
+    if format == "csv":
+        return PlainTextResponse(out, media_type="text/csv; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="risk_table_{dataset}_{version}.csv"'})
+    return out
+
+
+class RiskReview(BaseModel):
+    dataset: str
+    mmsi: int
+    code: str
+    hour: str                  # "YYYY-MM-DD HH"
+    verdict: str               # correct | wrong | hold | clear
+    memo: str = ""
+    judge: str | None = None
+    version: str | None = None
+
+
+@app.get("/api/risk_review")
+def risk_review_get(dataset: str = "ds_008"):
+    """확인 표시 현재 값 — 같은 키(mmsi·code·hour)의 마지막 줄."""
+    rv = RK.review_latest(dataset)
+    return {"dataset": dataset, "n": len(rv), "items": [r for r in rv.values()]}
+
+
+@app.post("/api/risk_review")
+def risk_review_post(r: RiskReview):
+    """확인 표시 저장 — output/datagen/risk_review.jsonl 에 append-only."""
+    return RK.review_append(r.model_dump())
+
+
+@app.get("/api/risk_summary")
+def risk_summary(dataset: str = "ds_008", version: str = "G", model: str = "xgb"):
+    """위협 종별 집계(§f)."""
+    return RK.risk_summary(dataset, version, model)
 
 
 @app.get("/api/dossier/{did}")

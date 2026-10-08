@@ -118,6 +118,21 @@ table.cmp{min-width:0}
 table.cmp td.untrained{color:var(--ink3);text-align:center;font-style:italic}
 table.cmp td.f1{font-weight:600}
 pre.cmds{font-size:12px;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-x:auto;white-space:pre}
+/* 위험 해역 · ML 결과 탭 (2026-10-08, /static/risk.js) */
+.rctl{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12.5px;margin:6px 0}
+.rctl label{white-space:nowrap}
+.rctl select,.rctl input[type=number]{font-size:12.5px;padding:2px 4px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+.rmaps{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.rmap{flex:1 1 420px;min-width:300px}
+.rmap canvas{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--bg);display:block;cursor:grab}
+.rmhead{font-size:12px;color:var(--ink2);margin:4px 0;line-height:1.5}
+.rsw{display:inline-block;width:11px;height:11px;border-radius:2px;vertical-align:-1px;margin:0 3px 0 2px}
+.rbelow{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.rsc{flex:1 1 460px;min-width:300px}
+.rcell{flex:1 1 460px;min-width:300px}
+.rcell table{min-width:0;width:100%}
+tr.rv-ok td{background:color-mix(in srgb, var(--ok) 10%, transparent)}
+tr.rv-wrong td{background:color-mix(in srgb, var(--no) 12%, transparent)}
 </style>
 </head>
 <body>
@@ -133,6 +148,8 @@ pre.cmds{font-size:12px;background:var(--card2);border:1px solid var(--line);bor
   <button class="mapbtn" onclick="showMap()">🗺 군집 지도</button>
   <button class="mapbtn" onclick="showCompare()">📊 모델 성능</button>
   <button class="mapbtn" onclick="showMetrics()">📏 거리 공식 비교</button>
+  <button class="mapbtn" onclick="showRisk()">🌊 위험 해역</button>
+  <button class="mapbtn" onclick="showSummary()">📋 ML 결과</button>
   <span class="info">승격/기각 판정 후 누르면 참조 지도가 재구축되고 신규 카테고리가 자동 분류되기 시작합니다 (모델 버전 +1)</span>
 </div>
 <main>
@@ -725,5 +742,6 @@ $('#btnRetrain').onclick=async()=>{
 
 loadState().then(()=>showMap());
 </script>
+<script src="/static/risk.js"></script>
 </body>
 </html>
