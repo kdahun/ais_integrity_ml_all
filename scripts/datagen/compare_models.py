@@ -15,6 +15,9 @@
   fidelity  버전 R 모델이 룰 판정을 얼마나 잘 따라 하나 — 예측 vs `y_rule__`(룰 판정)의 F1·일치율
   known_bad 생성기 알려진 라벨 결함(순간이동 끝 Msg 5 의 묵은 SPOOF_TELEPORT) 행을 뺀 SPOOF_TELEPORT 점수
             (참고 — 본 점수는 정답지 그대로)
+  all_ships (2026-10-08 A2, `--eval-groups`) 평가표에 학습쪽 항적 가족(grp=A)까지 들어 있을 때, 정식 채점은 평가 무리
+            (B+F)만으로 하고 <b>같은 예측</b>을 전체 배로 다시 집계한 값을 나란히 둔다 — 둘의 차이가 "외운 몫"이다.
+            둘째 집계는 조정에 쓰지 않는다(코디네이터 조건 ③ — 같은 예측의 다른 집계라 ds_011 1회 규칙의 예외가 아니다).
 """
 from __future__ import annotations
 
@@ -119,12 +122,28 @@ def main() -> int:
                     help="메타(학습 구간)만 읽는다")
     ap.add_argument("--models", default=str(OUT / "models_{v}"), help="XGBoost 모델 폴더 ({v}=G|R)")
     ap.add_argument("--homes", default="datagen_{v}", help="kNN 홈 이름 ({v}=G|R)")
-    ap.add_argument("--known-bad-run", default="ds_008",
-                    help="생성기 알려진 라벨 결함 목록의 벌 이름 (없으면 건너뜀)")
+    ap.add_argument("--known-bad-run", default=None,
+                    help="생성기 알려진 라벨 결함 목록의 벌 이름 (기본: 평가표 meta 의 truth, 없으면 건너뜀)")
+    ap.add_argument("--eval-groups", default=None,
+                    help="정식 채점에 쓸 배 무리(grp 열, 예 B,F). 기본: 평가표 meta 의 groups_kept 가 B,F 가 아니고 표에 A 가 섞여 있으면 B,F. "
+                         "주면 전체 배 집계(all_ships)를 나란히 낸다")
     ap.add_argument("--out", type=Path, default=OUT / "model_compare.json")
     a = ap.parse_args()
 
-    E = pd.read_parquet(a.eval_table)
+    E_full = pd.read_parquet(a.eval_table)
+    em0 = (lambda m: json.loads(m.read_text(encoding="utf-8")) if m.exists() else {})(a.eval_table.with_suffix(".meta.json"))
+    if a.known_bad_run is None:
+        a.known_bad_run = em0.get("truth") or "ds_008"
+    # 정식 평가 무리 — 표에 grp 열이 있고 평가 무리 밖(A = 학습쪽 가족)이 섞여 있으면 B+F 만 정식(2026-10-08 A2 조건 ③)
+    eval_groups = None
+    if "grp" in E_full.columns:
+        present = set(E_full.grp.unique())
+        if a.eval_groups:
+            eval_groups = set(a.eval_groups.split(","))
+        elif present - {"B", "F"}:
+            eval_groups = {"B", "F"}
+    PRIMARY = E_full.grp.isin(eval_groups).to_numpy() if eval_groups else np.ones(len(E_full), dtype=bool)
+    E = E_full                     # 예측은 전체 행에 한 번 — 채점만 PRIMARY(정식)·전체(참고)로 두 번 집계
     cfg = MF.load_config()
     codes = [c for c in cfg["codes"] if f"y_truth__{c}" in E.columns and f"y_rule__{c}" in E.columns]
     print(f"평가표 {a.eval_table.name} {E.shape} · 채점 기준 = 생성기 정답(y_truth__) · 코드 {len(codes)}")
@@ -142,13 +161,20 @@ def main() -> int:
     rows, fidelity, versions_meta = [], [], {}
     tele = {}                       # (model, version) → SPOOF_TELEPORT 예측 — 알려진 결함 참고 점수에 재사용
     # 룰 채점은 hold 제외가 기본(primary), hold 포함 값은 `hold_included` 에 나란히(코디네이터 잠정 2026-10-08 — CHANGES §6)
-    def both(pred: np.ndarray, act: np.ndarray, c: str, primary: str) -> dict:
-        km = KEEP[c]
+    def both(pred: np.ndarray, act: np.ndarray, c: str, primary: str, sel: np.ndarray = PRIMARY) -> dict:
+        km = KEEP[c] & sel
         excl = metrics(pred[km], act[km])
-        incl = metrics(pred, act)
+        incl = metrics(pred[sel], act[sel])
         main, other = (excl, incl) if primary == "exclude" else (incl, excl)
         key = "hold_included" if primary == "exclude" else "hold_excluded"
-        return {**main, "hold_policy": primary, "n_hold": int((~km).sum()), key: other if (~km).any() else None}
+        out = {**main, "hold_policy": primary, "n_hold": int((~KEEP[c] & sel).sum()), key: other if (~KEEP[c] & sel).any() else None}
+        if eval_groups is not None:
+            # 같은 예측을 전체 배(학습쪽 가족 포함)로 집계 — 참고(외운 몫), 조정에 쓰지 않는다
+            a_all = np.ones(len(pred), dtype=bool)
+            km_all = KEEP[c]
+            m_all = metrics(pred[km_all], act[km_all]) if primary == "exclude" else metrics(pred, act)
+            out["all_ships"] = {k: m_all[k] for k in ("n_true", "n_pred", "tp", "fp", "fn", "precision", "recall", "f1")}
+        return out
     rule_rows = {c: both(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy(), c, "exclude") for c in codes}
     for v, target in VERSIONS.items():
         models = Path(a.models.format(v=v))
@@ -169,7 +195,7 @@ def main() -> int:
             if preds.get("SPOOF_TELEPORT") is not None:
                 tele[(model, v)] = preds["SPOOF_TELEPORT"]
         for c in codes:
-            km = KEEP[c]
+            km = KEEP[c] & PRIMARY
             act_all = E[f"y_truth__{c}"].to_numpy()
             act = act_all[km]
             rows.append({"version": v, "model": "rule", "code": c, "trained": True,
@@ -191,7 +217,7 @@ def main() -> int:
                 # 버전 G 는 hold 포함이 기본, 버전 R 은 hold 제외가 기본 — 다른 쪽 값을 나란히 둔다
                 rows.append({**base, "trained": True, **both(np.asarray(p), act_all, c, "exclude" if v == "R" else "include")})
                 if v == "R":
-                    fm = metrics(p[km], E[f"y_rule__{c}"].to_numpy()[km])
+                    fm = metrics(np.asarray(p)[km], E[f"y_rule__{c}"].to_numpy()[km])
                     fidelity.append({"version": v, "model": model, "code": c,
                                      "f1_vs_rule": fm["f1"],
                                      "agree_rate": (fm["tp"] + fm["tn"]) / int(km.sum()) if km.any() else None,
@@ -201,7 +227,7 @@ def main() -> int:
     known_bad = None
     kb = known_bad_mask(E, a.known_bad_run)
     if kb is not None:
-        keep = ~kb
+        keep = ~kb & PRIMARY
         c = "SPOOF_TELEPORT"
         act = E.loc[keep, f"y_truth__{c}"].to_numpy()
         kbr = {"run": a.known_bad_run, "rows_in_eval": int(kb.sum()), "code": c, "scores": []}
@@ -230,9 +256,15 @@ def main() -> int:
             "train": {"table": a.train_table.name,
                       "since": tm and tm.get("since"), "until": tm and tm.get("until"),
                       "truth": tm and tm.get("truth"), "groups": tm and tm.get("groups_kept")},
-            "eval": {"table": a.eval_table.name, "rows": int(len(E)),
+            "eval": {"table": a.eval_table.name, "rows": int(PRIMARY.sum()), "rows_in_table": int(len(E)),
                      "since": em and em.get("since"), "until": em and em.get("until"),
-                     "truth": em and em.get("truth"), "groups": em and em.get("groups_kept")},
+                     "truth": em and em.get("truth"), "groups": sorted(eval_groups) if eval_groups else (em and em.get("groups_kept")),
+                     "groups_in_table": sorted(set(E_full.grp.unique())) if "grp" in E_full.columns else None,
+                     "ships": int(E_full.loc[PRIMARY, "mmsi"].nunique()), "ships_in_table": int(E_full.mmsi.nunique()),
+                     "group_unit": em and em.get("group_unit"), "group_eval_share": em and em.get("group_eval_share"),
+                     "positives_ships_primary": {c: int(E_full.loc[PRIMARY & (E_full[f"y_truth__{c}"] > 0), "mmsi"].nunique()) for c in codes},
+                     "all_ships_note": ("정식 = 평가 무리(" + "+".join(sorted(eval_groups)) + ") · all_ships = 같은 예측을 전체 배로 집계(학습쪽 가족 포함, 참고)") if eval_groups else None},
+            "train_ships": tm and tm.get("ships_by_split"),
             "criterion": "생성기 정답(y_truth__) · 메시지 단위 · 수신소 1 VDM 행 · 룰베이스 코드는 hold 행 제외",
             "codes": codes, "threat_codes": [c for c in codes if c in cfg.get("threat_codes", codes)],
             "rule_codes": [c for c in codes if c in cfg.get("rule_codes", [])],
@@ -251,9 +283,15 @@ def main() -> int:
     print(f"\n{'코드':28s} {'정답':>7s} │ {'룰 F1':>6s} │ {'G xgb':>6s} {'G knn':>6s} │ {'R xgb':>6s} {'R knn':>6s}")
     by = {(r["version"], r["model"], r["code"]): r for r in rows}
     for c in codes:
+        extra = ""
+        if eval_groups is not None:
+            aa = lambda r: pct((r.get("all_ships") or {}).get("f1"))
+            extra = f"   전체배 {aa(rule_rows[c])}/{aa(by[('G', 'xgb', c)])}/{aa(by[('G', 'knn', c)])}/{aa(by[('R', 'xgb', c)])}/{aa(by[('R', 'knn', c)])}"
         print(f"{c:28s} {rule_rows[c]['n_true']:>7,} │ {pct(rule_rows[c]['f1']):>6s} │ "
               f"{pct(by[('G', 'xgb', c)]['f1']):>6s} {pct(by[('G', 'knn', c)]['f1']):>6s} │ "
-              f"{pct(by[('R', 'xgb', c)]['f1']):>6s} {pct(by[('R', 'knn', c)]['f1']):>6s}")
+              f"{pct(by[('R', 'xgb', c)]['f1']):>6s} {pct(by[('R', 'knn', c)]['f1']):>6s}{extra}")
+    if eval_groups is not None:
+        print(f"\n정식 채점 = 평가 무리 {sorted(eval_groups)} {int(PRIMARY.sum()):,}행 · 전체배 = 같은 예측을 표 전체 {len(E):,}행으로 집계(참고, 룰/Gx/Gk/Rx/Rk)")
     if fidelity:
         print("\n버전 R — 룰 판정 따라 하기 (예측 vs 룰 판정 F1)")
         for f in fidelity:

@@ -72,6 +72,9 @@ TRUTH_DIR = REPO / "output" / "datagen" / "truth"
 TRUTH_COLS = ["run_id", "mmsi", "msg_type", "vsi_time", "frame", "vsi_slot",
               "channel", "sentence_type", "link", "station_role", "vessel_profile",
               "split", "anomaly_types", "vessel_labels",
+              # ds_009 부터(생성기 80c0cf2): 합성 배(항적 재사용) 행에만 원본 항적 MMSI 가 있다 — 옛 벌·실측 배 행은
+              # 결측. "같은 항적 = 같은 배" 로 train/eval 을 가르는 데 쓴다(2026-10-08 A2 §4). DB 에는 넣지 않는다.
+              "track_mmsi",
               # ── ASM 전용 (link=="ASM" 인 행만 값이 있다) ──────────────
               # 예고(comm state)와 실제(vsi_slot)를 대조하는 것이 ASM 판정의 뼈대라,
               # 생성기가 인코딩 <b>전에</b> 들고 있던 이 값들이 채점의 기준이 된다.
@@ -82,7 +85,7 @@ TRUTH_COLS = ["run_id", "mmsi", "msg_type", "vsi_time", "frame", "vsi_slot",
 # 위 중 정수형. NULL 이 섞이면 pandas 가 float64 로 바꿔 버리는데, comm state 는
 # 38비트라 나중에 비트 연산을 하려면 정수여야 한다 → nullable Int64 로 못 박는다.
 TRUTH_INT_COLS = ["asm_num_slots", "asm_announced_slot", "asm_chain_id",
-                  "asm_block_index", "asm_comm_state", "peer_mmsi"]
+                  "asm_block_index", "asm_comm_state", "peer_mmsi", "track_mmsi"]
 
 
 def manifest_path(gen_dir: Path, run_id: str) -> Path:

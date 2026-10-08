@@ -452,6 +452,7 @@ FORBIDDEN_EXACT = {
     "mmsi", "ri_reason", "actual_gap", "is_violation", "chain_kind",
     "anomaly_types", "vessel_labels", "vessel_profile", "split", "split_gen",
     "truth_msg", "truth_vessel", "truth_matched", "verdict",
+    "run", "ship_family", "grp", "track_mmsi",          # 벌 이름·항적 가족·무리 — 배(벌)를 알아맞히는 지문 (2026-10-08 A2)
 }
 FORBIDDEN_PREFIX = ("y_truth__", "y_rule__", "truth_", "hold_", "p_", "prob_", "over_")
 

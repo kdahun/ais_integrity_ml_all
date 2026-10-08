@@ -50,7 +50,11 @@ def _window(ap):
     ap.add_argument("--role", choices=("train", "eval"), default="train",
                     help="train = MMSI 단위 train/valid 분할 · eval = 전부 평가용")
     ap.add_argument("--group-runs", default="ds_007,ds_008",
-                    help="배 무리(A/B/F)를 나눌 때 볼 정답지 벌들 (기본 ds_007,ds_008)")
+                    help="배 무리(A/B/F)를 나눌 때 볼 정답지 벌들 (기본 ds_007,ds_008) — --groups 가 없을 때만")
+    # 2026-10-08 A2 — 여러 벌·항적 가족(track_mmsi) 단위 무리. ship_groups.py 산출을 읽는다.
+    ap.add_argument("--groups", type=Path,
+                    help="ship_groups.py 산출 JSON(항적 가족 단위 A/B/F). 주면 --group-runs 대신 이것으로 무리를 정하고 "
+                         "표에 run·ship_family 열을 넣으며 train/valid 분할도 가족 단위로 한다")
     ap.add_argument("--keep-groups",
                     help="표에 남길 무리 (기본: train=A,F · eval=B,F)")
     ap.add_argument("--valid-share", type=float, default=0.25,
@@ -616,17 +620,19 @@ def mmsi_groups(runs: list[str]) -> dict:
 
 
 def split_mmsi(T: pd.DataFrame, label_cols: list[str], valid_share: float = 0.25,
-               seed: int = 42) -> pd.Series:
+               seed: int = 42, unit: str = "mmsi") -> pd.Series:
     """ds_007 안의 MMSI 단위 train/valid — 조기 종료·문턱 선택용.
 
     `restratify` 와 같은 방식: 희귀한 라벨부터 그 라벨의 양성 MMSI 를 섞어 train·valid 로
     번갈아 나눈다(앞쪽이 먼저 채워지므로 2척이면 한 척씩). 정답(G)과 룰(R) 두 벌의 라벨을 다
     층으로 쓰므로 두 버전이 <b>같은 분할</b>을 쓴다. 같은 배가 둘에 동시에 들어가지 않는다.
+    unit(2026-10-08 A2): 나누는 단위 열 — "mmsi"(기본) 또는 "ship_family"(항적 가족: track_mmsi 가 같은
+    원본·합성 배는 같은 쪽).
     """
     rng = np.random.default_rng(seed)
     k = max(2, round(1 / valid_share))
     pattern = ["train", "valid"] + ["train"] * (k - 2)
-    per = T.groupby("mmsi")[label_cols].max()
+    per = T.groupby(unit)[label_cols].max()
     assign: dict = {}
     for c in sorted(label_cols, key=lambda c: int(per[c].sum())):
         vs = [m for m in per.index[per[c] > 0] if m not in assign]
@@ -636,7 +642,7 @@ def split_mmsi(T: pd.DataFrame, label_cols: list[str], valid_share: float = 0.25
     rng.shuffle(rest)
     for i, mm in enumerate(rest):
         assign[int(mm)] = pattern[i % len(pattern)]
-    return T["mmsi"].map(assign)
+    return T[unit].map(assign)
 
 
 def main_threat19(a) -> int:
@@ -678,24 +684,48 @@ def main_threat19(a) -> int:
 
     # 배 무리 — 두 벌에 함께 나오는 MMSI 는 A(학습)·B(평가)로, 한 벌에만 있으면 F.
     # 룰 판정은 무리를 나누기 <b>전</b> 전체 행에서 했다(룰은 배 단위 이력을 본다).
-    grp = mmsi_groups(a.group_runs.split(","))
-    T["grp"] = T["mmsi"].map(lambda m: grp["groups"].get(str(int(m)), "F"))
+    # 2026-10-08 A2: --groups(ship_groups.py, 항적 가족 단위·여러 벌)가 있으면 그것으로. run·ship_family 열을 넣는다.
+    T["run"] = a.truth
+    if a.groups:
+        gdoc = json.loads(a.groups.read_text(encoding="utf-8"))
+        if a.truth not in gdoc["train_runs"] + gdoc["eval_runs"]:
+            raise SystemExit(f"{a.groups.name} 에 {a.truth} 이 없다 (train {gdoc['train_runs']} · eval {gdoc['eval_runs']})")
+        fam_of = {int(k): int(v) for k, v in gdoc["family_of"].get(a.truth, {}).items()}
+        T["ship_family"] = T["mmsi"].map(lambda m: fam_of.get(int(m), int(m))).astype("int64")
+        unit_col = T["ship_family"] if gdoc["unit"] == "family" else T["mmsi"]
+        T["grp"] = unit_col.map(lambda u: gdoc["groups"].get(str(int(u)), "F"))
+        grp = {"runs": gdoc["train_runs"] + gdoc["eval_runs"], "n_shared": gdoc["n_units"]["shared"],
+               "n_only": {"A(train only)": gdoc["n_units"]["train_only(A)"], "F(eval only)": gdoc["n_units"]["eval_only(F)"]},
+               "labels_by_group": gdoc["labels_by_group"], "unit": gdoc["unit"], "eval_share": gdoc["eval_share"],
+               "file": a.groups.name}
+        role_default = "train" if a.truth in gdoc["train_runs"] else "eval"
+        if a.role != role_default:
+            print(f"  ⚠ --role {a.role} 인데 {a.groups.name} 에서 {a.truth} 은 {role_default} 벌이다")
+    else:
+        grp = mmsi_groups(a.group_runs.split(","))
+        T["ship_family"] = T["mmsi"].astype("int64")
+        T["grp"] = T["mmsi"].map(lambda m: grp["groups"].get(str(int(m)), "F"))
     keep = set(a.keep_groups.split(",")) if a.keep_groups else (
         {"A", "F"} if a.role == "train" else {"B", "F"})
-    print(f"\n  배 무리 ({'+'.join(grp['runs'])}) 공유 MMSI {grp['n_shared']}척 · "
-          f"한 벌에만 {grp['n_only']} · 이 표에 남기는 무리 {sorted(keep)}")
+    print(f"\n  배 무리 ({'+'.join(grp['runs'])}, 단위 {grp.get('unit', 'mmsi')}) 공유 {grp['n_shared']} · "
+          f"한쪽에만 {grp['n_only']} · 이 표에 남기는 무리 {sorted(keep)}")
     print(f"  {'코드 (정답 양성 행)':28s} {'A':>9s} {'B':>9s} {'F':>9s}   (무리 나누기 전 이 구간 전체)")
-    by_grp = {}
+    by_grp, by_grp_m = {}, {}
     for c in CODES_ALL:
         n = T.groupby("grp")[f"y_truth__{c}"].sum()
+        nm = T[T[f"y_truth__{c}"] > 0].groupby("grp")["mmsi"].nunique()
         by_grp[c] = {g_: int(n.get(g_, 0)) for g_ in "ABF"}
-        print(f"  {c:28s} {by_grp[c]['A']:>9,} {by_grp[c]['B']:>9,} {by_grp[c]['F']:>9,}")
+        by_grp_m[c] = {g_: int(nm.get(g_, 0)) for g_ in "ABF"}
+        print(f"  {c:28s} {by_grp[c]['A']:>9,} {by_grp[c]['B']:>9,} {by_grp[c]['F']:>9,}   "
+              f"배 {by_grp_m[c]['A']}/{by_grp_m[c]['B']}/{by_grp_m[c]['F']}")
     T = T[T.grp.isin(keep)].copy()
 
     if a.role == "train":
-        T["split"] = split_mmsi(T, yt + yr, a.valid_share)
+        T["split"] = split_mmsi(T, yt + yr, a.valid_share, unit="ship_family")
         assert T.groupby("mmsi")["split"].nunique().max() == 1, \
             "같은 MMSI 가 train·valid 에 동시에 있다"
+        assert T.groupby("ship_family")["split"].nunique().max() == 1, \
+            "같은 항적 가족이 train·valid 에 동시에 있다"
     else:
         T["split"] = "eval"
     T = T.reset_index(drop=True)
@@ -703,7 +733,8 @@ def main_threat19(a) -> int:
     print(f"\n  키 (mmsi, frame, vsi_slot, channel) · 행 {len(T):,} · feature {F.shape[1]}개")
     print(f"  정답지 조인 {T.truth_matched.mean() * 100:.2f}% (100% 여야 한다)")
     print(f"  분할 {T['split'].value_counts().to_dict()} · "
-          f"MMSI {T.groupby('split')['mmsi'].nunique().to_dict()}")
+          f"MMSI {T.groupby('split')['mmsi'].nunique().to_dict()} · "
+          f"항적 가족 {T.groupby('split')['ship_family'].nunique().to_dict()}")
     print(f"\n  {'코드':28s} {'정답 양성':>10s} {'룰 양성':>10s} {'정답 MMSI':>9s} {'hold 제외 후 정답':>14s}")
     for c in CODES_ALL:
         nt, nr = int(T[f"y_truth__{c}"].sum()), int(T[f"y_rule__{c}"].sum())
@@ -726,8 +757,12 @@ def main_threat19(a) -> int:
         "positives_truth_mmsi": {c: int(T.loc[T[f"y_truth__{c}"] > 0, "mmsi"].nunique()) for c in CODES_ALL},
         "truth_join_rate": float(T.truth_matched.mean()),
         "groups_kept": sorted(keep), "group_runs": grp["runs"], "n_shared_mmsi": grp["n_shared"],
+        "group_unit": grp.get("unit", "mmsi"), "group_eval_share": grp.get("eval_share"), "groups_file": grp.get("file"),
         "positives_truth_by_group_before_filter": by_grp,
+        "positives_truth_mmsi_by_group_before_filter": by_grp_m,
         "shared_labels_by_group": grp["labels_by_group"],
+        "ships": {"mmsi": int(T.mmsi.nunique()), "ship_family": int(T.ship_family.nunique()),
+                  "by_split": {k: int(v) for k, v in T.groupby("split")["mmsi"].nunique().items()}},
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n저장 {path}  {T.shape} · feature 설정 {cfg}")
     return 0
