@@ -77,6 +77,11 @@ THRESHOLDS = {
     "ri_fast_factor": 0.5,           # 보고 간격이 공칭의 이 비율보다 짧으면 과속
     "ri_window": 60,                 # 과속 비율을 보는 이동창(건)
     "ri_rate": 0.5,                  # 창 안 과속 비율이 이 이상이면 위반
+    # 2026-10-08 ML 통합 §4-1 — 공칭 주기를 Table 1 전체로(항해 상태·변침). 생성기(ReportIntervalTable)와
+    # 동결 룰베이스(logic.expected_interval_sec)가 쓰는 해석과 같다. status 열은 엔진 조회(data.py)에 없어
+    # 호출자(build_ml_table.load_window)가 붙여 줄 때만 쓰고, 없으면 예전처럼 SOG 만 본다.
+    "ri_table1_status": True,        # 정박·계류(status 1·5) & SOG ≤ 3 kn → 공칭 180 s
+    "ri_table1_turning": True,       # 변침(선수 30 s 원형 평균에서 5° 초과) → 공칭 3⅓·2 s
     # ── 2026-09-30 사칭·무허가 (지시서 §2 (b)~(d)) ──
     # VDO 짝 허용오차(초). 진짜 송신의 VDM↔VDO 시각 차는 ds_006 최대 4 ms, 사칭 행은
     # 최소 24 ms 였다 — 옛 0.5 초는 사칭 행 31.5% 를 남의 VDO 에 짝지었다.
@@ -1063,14 +1068,63 @@ def timeout_dist_bad(df: pd.DataFrame, thr: dict,
     return out
 
 
+def _turning_flag(d: pd.DataFrame) -> pd.Series:
+    """변침 중 — 동결 룰베이스 `logic.enrich_vessel` 과 같은 식. 선수(511=없음)가 있으면 선수, 없으면
+    SOG > 2 kn 일 때 침로(360=없음). 30 s 원형 평균(closed=left)과 5° 넘게 다르면 변침. d 는 (mmsi, vsi_time) 정렬."""
+    hdg = d.heading.astype(float) if "heading" in d.columns else pd.Series(np.nan, index=d.index)
+    cog = d.course.astype(float) if "course" in d.columns else pd.Series(np.nan, index=d.index)
+    spd = d.speed.astype(float)
+    proxy = np.where(hdg.notna() & (hdg != 511), hdg,
+                     np.where(cog.notna() & (cog != 360.0) & (spd > 2) & (spd < 102.0), cog, np.nan))
+    out = pd.Series(False, index=d.index)
+    rad = np.radians(proxy)
+    sn, cs = pd.Series(np.sin(rad), index=d.index), pd.Series(np.cos(rad), index=d.index)
+    pos_of = {ix: i for i, ix in enumerate(d.index)}
+    for _, g in d.groupby("mmsi", sort=False):
+        t = pd.DatetimeIndex(g.vsi_time.to_numpy())
+        ss = pd.Series(sn.loc[g.index].to_numpy(), index=t).rolling("30s", closed="left").mean().to_numpy()
+        cc = pd.Series(cs.loc[g.index].to_numpy(), index=t).rolling("30s", closed="left").mean().to_numpy()
+        avg = np.degrees(np.arctan2(ss, cc)) % 360
+        pv = proxy[[pos_of[ix] for ix in g.index]]
+        dd = np.abs((pv - avg + 180) % 360 - 180)
+        out.loc[g.index] = np.where(np.isnan(dd), False, dd > 5.0)
+    return out
+
+
+def table1_nominal(d: pd.DataFrame, thr: dict) -> np.ndarray:
+    """ITU-R M.1371-6 Table 1 (Class A) 공칭 보고주기(s). d 는 (mmsi, vsi_time) 정렬 위치 보고 행.
+
+        정박·계류(status 1·5) & (SOG ≤ 3 kn 또는 속도 없음) → 180   (ri_table1_status 이고 status 열이 있을 때)
+        정박·계류 & SOG > 3                                  → 10
+        SOG ≤ 14 (또는 속도 없음)                            → 10, 변침 3⅓ (ri_table1_turning)
+        SOG ≤ 23                                             → 6,  변침 2
+        > 23                                                 → 2
+    생성기 `ReportIntervalTable.lookup` · 동결 룰베이스 `logic.expected_interval_sec` 과 같은 해석(2026-10-08 §4-1).
+    """
+    sog = d.speed.astype(float)
+    no_speed = sog.isna() | (sog >= 102.0) | (sog < 0)
+    use_status = bool(thr.get("ri_table1_status", True)) and "status" in d.columns
+    anchored = d.status.isin((1, 5)) if use_status else pd.Series(False, index=d.index)
+    turning = _turning_flag(d) if thr.get("ri_table1_turning", True) else pd.Series(False, index=d.index)
+    conds = [anchored & (no_speed | (sog <= 3)), anchored,
+             (no_speed | (sog <= 14)) & turning, no_speed | (sog <= 14),
+             (sog <= 23) & turning, sog <= 23]
+    choices = [180.0, 10.0, 10.0 / 3, 10.0, 2.0, 6.0]
+    return np.select(conds, choices, default=2.0)
+
+
 def ri_dist_bad(df: pd.DataFrame, thr: dict,
                 exclude_mmsi: set | None = None,
                 drop: pd.Series | None = None) -> pd.Series:
-    """보고 간격이 SOG 공칭 주기의 절반보다 꾸준히 짧다 — 보고주기 과속 설정.
+    """보고 간격이 공칭 주기의 절반보다 꾸준히 짧다 — 보고주기 과속 설정.
 
-    Table 1 의 공칭 주기(0-14kn 10초 · 14-23kn 6초 · >23kn 2초)를 기준으로,
-    간격이 그 절반 미만인 보고의 비율을 이동창으로 본다. 주입기는 공칭의 0.2~0.4
-    배를 재적 내내 쓰므로 위반 구간에서는 이 비율이 1 에 붙는다.
+    Table 1 의 공칭 주기(`table1_nominal` — 정박·계류 180 s, SOG 구간 10·6·2 s, 변침 3⅓·2 s)를
+    기준으로, 간격이 그 `ri_fast_factor` 배 미만인 보고의 비율을 `ri_window` 건 중심 이동창으로 보고
+    `ri_rate` 를 넘으면 위반. 주입기는 공칭의 0.2~0.4 배를 재적 내내 쓰므로 위반 구간에서는 이 비율이
+    1 에 붙는다. 세 값의 근거(분포 측정)는 docs/datagen/2026-10-08-ml-unify-CHANGES.md §3.
+
+    2026-10-08 전에는 SOG 만 봤다(정박 배의 180 s 분기·변침 분기 없음) — 항해 상태는 엔진 조회에 없어
+    호출자가 `status` 열을 붙여 줄 때만 반영된다(없으면 SOG 구간만, 변침은 선수·침로로 본다).
 
     동결 룰베이스의 RI_TOO_FAST 는 §A2-3.3.5.5 확인 창 전제가 생성 데이터의 주입
     방식과 어긋나 검출률 2.7% 에 그친다 — 그래서 분포 기반 코드를 새로 만든다
@@ -1085,8 +1139,7 @@ def ri_dist_bad(df: pd.DataFrame, thr: dict,
     if d.empty:
         return _empty(df)
     dt = d.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
-    sog = d.speed.where(d.speed < 102.0)
-    nominal = np.where(sog < 14, 10.0, np.where(sog < 23, 6.0, 2.0))
+    nominal = table1_nominal(d, thr)
     fast = (dt > 0) & (dt < nominal * thr["ri_fast_factor"])
     w = thr["ri_window"]
     rate = fast.astype(float).groupby(d.mmsi).transform(

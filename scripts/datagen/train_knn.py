@@ -108,17 +108,30 @@ def best_threshold(p: np.ndarray, y: np.ndarray) -> tuple[float | None, float]:
     return best
 
 
-def select_reference(Y: np.ndarray, tr: np.ndarray, codes: list[str]
+def held_matrix(T: pd.DataFrame, codes: list[str]) -> np.ndarray:
+    """코드별 hold 행(그 규칙군을 룰이 판정 보류) — (행 × 코드) bool. 룰베이스 코드만 True 가 있다."""
+    H = np.zeros((len(T), len(codes)), dtype=bool)
+    for j, c in enumerate(codes):
+        hc = f"hold_{MF.HOLD_GROUP[c]}" if c in MF.HOLD_GROUP else None
+        if hc and hc in T.columns:
+            H[:, j] = T[hc].astype(bool).to_numpy()
+    return H
+
+
+def select_reference(Y: np.ndarray, tr: np.ndarray, codes: list[str], held: np.ndarray | None = None
                      ) -> tuple[np.ndarray, dict, int, int]:
     """참조 = train 의 코드별 양성(상한 POS_CAP) ∪ 정상 표본(상한 NORMAL_CAP).
 
     반환 (참조 행 번호, 코드별 train 양성 수, 양성 행 수, 정상 행 수). 거리 공식 비교
-    (`compare_knn_metrics.py`)도 이 함수를 그대로 써서 공식마다 같은 참조 행을 본다."""
+    (`compare_knn_metrics.py`)도 이 함수를 그대로 써서 공식마다 같은 참조 행을 본다.
+    held(선택, 2026-10-08): 코드별 hold 행 — 그 코드의 양성으로는 넣지 않는다(CLAUDE.md hold 규칙).
+    공통 공간이라 행 자체는 정상 표본으로 남을 수 있다(그 코드 라벨은 0 = '증명 안 됨')."""
     rng = np.random.default_rng(SEED)
     ref = set()
     n_pos = {}
     for j, c in enumerate(codes):
-        pos = np.flatnonzero(tr & (Y[:, j] > 0))
+        ok = tr if held is None else (tr & ~held[:, j])
+        pos = np.flatnonzero(ok & (Y[:, j] > 0))
         n_pos[c] = int(len(pos))
         if len(pos) > POS_CAP:
             pos = rng.choice(pos, POS_CAP, replace=False)
@@ -131,11 +144,17 @@ def select_reference(Y: np.ndarray, tr: np.ndarray, codes: list[str]
 
 
 def pick_thresholds(pv: np.ndarray, yv: np.ndarray, codes: list[str], n_pos: dict,
-                    min_pos: int) -> dict:
-    """코드별 투표 임계 — valid F1 최대. train 양성 < min_pos 이면 학습 불가(임계 1.01)."""
+                    min_pos: int, held_v: np.ndarray | None = None) -> dict:
+    """코드별 투표 임계 — valid F1 최대. train 양성 < min_pos 이면 학습 불가(임계 1.01).
+    held_v(선택): valid 의 코드별 hold 행 — 그 코드의 임계 선택에서 뺀다."""
     thresholds = {}
     for j, c in enumerate(codes):
-        vpos = int(yv[:, j].sum())
+        if held_v is not None and held_v[:, j].any():
+            keep = ~held_v[:, j]
+            pj, yj = pv[keep, j], yv[keep, j]
+        else:
+            pj, yj = pv[:, j], yv[:, j]
+        vpos = int(yj.sum())
         if n_pos[c] < min_pos:
             # XGBoost 와 같은 기준으로 "학습 불가" — 임계 1.01 이라 이 코드는 절대 판정하지 않는다
             thresholds[c] = {"threshold": 1.01, "valid_f1": None, "valid_pos": vpos,
@@ -146,9 +165,11 @@ def pick_thresholds(pv: np.ndarray, yv: np.ndarray, codes: list[str], n_pos: dic
                              "train_pos": n_pos[c], "trained": True,
                              "note": "valid 양성 없음 — 임계 0.5 고정"}
         else:
-            f1, th = best_threshold(pv[:, j], yv[:, j])
+            f1, th = best_threshold(pj, yj)
             thresholds[c] = {"threshold": th, "valid_f1": f1, "valid_pos": vpos,
                              "train_pos": n_pos[c], "trained": True}
+        if held_v is not None and held_v[:, j].any():
+            thresholds[c]["valid_hold_excluded"] = int(held_v[:, j].sum())
     return thresholds
 
 
@@ -161,15 +182,19 @@ def pick_gate(sv: np.ndarray, yv: np.ndarray) -> tuple[float, int]:
 
 def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
           min_pos: int = 30) -> None:
-    codes = cfg["codes"]
-    feats = MF.check_features(cfg["knn"], "knn")
+    codes = [c for c in cfg["codes"] if f"y_{target}__{c}" in T.columns]
+    if len(codes) < len(cfg["codes"]):
+        print(f"  ⚠ 표에 정답 열이 없는 코드 {[c for c in cfg['codes'] if c not in codes]} — 뺀다")
+    feats = MF.knn_features(cfg)            # selection.knn 이 채택됐으면 그것, 아니면 KNN_COMMON
     ycols = [f"y_{target}__{c}" for c in codes]
     tr, va = (T.split == "train").to_numpy(), (T.split == "valid").to_numpy()
     if not va.any():
         raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 표인지 확인")
     Y = T[ycols].to_numpy(np.float32)
+    # hold 정책(코디네이터 잠정 2026-10-08): 버전 R 만 hold 제외, 버전 G 는 포함(CHANGES §6)
+    H = held_matrix(T, codes) if target == "rule" else np.zeros((len(T), len(codes)), dtype=bool)
 
-    ref_i, n_pos, n_ref_pos, n_normal = select_reference(Y, tr, codes)
+    ref_i, n_pos, n_ref_pos, n_normal = select_reference(Y, tr, codes, held=H)
 
     from sklearn.neighbors import NearestNeighbors
     pre = Preprocessor(feats).fit(T[tr])
@@ -183,7 +208,7 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     V = T[va]
     pv, sv = _probs(pre, nn, ref_y, V)
     yv = Y[va]
-    thresholds = pick_thresholds(pv, yv, codes, n_pos, min_pos)
+    thresholds = pick_thresholds(pv, yv, codes, n_pos, min_pos, held_v=H[va])
     print(f"\n  {'코드':28s} {'train 양성':>10s} {'valid 양성':>10s} {'valid F1':>9s} {'임계':>5s}")
     for c in codes:
         r = thresholds[c]
@@ -210,6 +235,9 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
         "feature_cols": feats, "target": target, "version": VERSION_OF[target],
         "table": table_name, "codes": list(codes), "k": K, "pos_cap": POS_CAP,
         "normal_cap": NORMAL_CAP, "min_pos": min_pos, "created": datetime.datetime.now().isoformat(timespec="seconds"),
+        "feature_selection": (cfg.get("selection") or {}).get("meta"),
+        "hold_policy": "exclude" if target == "rule" else "include",
+        "hold_excluded_pos": {c: int((tr & H[:, j] & (Y[:, j] > 0)).sum()) for j, c in enumerate(codes) if H[:, j].any()},
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"저장 {home}")
 

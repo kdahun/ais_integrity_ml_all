@@ -70,6 +70,7 @@ def dossiers() -> dict:
 # 두는 것은 경로 조작(../)으로 다른 홈·원장을 읽지 못하게 하려는 것이다.
 DATAGEN_HOMES = ("datagen_G", "datagen_R")
 COMPARE_JSON = config.OUTPUT / "datagen" / "model_compare.json"
+FEATURE_JSON = config.OUTPUT / "datagen" / "ml_features_percode.json"   # select_features.py 의 selection 블록
 # 학습·평가 전이면 화면에 그대로 보여 줄 명령 — docs/datagen/2026-10-01-model-compare-RUN.md 와 같다
 RUN_COMMANDS = [
     "# 설정은 저장소 뿌리 .env.local 에서 읽는다 — 없으면: Copy-Item .env.example .env.local",
@@ -179,7 +180,35 @@ def compare(version: str = "G"):
             "meta": doc.get("meta", {}),
             "rows": [r for r in doc.get("rows", []) if r.get("version") == version],
             "fidelity": [r for r in doc.get("fidelity", []) if r.get("version") == version],
-            "known_bad": doc.get("known_bad"), "commands": RUN_COMMANDS}
+            "known_bad": doc.get("known_bad"), "commands": RUN_COMMANDS,
+            "features": _feature_summary()}
+
+
+def _feature_summary() -> dict | None:
+    """코드별 핵심 feature 상위 5 + SHAP 몫 — ml_features_percode.json 의 selection (2026-10-08 §2-6)."""
+    if not FEATURE_JSON.exists():
+        return None
+    cfg = json.loads(FEATURE_JSON.read_text(encoding="utf-8"))
+    sel = cfg.get("selection")
+    if not sel:
+        return {"ready": False, "message": "아직 SHAP 거르기 전 — scripts/datagen/select_features.py 실행"}
+    rows = []
+    for c in cfg.get("codes", []):
+        r = (sel.get("per_code") or {}).get(c) or {}
+        share = r.get("shap_share") or {}
+        kept = r.get("kept") or []
+        top = sorted(((f, share.get(f, 0.0)) for f in kept), key=lambda x: -x[1])[:5]
+        rows.append({"code": c, "trained": r.get("trained", True), "reason": r.get("reason"),
+                     "n_candidates": len(r.get("candidates") or cfg.get("candidates") or []),
+                     "n_kept": len(kept), "kept_share": round(sum(share.get(f, 0.0) for f in kept), 4) if share else None,
+                     "top": [{"feature": f, "share": round(v, 4)} for f, v in top],
+                     "reverted": r.get("reverted"), "f1_all": r.get("f1_all"), "f1_final": r.get("f1_final"),
+                     "winsor": bool((r.get("winsorize") or {}).get("adopted"))})
+    knn = sel.get("knn") or {}
+    return {"ready": True, "meta": sel.get("meta"), "rows": rows,
+            "knn": {"adopted": knn.get("adopted"), "n_kept": len(knn.get("kept") or []),
+                    "n_baseline": len(knn.get("baseline") or cfg.get("knn") or [])},
+            "forward": cfg.get("forward"), "desc": {k: v.get("desc") for k, v in (cfg.get("features") or {}).items()}}
 
 
 # ── 거리 공식 비교 탭 (2026-10-06) — compare_knn_metrics.py 산출물을 버전별로 ─────────

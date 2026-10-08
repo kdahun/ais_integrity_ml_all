@@ -134,6 +134,21 @@ PROVISIONAL_CODES: frozenset[str] = frozenset({
 IMPACT_ORDER = {"L": 0, "M": 1, "H": 2}
 
 
+# ── 2026-10-08 ML 통합 — ML(XGBoost·kNN)이 배우는 코드 목록의 <b>한 곳</b> ─────────
+# 위협 엔진 19코드 + 동결 룰베이스 이벤트형 9코드(EVENT9). 생성기 정답지에 라벨이 있는
+# 룰베이스 코드가 정확히 EVENT9 다(지시서 2026-10-08-ml-unify-spec-A §0·§1). 학습표
+# (build_ml_table)·학습(train_ml·train_knn)·채점(compare_models)·예측(predict_ml)·
+# 위험 해역 표(build_risk_map)·콘솔(risk.py)이 전부 이 함수 하나를 읽는다 — 코드 목록을
+# 다른 곳에 또 적지 않는다. 룰베이스 코드 목록 자체는 `core.codes.EVENT9`(동결)다.
+RULE_ML_CODES: tuple[str, ...] = tuple(EVENT9)
+
+
+def ml_codes() -> list[str]:
+    """ML 학습 목표 코드 전부 — 위협 엔진 CODES 순서 + EVENT9 순서."""
+    from ..engines.threat.rules import CODES as THREAT_CODES    # 늦은 import — 순환 방지
+    return list(THREAT_CODES) + [c for c in RULE_ML_CODES if c not in THREAT_CODES]
+
+
 # ── 위협 5번의 하위 위협원 (위배 기준 §2.5) ────────────────────────
 # ㉠과 ㉡을 나눠 둔 것이 §4 R1 승격 규칙의 전제다. 한 선박에서 둘이
 # 동시에 발현하면 개별로는 Low 여도 장비 전반의 신뢰성 문제로 보고

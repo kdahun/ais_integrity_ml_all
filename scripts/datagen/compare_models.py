@@ -72,7 +72,9 @@ def predict_xgb(models: Path, E: pd.DataFrame, probs: dict | None = None) -> tup
         feats = MF.check_features(r["features"], f"xgb {c}")
         bst = xgb.Booster()
         bst.load_model(str(models / r["model_file"]))
-        p = bst.predict(xgb.DMatrix(E[feats]))
+        # 학습 때 쓴 이상치 절단 경계를 예측에도 똑같이(report.json 에 기록된 값)
+        bounds = {f: (float(lo), float(hi)) for f, (lo, hi) in (r.get("winsorize") or {}).items()}
+        p = bst.predict(xgb.DMatrix(MF.apply_winsor(E[feats], bounds)))
         preds[c] = p >= r["threshold"]
         if probs is not None:
             probs[c] = p
@@ -124,13 +126,30 @@ def main() -> int:
 
     E = pd.read_parquet(a.eval_table)
     cfg = MF.load_config()
-    codes = cfg["codes"]
-    print(f"평가표 {a.eval_table.name} {E.shape} · 채점 기준 = 생성기 정답(y_truth__)")
+    codes = [c for c in cfg["codes"] if f"y_truth__{c}" in E.columns and f"y_rule__{c}" in E.columns]
+    print(f"평가표 {a.eval_table.name} {E.shape} · 채점 기준 = 생성기 정답(y_truth__) · 코드 {len(codes)}")
+    if len(codes) < len(cfg["codes"]):
+        print(f"  ⚠ 표에 없는 코드 {[c for c in cfg['codes'] if c not in codes]} — 채점에서 뺀다")
+
+    # hold 행(룰이 그 규칙군을 판정 보류) 은 그 코드의 채점에서 뺀다 — CLAUDE.md 불변 규칙. 룰·XGB·kNN 모두 같은 행.
+    def keep_mask(c: str) -> np.ndarray:
+        hc = f"hold_{MF.HOLD_GROUP[c]}" if c in MF.HOLD_GROUP else None
+        if hc and hc in E.columns:
+            return ~E[hc].astype(bool).to_numpy()
+        return np.ones(len(E), dtype=bool)
+    KEEP = {c: keep_mask(c) for c in codes}
 
     rows, fidelity, versions_meta = [], [], {}
     tele = {}                       # (model, version) → SPOOF_TELEPORT 예측 — 알려진 결함 참고 점수에 재사용
-    rule_rows = {c: metrics(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy())
-                 for c in codes}
+    # 룰 채점은 hold 제외가 기본(primary), hold 포함 값은 `hold_included` 에 나란히(코디네이터 잠정 2026-10-08 — CHANGES §6)
+    def both(pred: np.ndarray, act: np.ndarray, c: str, primary: str) -> dict:
+        km = KEEP[c]
+        excl = metrics(pred[km], act[km])
+        incl = metrics(pred, act)
+        main, other = (excl, incl) if primary == "exclude" else (incl, excl)
+        key = "hold_included" if primary == "exclude" else "hold_excluded"
+        return {**main, "hold_policy": primary, "n_hold": int((~km).sum()), key: other if (~km).any() else None}
+    rule_rows = {c: both(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy(), c, "exclude") for c in codes}
     for v, target in VERSIONS.items():
         models = Path(a.models.format(v=v))
         home = train_knn.home_dir(a.homes.format(v=v))
@@ -150,7 +169,9 @@ def main() -> int:
             if preds.get("SPOOF_TELEPORT") is not None:
                 tele[(model, v)] = preds["SPOOF_TELEPORT"]
         for c in codes:
-            act = E[f"y_truth__{c}"].to_numpy()
+            km = KEEP[c]
+            act_all = E[f"y_truth__{c}"].to_numpy()
+            act = act_all[km]
             rows.append({"version": v, "model": "rule", "code": c, "trained": True,
                          **rule_rows[c]})
             for model, preds, info in (("xgb", xp, xi), ("knn", kp, ki)):
@@ -167,12 +188,13 @@ def main() -> int:
                                      "n_pred", "tp", "fp", "fn", "tn", "accuracy",
                                      "precision", "recall", "f1")}})
                     continue
-                rows.append({**base, "trained": True, **metrics(p, act)})
+                # 버전 G 는 hold 포함이 기본, 버전 R 은 hold 제외가 기본 — 다른 쪽 값을 나란히 둔다
+                rows.append({**base, "trained": True, **both(np.asarray(p), act_all, c, "exclude" if v == "R" else "include")})
                 if v == "R":
-                    fm = metrics(p, E[f"y_rule__{c}"].to_numpy())
+                    fm = metrics(p[km], E[f"y_rule__{c}"].to_numpy()[km])
                     fidelity.append({"version": v, "model": model, "code": c,
                                      "f1_vs_rule": fm["f1"],
-                                     "agree_rate": (fm["tp"] + fm["tn"]) / len(E) if len(E) else None,
+                                     "agree_rate": (fm["tp"] + fm["tn"]) / int(km.sum()) if km.any() else None,
                                      "n_rule": fm["n_true"], "n_pred": fm["n_pred"]})
 
     # 알려진 라벨 결함을 뺀 SPOOF_TELEPORT (참고)
@@ -211,7 +233,12 @@ def main() -> int:
             "eval": {"table": a.eval_table.name, "rows": int(len(E)),
                      "since": em and em.get("since"), "until": em and em.get("until"),
                      "truth": em and em.get("truth"), "groups": em and em.get("groups_kept")},
-            "criterion": "생성기 정답(y_truth__) · 메시지 단위 · 수신소 1 VDM 행",
+            "criterion": "생성기 정답(y_truth__) · 메시지 단위 · 수신소 1 VDM 행 · 룰베이스 코드는 hold 행 제외",
+            "codes": codes, "threat_codes": [c for c in codes if c in cfg.get("threat_codes", codes)],
+            "rule_codes": [c for c in codes if c in cfg.get("rule_codes", [])],
+            "hold_excluded": {c: int((~KEEP[c]).sum()) for c in codes if (~KEEP[c]).any()},
+            "hold_policy": "룰·버전 R = hold 제외(primary) · 버전 G = hold 포함(primary); 다른 쪽 값은 행의 hold_included/hold_excluded",
+            "feature_selection": (cfg.get("selection") or {}).get("meta"),
             "accuracy_note": "정확도는 참고용 — 위반 행이 드물어 늘 높다. 비교는 F1 로.",
             "versions": versions_meta,
         },

@@ -101,7 +101,14 @@ def narrow(since: str | None, until: str | None) -> None:
         rules._MSG20_SQL = rules._MSG20_SQL.rstrip() + (
             f"\nWHERE true{mlo}{mhi}\n")
 
-    tag = f"{since or 'begin'}_{until or 'end'}".replace("-", "")
+    # 캐시 파일 이름에 들어가므로 공백·콜론을 뺀다 — "2020-03-12 09:00" → 20200312T0900.
+    # (2026-10-08: 시각까지 준 구간에서 파일명이 깨져 죽던 것. 날짜만 주면 예전 이름 그대로)
+    def _safe(x: str | None, default: str) -> str:
+        if not x:
+            return default
+        x = x.replace("-", "")
+        return x.replace(" ", "T").replace(":", "") if (" " in x or ":" in x) else x
+    tag = f"{_safe(since, 'begin')}_{_safe(until, 'end')}"
     base = d1.data._cache_key
     d1.data._cache_key = lambda: f"{base()}_w{tag}"
     print(f"판정 구간 {since or '처음'} ~ {until or '끝'}  (캐시 키 접미 w{tag})")
@@ -111,6 +118,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--since", help="이 시각부터 (예: 2020-03-05)")
     ap.add_argument("--until", help="이 시각까지 (예: 2020-03-07)")
+    ap.add_argument("--out-dir", type=Path, default=OUT,
+                    help="산출 폴더 (기본 output/datagen). 벌마다 따로 두려면 예: "
+                         "output/datagen/rules_ds007 — 28코드 학습표(build_ml_table --rules-dir)가 읽는다")
     ap.add_argument("--no-fatdma", action="store_true",
                     help="FATDMA_INTRUSION 판정을 건너뛴다. 이 라벨은 생성기 Msg 20 "
                          "결함(66슬롯 예약을 644슬롯으로 선언) 때문에 build_ml_table 의 "
@@ -118,8 +128,9 @@ def main() -> int:
                          "만드는 비용만 크다")
     a = ap.parse_args()
 
+    out = a.out_dir
     print(f"DB      {_dsn['user']}@{_dsn['host']}:{_dsn['port']}/{_dsn['dbname']}")
-    print(f"산출    {OUT}")
+    print(f"산출    {out}")
     narrow(a.since, a.until)
     if a.no_fatdma:
         rules.fatdma_intrusions = lambda: pd.DataFrame(
@@ -129,13 +140,13 @@ def main() -> int:
                             D["r5_min_pairs"], D["r5_same_thr"], D["r5_skew_thr"])
     df, ev, ves = res["df"], res["events"], res["vessels"]
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(OUT / "df.parquet")
-    ev.to_parquet(OUT / "events.parquet")
-    ves.to_parquet(OUT / "vessels.parquet")
-    (OUT / "registry.json").write_text(json.dumps({
+    out.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(out / "df.parquet")
+    ev.to_parquet(out / "events.parquet")
+    ves.to_parquet(out / "vessels.parquet")
+    (out / "registry.json").write_text(json.dumps({
         "codes": {c: {"kind": r.kind, "group": r.group} for c, r in registry._R.items()},
-        "defaults": dict(D),
+        "defaults": dict(D), "since": a.since, "until": a.until, "db": _dsn["dbname"],
     }, ensure_ascii=False, indent=2))
 
     print(f"\ndf      {len(df):>9,} 행")

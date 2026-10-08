@@ -187,30 +187,47 @@ def main_versioned(a) -> int:
 
     out.mkdir(parents=True, exist_ok=True)
     report = []
-    for c in cfg["codes"]:
-        feats = MF.check_features(cfg["xgb"][c], f"xgb {c}")
+    codes = [c for c in cfg["codes"] if f"y_{a.target}__{c}" in X.columns]
+    missing = [c for c in cfg["codes"] if c not in codes]
+    if missing:
+        print(f"  ⚠ 표에 정답 열이 없는 코드 {missing} — 건너뜀 (표를 28코드로 다시 만들 것)")
+    for c in codes:
+        # feature = 설정의 selection(SHAP 거르기) 이 있으면 그것, 없으면 손 목록. 이상치 경계도 설정에서.
+        feats = MF.xgb_features(cfg, c)
+        bounds = MF.winsor_bounds(cfg, c)
+        # hold 행(그 규칙군을 룰이 판정 보류한 행)은 그 코드의 학습·평가에서 뺀다 — CLAUDE.md 불변 규칙.
+        # 행 전체를 버리지 않고 이 코드에서만 뺀다(다른 코드는 그대로 본다).
+        # 코디네이터 잠정 결정(2026-10-08, CHANGES §6 — 사용자 확정 필요): 버전 R(룰 판정 학습)만 hold 제외.
+        # 버전 G 는 생성기 정답이 hold 와 무관하므로(고장은 재적 내내) 포함한다 — hold 는 "룰이 못 본 행"이지 정답이 없는 행이 아니다.
+        hold_col = f"hold_{MF.HOLD_GROUP[c]}" if c in MF.HOLD_GROUP else None
+        held = (X[hold_col].astype(bool).to_numpy() if hold_col and hold_col in X.columns and a.target == "rule"
+                else np.zeros(len(X), dtype=bool))
+        trc, vac = tr.to_numpy() & ~held, va.to_numpy() & ~held
         y = X[f"y_{a.target}__{c}"].astype(int)
-        pos, vpos = int(y[tr].sum()), int(y[va].sum())
-        pos_m = X.loc[tr & (y == 1), "mmsi"].nunique()
+        pos, vpos = int(y[trc].sum()), int(y[vac].sum())
+        pos_m = X.loc[trc & (y == 1).to_numpy(), "mmsi"].nunique()
         rec = {"code": c, "features": feats, "train_pos": pos, "valid_pos": vpos,
-               "train_pos_mmsi": int(pos_m)}
+               "train_pos_mmsi": int(pos_m), "winsorize": {f: list(b) for f, b in bounds.items()},
+               "hold_group": MF.HOLD_GROUP.get(c), "hold_policy": "exclude" if a.target == "rule" else "include",
+               "hold_excluded": {"train": int((tr.to_numpy() & held).sum()), "valid": int((va.to_numpy() & held).sum())}}
         if pos < a.min_pos:
             rec.update(trained=False, reason=f"train 양성 {pos}행 < {a.min_pos}")
             print(f"  {c:28s} 양성 {pos:>7,} — 학습 불가 ({rec['reason']})")
             report.append(rec)
             continue
 
-        dtr = xgb.DMatrix(X.loc[tr, feats], label=y[tr])
-        spw = max(1.0, (int(tr.sum()) - pos) / max(pos, 1))
+        Xtr = MF.apply_winsor(X.loc[trc, feats], bounds)
+        dtr = xgb.DMatrix(Xtr, label=y[trc])
+        spw = max(1.0, (int(trc.sum()) - pos) / max(pos, 1))
         params = {"objective": "binary:logistic", "eval_metric": "aucpr",
                   "max_depth": 6, "eta": 0.1, "subsample": 0.8,
                   "colsample_bytree": 0.8, "scale_pos_weight": spw,
                   "nthread": 8, "seed": 42}
         if vpos > 0:
-            dva = xgb.DMatrix(X.loc[va, feats], label=y[va])
+            dva = xgb.DMatrix(MF.apply_winsor(X.loc[vac, feats], bounds), label=y[vac])
             bst = xgb.train(params, dtr, a.rounds, evals=[(dva, "valid")],
                             early_stopping_rounds=20, verbose_eval=False)
-            f1, th = best_threshold(bst.predict(dva), y[va].to_numpy())
+            f1, th = best_threshold(bst.predict(dva), y[vac].to_numpy())
             note = ""
         else:
             # valid 에 양성 배가 없다 — 조기 종료·임계 선택을 못 한다. 고정 라운드·임계 0.5.
@@ -223,7 +240,8 @@ def main_versioned(a) -> int:
                    model_file=f"{safe_name(c)}.json")
         report.append(rec)
         f1s = f"{f1:.3f}" if f1 is not None else "  —  "
-        print(f"  {c:28s} 양성 {pos:>7,} ({pos_m}척)  valid F1 {f1s}  임계 {th:.2f}"
+        print(f"  {c:28s} 양성 {pos:>7,} ({pos_m}척)  valid F1 {f1s}  임계 {th:.2f}  feature {len(feats)}"
+              + (f"  절단 {len(bounds)}" if bounds else "") + (f"  hold 제외 {rec['hold_excluded']}" if held.any() else "")
               + (f"  ⚠ {note}" if note else ""))
 
     try:
@@ -235,7 +253,8 @@ def main_versioned(a) -> int:
     meta = {"version": ver, "target": a.target, "table": a.table.name,
             "table_meta": json.loads(tmeta.read_text(encoding="utf-8")) if tmeta.exists() else None,
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
-            "commit": commit, "min_pos": a.min_pos, "rounds": a.rounds, "codes": report}
+            "commit": commit, "min_pos": a.min_pos, "rounds": a.rounds,
+            "feature_selection": (cfg.get("selection") or {}).get("meta"), "codes": report}
     (out / "report.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
                                      encoding="utf-8")
     n_ok = sum(r["trained"] for r in report)

@@ -54,7 +54,7 @@ OUT = config.OUTPUT / "datagen"
 REVIEW_JSONL = OUT / "risk_review.jsonl"
 DATASETS = {"ds_008": {"key": "ds008", "label": "생성 데이터 ds_008"},
             "real": {"key": "real", "label": "부산 실해역"}}
-CODES = list(R.CODES)
+CODES = TH.ml_codes()            # 위협 엔진 19 + 동결 룰베이스 EVENT9 (2026-10-08 ML 통합)
 VERSIONS = ("G", "R")
 JUDGES = {"rule": "룰(위협 엔진)", "xgb": "XGBoost", "knn": "kNN", "truth": "정답지(ds_008)"}
 GRIDS = (0.5, 1.0, 2.0)
@@ -186,12 +186,27 @@ def load(dataset: str) -> tuple[pd.DataFrame, dict]:
         df["vsi_time"] = pd.to_datetime(df["vsi_time"])
         if "snr_resid" not in df.columns:          # 후속 전 표 — build_risk_map.py 를 다시 돌리면 생긴다
             df["snr_resid"] = np.float32(np.nan)
+        # 28코드(2026-10-08) 전에 만든 표나 룰베이스 판정이 없는 표(실해역)는 그 코드 열이 없다 — 0 으로 채워
+        # 화면이 살아 있게 하고 meta 에 "없는 코드"를 적는다(집계에서는 양성 0 = 그 코드 판정 없음).
+        absent = [c for c in CODES if f"y_rule__{c}" not in df.columns]
+        if absent:
+            fill = {}
+            for c in absent:
+                fill[f"y_rule__{c}"] = np.int8(0)
+                if f"y_truth__{CODES[0]}" in df.columns:
+                    fill[f"y_truth__{c}"] = np.int8(0)
+                for v in VERSIONS:
+                    if f"xgb_{v}__{CODES[0]}" in df.columns:
+                        fill[f"xgb_{v}__{c}"] = np.int8(0); fill[f"xgb_p_{v}__{c}"] = np.float32(np.nan)
+                        fill[f"knn_{v}__{c}"] = np.int8(0); fill[f"knn_p_{v}__{c}"] = np.float32(np.nan)
+            df = pd.concat([df, pd.DataFrame(fill, index=df.index)], axis=1)
         hour = df["vsi_time"].dt.floor("h")
         df["hour"] = hour
         df["hod"] = hour.dt.hour.astype("int8")
         df["date"] = hour.dt.strftime("%Y-%m-%d")
         meta = json.loads(mj.read_text(encoding="utf-8")) if mj.exists() else {}
         meta["file_mtime"] = datetime.datetime.fromtimestamp(pq.stat().st_mtime).isoformat(timespec="seconds")
+        meta["absent_codes"] = absent
         _cache[key] = (df, meta)
         return df, meta
 

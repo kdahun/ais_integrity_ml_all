@@ -55,6 +55,10 @@ def _window(ap):
                     help="표에 남길 무리 (기본: train=A,F · eval=B,F)")
     ap.add_argument("--valid-share", type=float, default=0.25,
                     help="train 표에서 valid 로 보낼 MMSI 비율 (기본 0.25)")
+    # 2026-10-08 ML 통합 §1 — 동결 룰베이스 EVENT9 를 학습 목표로. run_rules.py --out-dir 산출을 읽는다.
+    ap.add_argument("--rules-dir", type=Path,
+                    help="동결 룰베이스 산출 폴더(run_rules.py --out-dir …, events.parquet·registry.json). "
+                         "기본 output/datagen/rules_<name>. 'none' 이면 룰베이스 열 없이(19코드 표)")
     # 실해역 19코드 표 (2026-10-08 지시서 §1 (a)). 정답지 없음 · DB = AIS_REAL_DB_NAME
     ap.add_argument("--real", action="store_true",
                     help="실해역 DB(AIS_REAL_DB_NAME)로 19코드 표를 만든다 — 정답지 없음, "
@@ -352,6 +356,9 @@ def load_window(since: str, until: str) -> tuple[pd.DataFrame, dict]:
     from sqlalchemy import text
     from aisint.engines.threat import data
     from aisint.engines.rulebase.db import get_engine
+    global _STATUS_SQL, _M20_TIMEOUT_SQL
+    _STATUS_SQL = _STATUS_SQL or _status_sql()
+    _M20_TIMEOUT_SQL = _M20_TIMEOUT_SQL or _m20_timeout_sql()
 
     # 구간을 안 주면(실해역 전체) WHERE 없이 — DB 가 가진 행 전부
     if since and until:
@@ -380,15 +387,84 @@ def load_window(since: str, until: str) -> tuple[pd.DataFrame, dict]:
     if m20 is not None:
         m20["frame"] = pd.to_datetime(m20["frame"])
     ctx = {"sites": data.load_sites(), "msg5": m5, "msg20": m20}
+    # 2026-10-08 ML 통합 — 엔진 조회에 없는 두 가지를 스크립트 쪽 부가 조회로 붙인다(엔진 data.py 무변경).
+    #   · 항해 상태(status): Table 1 의 정박·계류 180 s 분기. 위치 보고 행에 (mmsi, msg_type, vsi_time,
+    #     vsi_slot, site_id, channel) 키로 붙인다 — 룰 ri_dist_bad 는 이 열이 있을 때만 쓴다.
+    #   · Msg 20 의 timeout1~4: FATDMA 예약이 몇 분 유효한지(is_reserved_fatdma feature).
+    with get_engine().connect() as conn:
+        st = pd.read_sql(text(f"SELECT * FROM ({_STATUS_SQL}) q {win}"), conn, params=p)
+        if m20 is not None:
+            tmo = pd.read_sql(text(f"SELECT * FROM ({_M20_TIMEOUT_SQL}) q {win}"), conn, params=p)
+    st["vsi_time"] = pd.to_datetime(st["vsi_time"])
+    key = ["mmsi", "msg_type", "vsi_time", "vsi_slot", "site_id", "channel"]
+    # 키 dtype 만 맞춘 사본으로 조인하고 status 만 index 로 되돌린다 — df 의 열 dtype(vsi_slot float·
+    # channel object)은 엔진 룰이 그대로 기대하므로 바꾸지 않는다
+    a = df[key].copy()
+    a["vsi_slot"] = a["vsi_slot"].astype("Int64")
+    a["channel"] = a["channel"].astype(str)
+    st["vsi_slot"] = st["vsi_slot"].astype("Int64")
+    st["channel"] = st["channel"].astype(str)
+    st = st.drop_duplicates(subset=key)
+    j = a.reset_index().merge(st[key + ["status"]], on=key, how="left").set_index("index")
+    df["status"] = j["status"].reindex(df.index).astype(float)
+    n_pos = int(df.msg_type.isin((1, 2, 3)).sum())
+    n_st = int(df.status.notna().sum())
+    print(f"  항해 상태 붙임 {n_st:,}/{n_pos:,} 위치 보고 행 ({n_st / max(n_pos, 1) * 100:.1f}%)")
+    if m20 is not None and len(tmo):
+        tmo["vsi_time"] = pd.to_datetime(tmo["vsi_time"])
+        k20 = ["mmsi", "vsi_time", "vsi_slot", "channel"]
+        for d_ in (m20, tmo):
+            d_["vsi_slot"] = d_["vsi_slot"].astype("Int64")
+            d_["channel"] = d_["channel"].astype(str)
+        m20 = m20.merge(tmo.drop_duplicates(subset=k20)[k20 + [f"timeout{i}" for i in (1, 2, 3, 4)]],
+                        on=k20, how="left")
+        ctx["msg20"] = m20
     return df, ctx
+
+
+# 위치 보고 3종의 항해 상태 — 위협 엔진 조회(`threat/data._build_sql`)와 같은 vsi_time 식·같은 조인
+def _status_sql() -> str:
+    from aisint.engines.threat import data
+    from aisint.engines.rulebase.db import get_engine
+    branch = ("SELECT source_id, mmsi, {n} AS msg_type, recv_time, vsi_hour, vsi_minute, vsi_second, "
+              "vsi_slot, status FROM ais_msg_{n}")
+    with get_engine().connect() as conn:          # 실해역 DB 에는 ais_msg_2 가 없다
+        have = data._existing(conn, [f"ais_msg_{n}" for n in (1, 2, 3)])
+    return f"""
+SELECT t.mmsi, t.msg_type, {data._VSI_TIME} AS vsi_time, t.vsi_slot, m.site_id,
+       split_part(m.ais_raw, ',', 5) AS channel, t.status
+FROM ({' UNION ALL '.join(branch.format(n=n) for n in (1, 2, 3) if f'ais_msg_{n}' in have)}) t
+JOIN ais_messages m ON m.id = t.source_id
+"""
+
+
+def _m20_timeout_sql() -> str:
+    from aisint.engines.threat import data
+    return f"""
+SELECT t.mmsi, {data._VSI_TIME} AS vsi_time, t.vsi_slot, split_part(m.ais_raw, ',', 5) AS channel,
+       t.timeout1, t.timeout2, t.timeout3, t.timeout4
+FROM (SELECT source_id, mmsi, recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot,
+             timeout1, timeout2, timeout3, timeout4 FROM ais_msg_20) t
+JOIN ais_messages m ON m.id = t.source_id
+"""
+
+
+_STATUS_SQL = None
+_M20_TIMEOUT_SQL = None
 
 
 def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
     """생성기 정답 → `y_truth__<CODE>` (score_threat 와 같은 기준 — 정확 일치, 별칭 적용)."""
     import re
+    import ml_features as MF
     from label_alias import canon_str
     from score_threat import CODE_TO_CRITERION
 
+    # 두 표(score_threat 의 19코드 ↔ ml_features 의 28코드)가 어긋나면 채점 기준이 둘이 된다 — 멈춘다
+    bad = {c: (CODE_TO_CRITERION[c], MF.TRUTH_CRITERION.get(c)) for c in CODE_TO_CRITERION
+           if MF.TRUTH_CRITERION.get(c) != CODE_TO_CRITERION[c]}
+    if bad:
+        raise SystemExit(f"정답 기준 표가 어긋난다(score_threat ↔ ml_features): {bad}")
     f = TRUTH_DIR / f"{run}.parquet"
     if not f.exists():
         raise SystemExit(f"정답지가 없다: {f} — to_txt.py {run} 로 만든다")
@@ -404,10 +480,81 @@ def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
     out["truth_matched"] = m["anomaly_types"].notna()
     lab = m["anomaly_types"].fillna("").map(canon_str)
     out["truth_msg"] = lab
-    for code, crit in CODE_TO_CRITERION.items():
+    for code, crit in MF.TRUTH_CRITERION.items():
         out[f"y_truth__{code}"] = lab.str.contains(
             rf"(?:^|\|){re.escape(crit)}(?:\||$)", regex=True).astype("int8")
     return out
+
+
+# ── 동결 룰베이스 판정 열 (2026-10-08 ML 통합 §1-2) ─────────────────────────────────
+# run_rules.py --out-dir 산출(events.parquet·registry.json)을 읽어 `y_rule__<EVENT9>` 와 hold_<군> 을 붙인다.
+# 조인은 동결 core/labels.attach_labels·attach_hold_flags <b>그대로</b> — 학습 라벨을 만든 코드와 같은 코드라야
+# 판정과 라벨이 어긋나지 않는다(engines/rulebase/adapter.py 의 정례). 엔진 본체 수정 0.
+RULE_VESSEL_REF = {           # 선박 단위 1행 코드 — 학습 목표가 아니라 참고(대응표 ㄴ·ㄷ)로만 행 전개
+    "SLOT_CHAIN_BAD": (1, 2, 3), "INTRUSION_HABITUAL": (1, 2, 3),
+    "CH_NO_ALTERNATION": (1, 2, 3), "CH_SINGLE_CHANNEL": (1, 2, 3),
+}
+
+
+def attach_rulebase(T: pd.DataFrame, rules_dir: Path) -> tuple[pd.DataFrame, dict]:
+    import json
+    import ml_features as MF
+    from aisint.core.codes import EVENT9, code_groups
+    from aisint.core.labels import attach_hold_flags, attach_labels
+
+    ev_f, reg_f = rules_dir / "events.parquet", rules_dir / "registry.json"
+    if not (ev_f.exists() and reg_f.exists()):
+        raise SystemExit(f"룰베이스 산출이 없다: {rules_dir} — 먼저\n  run_rules.py --since … --until … --out-dir {rules_dir}")
+    ev = pd.read_parquet(ev_f)
+    reg = json.loads(reg_f.read_text(encoding="utf-8"))
+    groups = code_groups(reg)
+    bad = {c: (groups.get(c), MF.HOLD_GROUP.get(c)) for c in EVENT9 if groups.get(c) != MF.HOLD_GROUP.get(c)}
+    if bad:
+        raise SystemExit(f"규칙군 표가 registry 와 다르다(ml_features.HOLD_GROUP): {bad}")
+    ev["time"] = pd.to_datetime(ev["time"])
+    X = T[["site_id", "mmsi", "vsi_time", "frame", "channel", "vsi_slot"]].copy()
+    X["site_id"] = X.site_id.astype("int64")
+    X["mmsi"] = X.mmsi.astype("int64")
+    X["vsi_time"] = pd.to_datetime(X.vsi_time)
+    X["frame"] = pd.to_datetime(X.frame)
+    X["channel"] = X.channel.astype(str)
+    ev["mmsi"] = ev.mmsi.astype("int64")
+    ev["site_id"] = ev.site_id.astype("int64")
+    ev["channel"] = ev.channel.astype(str)
+    # 이벤트의 슬롯은 float — 표의 Int64 와 맞춘다
+    X["vsi_slot"] = X.vsi_slot.astype("float")
+    ev["slot"] = ev.slot.astype("float")
+    X = attach_labels(X, ev)
+    X = attach_hold_flags(X, ev, reg)
+    out = pd.DataFrame(index=T.index)
+    for c in EVENT9:
+        out[f"y_rule__{c}"] = X[c].to_numpy().astype("int8")
+    hold_cols = sorted(c for c in X.columns if c.startswith("hold_"))
+    for c in hold_cols:
+        out[c] = X[c].to_numpy().astype(bool)
+    # 선박 단위 코드 — 그 배의 위치 보고 행 전부(참고 열)
+    for c, types in RULE_VESSEL_REF.items():
+        bad_m = set(ev.loc[ev.code == c, "mmsi"].astype("int64"))
+        out[f"y_rule__{c}"] = (T.mmsi.astype("int64").isin(bad_m) & T.msg_type.isin(types)).to_numpy().astype("int8")
+    # 룰이 본 행인가 — 룰베이스 df(Msg 1·2·3, 수신소 전부)에 있는 행만 룰 판정이 "정상"일 수 있다
+    df_f = rules_dir / "df.parquet"
+    seen_rate = None
+    if df_f.exists():
+        d = pd.read_parquet(df_f, columns=["site_id", "mmsi", "vsi_time", "channel", "vsi_slot"])
+        d["vsi_time"] = pd.to_datetime(d.vsi_time)
+        k = pd.MultiIndex.from_arrays([d.site_id.astype("int64"), d.mmsi.astype("int64"), d.vsi_time,
+                                       d.channel.astype(str), d.vsi_slot.astype("float")])
+        q = pd.MultiIndex.from_arrays([X.site_id, X.mmsi, X.vsi_time, X.channel, X.vsi_slot])
+        pos = T.msg_type.isin((1, 2, 3)).to_numpy()
+        seen = q.isin(k)
+        out["rule_seen"] = seen
+        seen_rate = float(seen[pos].mean()) if pos.any() else None
+    info = {"rules_dir": str(rules_dir.relative_to(ROOT)) if rules_dir.is_relative_to(ROOT) else str(rules_dir),
+            "events": int(len(ev)), "since": reg.get("since"), "until": reg.get("until"),
+            "rule_seen_rate_pos": seen_rate,
+            "hold_rows": {c: int(out[c].sum()) for c in hold_cols},
+            "hold_groups": dict(MF.HOLD_GROUP)}
+    return out, info
 
 
 def mmsi_groups(runs: list[str]) -> dict:
@@ -516,9 +663,18 @@ def main_threat19(a) -> int:
     for c in THREAT_CODES:
         T[f"y_rule__{c}"] = flags.loc[F.index, c].astype("int8")
     T = pd.concat([T, truth_labels(V, a.truth)], axis=1)
+    # 동결 룰베이스 EVENT9 — y_rule__·hold_<군> (2026-10-08 ML 통합)
+    rules_dir = a.rules_dir if a.rules_dir else OUT / f"rules_{a.name}"
+    rule_info = None
+    if str(rules_dir).lower() != "none":
+        RB, rule_info = attach_rulebase(T, rules_dir)
+        T = pd.concat([T, RB], axis=1)
+        print(f"  룰베이스 {rule_info['rules_dir']} 이벤트 {rule_info['events']:,} · 룰이 본 위치 보고 행 "
+              f"{(rule_info['rule_seen_rate_pos'] or 0) * 100:.2f}% · hold {rule_info['hold_rows']}")
+    CODES_ALL = [c for c in MF.CODES if f"y_rule__{c}" in T.columns]
 
-    yt = [f"y_truth__{c}" for c in THREAT_CODES]
-    yr = [f"y_rule__{c}" for c in THREAT_CODES]
+    yt = [f"y_truth__{c}" for c in CODES_ALL]
+    yr = [f"y_rule__{c}" for c in CODES_ALL]
 
     # 배 무리 — 두 벌에 함께 나오는 MMSI 는 A(학습)·B(평가)로, 한 벌에만 있으면 F.
     # 룰 판정은 무리를 나누기 <b>전</b> 전체 행에서 했다(룰은 배 단위 이력을 본다).
@@ -530,7 +686,7 @@ def main_threat19(a) -> int:
           f"한 벌에만 {grp['n_only']} · 이 표에 남기는 무리 {sorted(keep)}")
     print(f"  {'코드 (정답 양성 행)':28s} {'A':>9s} {'B':>9s} {'F':>9s}   (무리 나누기 전 이 구간 전체)")
     by_grp = {}
-    for c in THREAT_CODES:
+    for c in CODES_ALL:
         n = T.groupby("grp")[f"y_truth__{c}"].sum()
         by_grp[c] = {g_: int(n.get(g_, 0)) for g_ in "ABF"}
         print(f"  {c:28s} {by_grp[c]['A']:>9,} {by_grp[c]['B']:>9,} {by_grp[c]['F']:>9,}")
@@ -548,11 +704,13 @@ def main_threat19(a) -> int:
     print(f"  정답지 조인 {T.truth_matched.mean() * 100:.2f}% (100% 여야 한다)")
     print(f"  분할 {T['split'].value_counts().to_dict()} · "
           f"MMSI {T.groupby('split')['mmsi'].nunique().to_dict()}")
-    print(f"\n  {'코드':28s} {'정답 양성':>10s} {'룰 양성':>10s} {'정답 MMSI':>9s}")
-    for c in THREAT_CODES:
+    print(f"\n  {'코드':28s} {'정답 양성':>10s} {'룰 양성':>10s} {'정답 MMSI':>9s} {'hold 제외 후 정답':>14s}")
+    for c in CODES_ALL:
         nt, nr = int(T[f"y_truth__{c}"].sum()), int(T[f"y_rule__{c}"].sum())
         nv = T.loc[T[f"y_truth__{c}"] > 0, "mmsi"].nunique()
-        print(f"  {c:28s} {nt:>10,} {nr:>10,} {nv:>9,}")
+        hc = f"hold_{MF.HOLD_GROUP.get(c, '')}"
+        nh = int(T.loc[~T[hc], f"y_truth__{c}"].sum()) if hc in T.columns else nt
+        print(f"  {c:28s} {nt:>10,} {nr:>10,} {nv:>9,} {nh:>14,}")
 
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"ml_table_{a.name}.parquet"
@@ -560,9 +718,12 @@ def main_threat19(a) -> int:
     cfg = MF.write_config()
     (OUT / f"ml_table_{a.name}.meta.json").write_text(json.dumps({
         "name": a.name, "since": a.since, "until": a.until, "site": site, "truth": a.truth,
-        "role": a.role, "rows": len(T), "features": list(F.columns), "codes": THREAT_CODES,
-        "positives_truth": {c: int(T[f"y_truth__{c}"].sum()) for c in THREAT_CODES},
-        "positives_rule": {c: int(T[f"y_rule__{c}"].sum()) for c in THREAT_CODES},
+        "role": a.role, "rows": len(T), "features": list(F.columns), "codes": CODES_ALL,
+        "threat_codes": THREAT_CODES, "rule_codes": [c for c in CODES_ALL if c not in THREAT_CODES],
+        "rulebase": rule_info,
+        "positives_truth": {c: int(T[f"y_truth__{c}"].sum()) for c in CODES_ALL},
+        "positives_rule": {c: int(T[f"y_rule__{c}"].sum()) for c in CODES_ALL},
+        "positives_truth_mmsi": {c: int(T.loc[T[f"y_truth__{c}"] > 0, "mmsi"].nunique()) for c in CODES_ALL},
         "truth_join_rate": float(T.truth_matched.mean()),
         "groups_kept": sorted(keep), "group_runs": grp["runs"], "n_shared_mmsi": grp["n_shared"],
         "positives_truth_by_group_before_filter": by_grp,
@@ -646,6 +807,10 @@ def main_real19(a) -> int:
     T = pd.concat([V[meta], F], axis=1)
     for c in THREAT_CODES:
         T[f"y_rule__{c}"] = flags.loc[F.index, c].astype("int8")
+    if a.rules_dir and str(a.rules_dir).lower() != "none":
+        RB, rule_info = attach_rulebase(T, a.rules_dir)
+        T = pd.concat([T, RB], axis=1)
+        print(f"  룰베이스 {rule_info['rules_dir']} 이벤트 {rule_info['events']:,} · hold {rule_info['hold_rows']}")
     T["truth_matched"] = False          # 정답지 없음 — 하류가 같은 열 이름을 기대한다
     T["truth_msg"] = ""
     T["grp"] = "real"
@@ -654,10 +819,12 @@ def main_real19(a) -> int:
     t_feat = time.time() - t0 - t_load - t_rules
 
     # feature 설정 — 기존 파일과 코드 정의가 같아야 한다(models_G/R 과 어긋나면 안 된다)
-    cfg_now = json.dumps(MF.config(), ensure_ascii=False, indent=2)
+    cfg_now = json.dumps(MF.config(), ensure_ascii=False, indent=2, sort_keys=True)
     cfg_file = MF.CONFIG_JSON
     if cfg_file.exists():
-        same = cfg_file.read_text(encoding="utf-8") == cfg_now
+        have = json.loads(cfg_file.read_text(encoding="utf-8"))
+        have = {k: v for k, v in have.items() if k in MF.config()}       # selection 블록은 비교 밖
+        same = json.dumps(have, ensure_ascii=False, indent=2, sort_keys=True) == cfg_now
         if not same:
             raise SystemExit(f"feature 설정이 코드 정의와 다르다: {cfg_file} — 덮어쓰지 않고 멈춘다. "
                              f"(기존 models_G/R 과 어긋날 수 있다. 먼저 어느 쪽이 맞는지 확인할 것)")

@@ -34,10 +34,41 @@ sys.path.insert(0, str(ROOT / "src"))
 from aisint.engines.threat import rules as R  # noqa: E402
 from aisint.engines.threat.rssi import (fit_distance_model, haversine_km,  # noqa: E402
                                         residual, NOISE_STD_DB)
+from aisint.risk import threats as TH  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 CONFIG_JSON = OUT / "ml_features_percode.json"
-CODES = list(R.CODES)
+# 코드 목록의 한 곳 = risk/threats.ml_codes() — 위협 엔진 19 + 동결 룰베이스 EVENT9 (2026-10-08 ML 통합)
+CODES = TH.ml_codes()
+THREAT_CODES = list(R.CODES)
+RULE_CODES = [c for c in CODES if c not in THREAT_CODES]
+
+# 정답지 기준 이름 — 코드 → 생성기 라벨(별칭 적용 후). 위협 19코드는 score_threat 와 같은 표,
+# 룰베이스 9코드는 score_rules.CRITERION_TO_CODES 의 역방향(대응표는 CHANGES §1).
+TRUTH_CRITERION: dict[str, str] = {
+    # 위협 엔진 19 (score_threat.CODE_TO_CRITERION 과 같다 — 두 곳이 어긋나면 build_ml_table 이 멈춘다)
+    "UNAUTH_BASE_STATION": "UNAUTH_BASE_STATION", "SPOOF_BASE_STATION": "SPOOF_BASE_STATION",
+    "SLOT_FLOOD": "SLOT_FLOOD", "GHOST_FLEET": "GHOST_FLEET", "INTERROGATION_FLOOD": "INTERROGATION_FLOOD",
+    "SPOOF_POSITION_RSSI": "SPOOF_POSITION_RSSI", "SPOOF_STATIC_DATA": "SPOOF_STATIC_DATA", "ON_LAND": "ON_LAND",
+    "SLOT_RESELECT_OUT_OF_SI": "SLOT_RESELECT_OUT_OF_SI", "SLOT_SYNC_OFFSET_DIST": "SLOT_SYNC_OFFSET",
+    "TIMEOUT_DIST_BAD": "TIMEOUT_OUT_OF_RANGE", "RI_DIST_BAD": "RI_TOO_FAST",
+    "SPOOF_BASE_STATION:FOREIGN": "SPOOF_BASE_STATION:FOREIGN", "UNAUTH_ASSIGNMENT": "UNAUTH_ASSIGNMENT",
+    "UNAUTH_CHANNEL_MGMT": "UNAUTH_CHANNEL_MGMT", "UNAUTH_RESERVATION": "UNAUTH_RESERVATION",
+    "SPOOF_CLONE": "SPOOF_CLONE", "SPOOF_TELEPORT": "SPOOF_TELEPORT", "CH_ALTERNATION_FAIL": "CH_ALTERNATION_FAIL",
+    # 동결 룰베이스 EVENT9 ↔ 생성기 라벨 (ds_007·008 에 라벨이 있는 9개)
+    "RI_TOO_FAST": "RI_TOO_FAST", "RI_INTERVAL_BAD": "RI_INTERVAL_BAD", "RI_UNDER_REPORT": "RI_UNDER_REPORT",
+    "TIMEOUT_NOT_DECREMENTED": "TIMEOUT_NOT_DECREMENTED", "TIMEOUT_REINIT_OUT_OF_RANGE": "TIMEOUT_OUT_OF_RANGE",
+    "SLOT_NUM_MISMATCH": "SLOT_OFFSET_MISMATCH", "SLOT_NUM_OFFSET_SYNC": "SLOT_SYNC_OFFSET",
+    "INTRUSION_OFFENSE": "SLOT_INTRUSION_VESSEL", "FATDMA_INTRUSION": "SLOT_INTRUSION_FATDMA",
+}
+# 룰베이스 코드의 규칙군 — hold 행 제외(CLAUDE.md 불변 규칙)에 쓴다. 출처: rulebase/registry.py
+# (build_ml_table 이 rules_<벌>/registry.json 과 같은지 확인한다). 표의 열 이름은 hold_<군>.
+HOLD_GROUP: dict[str, str] = {
+    "RI_TOO_FAST": "R1-1", "RI_INTERVAL_BAD": "R1-1", "RI_UNDER_REPORT": "R1-1",
+    "SLOT_NUM_MISMATCH": "R1-2", "SLOT_NUM_OFFSET_SYNC": "R1-2",
+    "TIMEOUT_NOT_DECREMENTED": "R1-2", "TIMEOUT_REINIT_OUT_OF_RANGE": "R1-2",
+    "INTRUSION_OFFENSE": "R1-3", "FATDMA_INTRUSION": "R1-3",
+}
 
 # ── feature 정의 ────────────────────────────────────────────────────
 # 이름 → (묶음, 뜻). † = log1p 로 저장(꼬리가 긴 양 — 트리는 단조 변환에 무관하고 kNN 거리는
@@ -119,8 +150,50 @@ FEATURES: dict[str, tuple[str, str]] = {
     "dt_next":          ("주기", "▶ † 다음 위치 보고까지 간격(s) — 후행 증거 도착 후 확정"),
     "nominal_ratio":    ("주기", "직전 간격 / SOG 공칭 주기(10·6·2 s)"),
     "ri_fast_rate_60":  ("주기", "공칭 절반 미만 간격 비율, 60건 중심창(기존)"),
+    # ── 2026-10-08 ML 통합 §2 새 후보 — 룰베이스 9코드가 보는 물리량 + 사용자 질문 4(예고 슬롯) ──
+    # 보고주기 (Table 1 전체 — 항해 상태·변침까지. 생성기 ReportIntervalTable 과 같은 해석)
+    "status":           ("주기", "항해 상태(Msg 1·2·3 nav status 0~15; 1 정박·5 계류)"),
+    "turning":          ("주기", "변침 중인가 — 선수(없으면 침로) 30 s 원형 평균에서 5° 넘게 벗어남(동결 룰베이스 logic 과 같은 식)"),
+    "nominal_t1":       ("주기", "Table 1 공칭 주기(s) — 정박·계류 ≤3 kn 180, 그 외 SOG 구간 10·6·2, 변침 3⅓·2"),
+    "nominal_ratio_t1": ("주기", "직전 간격 / Table 1 공칭 주기(항해 상태·변침 반영)"),
+    "k_multiple":       ("주기", "직전 간격이 공칭의 몇 배인가(반올림) — 1 정상, ≥2 유실 또는 과소 보고"),
+    "grid_dev_norm":    ("주기", "|직전 간격 − k·공칭| / 공칭 — 정수배 격자에서 벗어난 정도(RI_INTERVAL_BAD 의 축)"),
+    "dt_med_10":        ("주기", "† 최근 10개 간격의 중앙값(s)"),
+    "dt_p10_10":        ("주기", "† 최근 10개 간격의 p10(s)"),
+    "dt_p90_10":        ("주기", "† 최근 10개 간격의 p90(s)"),
+    "ri_p10_ratio_10":  ("주기", "최근 10개 간격의 p10 / 공칭 — 동결 RI_UNDER_REPORT 와 같은 정의(≥1.5 면 습성적 저율), 단 feature"),
+    "ri_slow_rate_60":  ("주기", "공칭×1.5 를 넘는 간격 비율, 60건 중심창 — 과속 비율의 짝"),
+    "dt_cv_20":         ("주기", "최근 20개 간격의 변동계수(표준편차/평균) — 유실(들쭉날쭉)과 과소 보고 설정(일정)을 가른다"),
+    # 통신상태 — "다음 슬롯을 예고대로 썼는가"(사용자 질문 4), time-out 감소 순서, 슬롯 번호 일치
+    "to_chain_err":     ("통신상태", "같은 (채널, 슬롯)의 직전 사용 대비 time-out 감소 오차 = (이전−현재) − 지난 프레임 수 (0 정상, 재초기화 제외)"),
+    "to_chain_err_rate_40": ("통신상태", "그 오차가 0 이 아닌 비율, Msg 1·2 40건 중심창"),
+    "to_reinit_bad":    ("통신상태", "재초기화(time-out 이 이전보다 큼)인데 값이 3~7 밖인가(재초기화 행만, 그 외 결측)"),
+    "promise_kept":     ("통신상태", "직전 프레임의 예고(time-out 0 의 slot offset)대로 이 프레임에 쐈는가 — 예고가 있던 배의 행만, 그 외 결측"),
+    "promise_err_slots": ("통신상태", "† 예고 슬롯과 실제 슬롯의 차(슬롯, 절댓값)"),
+    "promise_keep_rate_20": ("통신상태", "예고 이행 비율, 그 배의 최근 20건 예고 중심창"),
+    "promise_kept_next": ("통신상태", "▶ 이 행이 예고한 다음 슬롯을 다음 프레임에 실제로 썼는가(예고 행만) — 다음 프레임 도착 후 확정"),
+    "slot_num_mismatch": ("통신상태", "time-out 2·4·6 행에서 sub message(슬롯 번호) ≠ 실제 슬롯인가(그 행만, 그 외 결측)"),
+    "slot_num_delta":   ("통신상태", "† 그 차이의 절댓값(슬롯)"),
+    "slot_num_mismatch_rate": ("통신상태", "그 배의 time-out 2·4·6 행 중 불일치 비율"),
+    "resel_dev_ni":     ("통신상태", "time-out 0 행의 재선택 편차 |offset − 2250| / NI(그 배 프레임당 슬롯 수로 추정) — 연속값"),
+    # 점유·침범 — 이 (프레임, 채널, 슬롯)을 남이 쓰거나 예약했나
+    "slot_occupancy_n": ("점유", "† 같은 (프레임, 채널, 슬롯)에서 들린 서로 다른 국 수(수신소 1)"),
+    "slot_owned_by_other": ("점유", "다른 배가 앞 프레임에 time-out T 로 점유를 선언한 (채널, 슬롯)을 그 T 프레임 안에 썼는가"),
+    "owned_dist_km":    ("점유", "† 그 점유 선언 배와의 거리(km, 가장 가까운 것)"),
+    "slot_promised_by_other": ("점유", "다른 배가 직전 프레임에 예고(time-out 0)한 (채널, 슬롯)인가"),
+    "is_reserved_fatdma": ("점유", "기지국 Msg 20 이 예약한 (채널, 슬롯, 프레임)인가 — 예약 offset 은 Msg 20 송신 슬롯 기준 상대값, timeout 분 동안 유효"),
+    # 위치
+    "frame_rssi_spread": ("위치", "같은 MMSI·같은 프레임 위치 보고들의 RSSI 최대−최소(dB) — 두 자리 송신기는 세기도 갈린다"),
+    "heading_rate":     ("위치", "† 직전 위치 보고 대비 선수(없으면 침로) 변화율(°/s)"),
+    "track_bend_deg":   ("위치", "직전 두 변위 벡터 사이 꺾임각(°)"),
+    # 세기 — SNR 잔차(build_risk_map 과 같은 방식: 거리 대비 SNR 기대값을 뺀 값)
+    "snr_resid":        ("세기", "관측 SNR − 기대 SNR(신고 위치, 수신소 구간 중앙값 거리 모델)"),
+    "snr_resid_mean_1h": ("세기", "MMSI 별 1시간 중심창 평균 SNR 잔차"),
+    "snr_resid_mean_24h": ("세기", "MMSI 별 24시간 중심창 평균 SNR 잔차"),
+    # 채널
+    "single_ch_run_share": ("채널", "한 채널만 쓴 프레임 연속 길이 / 그 배가 들린 프레임 수 — 비율형"),
 }
-FORWARD = {"dt_next"}
+FORWARD = {"dt_next", "promise_kept_next"}
 LOG1P = {k for k, (_, d) in FEATURES.items() if "†" in d}
 
 # ── XGBoost 코드별 목록 — (feature, 그 코드에 왜 필요한가) ────────────
@@ -297,6 +370,60 @@ XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
         ("mt_pos", "위치 보고만"),
         ("slots_in_frame", "홍수 프레임은 룰이 제외"),
     ],
+    # ── 동결 룰베이스 EVENT9 (2026-10-08 ML 통합 §1) — "손으로 고른 목록". 실제 학습 feature 는
+    #    select_features.py 가 전부 넣고 SHAP 으로 거른 결과(설정 JSON 의 selection)가 우선한다.
+    "RI_TOO_FAST": [
+        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
+        ("turning", "변침 중이면 공칭이 3배 빨라진다(규정 동작)"),
+        ("dt_prev", "보고 간격"), ("dt_next", "▶ 다음 간격 — 판정 지연(B팔)"),
+        ("nominal_ratio_t1", "간격 / Table 1 공칭"), ("ri_fast_rate_60", "공칭 절반 미만 비율 창"),
+        ("dt_med_10", "최근 간격 중앙값"), ("slots_in_frame", "홍수 연사와 가르는 축"),
+    ],
+    "RI_UNDER_REPORT": [
+        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
+        ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
+        ("ri_p10_ratio_10", "최근 10개 p10 / 공칭 — 동결 룰과 같은 정의"),
+        ("ri_slow_rate_60", "공칭×1.5 초과 비율 창"), ("dt_cv_20", "유실(들쭉날쭉)과 설정(일정)을 가른다"),
+        ("rssi_resid_mean_1h", "세기가 약하면 유실 쪽"), ("snr", "잡음비가 낮으면 유실 쪽"),
+    ],
+    "RI_INTERVAL_BAD": [
+        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
+        ("turning", "변침 주기 격자(3⅓·2 s)와 가르는 축"),
+        ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
+        ("grid_dev_norm", "정수배 격자에서 벗어난 정도 — 룰의 판정 축"), ("k_multiple", "몇 배 격자 근처인가"),
+        ("dt_cv_20", "격자 밖 간격이 일정하면 설정"),
+    ],
+    "TIMEOUT_NOT_DECREMENTED": [
+        ("slot_timeout", "time-out 값"), ("to_chain_err", "같은 슬롯 직전 사용 대비 감소 오차 — 룰의 판정 축"),
+        ("to_chain_err_rate_40", "그 오차 비율 창"), ("timeout_hi_40", "time-out 분포(분포 기반 짝 코드의 축)"),
+        ("mt_pos", "SOTDMA 위치 보고만"),
+    ],
+    "TIMEOUT_REINIT_OUT_OF_RANGE": [
+        ("slot_timeout", "time-out 값"), ("to_reinit_bad", "재초기화 값이 3~7 밖 — 룰의 판정 축"),
+        ("to_chain_err_rate_40", "체인 오차 비율 창"), ("timeout_hi_40", "time-out ≥3 비율 창"),
+        ("timeout_hi_all", "그 배 전체 비율"),
+    ],
+    "SLOT_NUM_MISMATCH": [
+        ("slot_timeout", "2·4·6 행만 sub message 가 슬롯 번호"), ("sub_message", "보고한 슬롯"),
+        ("slot_num_mismatch", "보고 슬롯 ≠ 관측 슬롯 — 룰의 판정 축"), ("slot_num_delta", "차이 크기"),
+        ("slot_num_mismatch_rate", "그 배의 불일치 비율"), ("sync_mult_dev", "37.5 배수면 동기 오프셋(다른 코드)"),
+        ("promise_kept", "예고 이행 여부 — 슬롯 체인 불량과 같은 계열"), ("promise_err_slots", "예고 슬롯과의 차"),
+    ],
+    "SLOT_NUM_OFFSET_SYNC": [
+        ("slot_timeout", "2·4·6 행만"), ("sub_message", "보고한 슬롯"),
+        ("sync_mult_dev", "차이가 37.5 배수인가 — 시계 오차의 지문"), ("sync_mult_k", "몇 초 어긋났나"),
+        ("sync_mult_rate", "그 배의 배수 비율 — 룰의 판정 축(일정함)"), ("slot_num_mismatch_rate", "불일치 비율"),
+    ],
+    "INTRUSION_OFFENSE": [
+        ("slot_occupancy_n", "같은 슬롯에서 들린 국 수"), ("slot_owned_by_other", "남이 점유 선언한 슬롯인가 — 룰의 판정 축"),
+        ("owned_dist_km", "그 배와의 거리 — 근거리(≤15 km)는 서로 들린다"),
+        ("slot_promised_by_other", "남이 예고한 슬롯인가"), ("resel_dev_ni", "재선택 편차"),
+        ("slot_timeout", "time-out 값"),
+    ],
+    "FATDMA_INTRUSION": [
+        ("is_reserved_fatdma", "기지국 Msg 20 예약 슬롯인가 — 룰의 판정 축"), ("slot_occupancy_n", "같은 슬롯에서 들린 국 수"),
+        ("slot_owned_by_other", "선박 점유와 가르는 축"), ("mt_pos", "위치 보고만"), ("slot_timeout", "time-out 값"),
+    ],
 }
 
 # ── kNN 공통 — 19코드가 한 거리 공간을 쓴다 ─────────────────────────
@@ -350,18 +477,46 @@ def check_features(cols, where: str = "") -> list[str]:
 
 
 def config() -> dict:
-    """학습 코드가 읽는 설정(문서 표와 같은 원천)."""
+    """학습 코드가 읽는 설정의 <b>정의 부분</b>(문서 표와 같은 원천 — 코드에서만 나온다).
+
+    `xgb` = 손으로 고른 코드별 목록(선택 전 기본), `candidates` = 후보 전부(FEATURES). 전부 넣고 SHAP 으로
+    거른 결과는 `select_features.py` 가 같은 파일의 `selection` 블록에 쓴다 — 학습·예측은 `xgb_features()`·
+    `knn_features()`·`winsor_bounds()` 로 읽어 selection 이 있으면 그것을, 없으면 손 목록을 쓴다.
+    """
     xgb = {c: [f for f, _ in XGB_PER_CODE[c]] for c in CODES}
-    return {"codes": CODES, "xgb": xgb, "knn": list(KNN_COMMON),
+    return {"codes": CODES, "threat_codes": THREAT_CODES, "rule_codes": RULE_CODES,
+            "xgb": xgb, "knn": list(KNN_COMMON), "candidates": list(FEATURES),
             "forward": sorted(FORWARD), "log1p": sorted(LOG1P),
+            "truth_criterion": dict(TRUTH_CRITERION), "hold_group": dict(HOLD_GROUP),
             "features": {k: {"group": g, "desc": d} for k, (g, d) in FEATURES.items()}}
 
 
-def write_config(path: Path = CONFIG_JSON) -> Path:
+def _check_selection(sel: dict) -> None:
+    for c, r in (sel.get("per_code") or {}).items():
+        check_features(r.get("kept", []), f"selection xgb {c}")
+        check_features((r.get("winsorize") or {}).get("bounds", {}).keys(), f"selection winsorize {c}")
+    if sel.get("knn", {}).get("kept"):
+        check_features(sel["knn"]["kept"], "selection knn")
+
+
+def write_config(path: Path = CONFIG_JSON, selection: dict | None = None) -> Path:
+    """정의 부분을 쓴다. selection 을 주면 그 블록을 함께 쓰고, 안 주면 파일에 있던 selection 을 보존한다
+    (표를 다시 만들어도 거르기 결과가 지워지지 않게). 코드 목록이나 feature 사전이 바뀌면 selection 은 버린다."""
     cfg = config()
     for c, fs in cfg["xgb"].items():
         check_features(fs, f"xgb {c}")
     check_features(cfg["knn"], "knn")
+    if selection is None and path.exists():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        sel = old.get("selection")
+        if sel and old.get("codes") == cfg["codes"] and old.get("candidates") == cfg["candidates"]:
+            selection = sel
+    if selection:
+        _check_selection(selection)
+        cfg["selection"] = selection
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
@@ -375,7 +530,43 @@ def load_config(path: Path = CONFIG_JSON) -> dict:
     for c, fs in cfg["xgb"].items():
         check_features(fs, f"xgb {c}")
     check_features(cfg["knn"], "knn")
+    if cfg.get("selection"):
+        _check_selection(cfg["selection"])
     return cfg
+
+
+def xgb_features(cfg: dict, code: str) -> list[str]:
+    """XGBoost 코드별 feature — selection(SHAP 으로 거른 결과)이 있으면 그것, 없으면 손 목록."""
+    sel = (cfg.get("selection") or {}).get("per_code", {}).get(code)
+    feats = sel["kept"] if sel and sel.get("kept") else cfg["xgb"][code]
+    return check_features(feats, f"xgb {code}")
+
+
+def knn_features(cfg: dict) -> list[str]:
+    """kNN 공통 feature — selection.knn.kept(채택됐을 때)이 있으면 그것, 없으면 KNN_COMMON."""
+    sel = (cfg.get("selection") or {}).get("knn") or {}
+    feats = sel["kept"] if sel.get("adopted") and sel.get("kept") else cfg["knn"]
+    return check_features(feats, "knn")
+
+
+def winsor_bounds(cfg: dict, code: str) -> dict[str, tuple[float, float]]:
+    """코드별 이상치 절단 경계 {feature: (lo, hi)} — selection 에서 채택된 것만. 없으면 {}."""
+    sel = (cfg.get("selection") or {}).get("per_code", {}).get(code) or {}
+    w = sel.get("winsorize") or {}
+    if not w.get("adopted"):
+        return {}
+    return {f: (float(lo), float(hi)) for f, (lo, hi) in (w.get("bounds") or {}).items()}
+
+
+def apply_winsor(X: pd.DataFrame, bounds: dict) -> pd.DataFrame:
+    """경계 밖 값을 경계로 자른다(행은 버리지 않는다). 경계가 없으면 그대로."""
+    if not bounds:
+        return X
+    X = X.copy()
+    for f, (lo, hi) in bounds.items():
+        if f in X.columns:
+            X[f] = X[f].clip(lower=lo, upper=hi)
+    return X
 
 
 def doc_tables() -> str:
@@ -389,7 +580,7 @@ def doc_tables() -> str:
         out += [f"#### `{c}` ({len(XGB_PER_CODE[c])}개)", "", "| feature | 왜 필요한가 |", "|---|---|"]
         out += [f"| `{f}` | {why} |" for f, why in XGB_PER_CODE[c]]
         out.append("")
-    out += [f"### kNN — 19코드 공통 ({len(KNN_COMMON)}개)", "",
+    out += [f"### kNN — {len(CODES)}코드 공통 기본 ({len(KNN_COMMON)}개 — 선택 결과는 설정 JSON selection.knn)", "",
             ", ".join(f"`{f}`" for f in KNN_COMMON), ""]
     return "\n".join(out)
 
@@ -554,6 +745,280 @@ def legacy_threat_frame(raw: pd.DataFrame) -> pd.DataFrame:
     key = ["site_id", "mmsi", "vsi_time", "vsi_slot", "channel"]
     feat[key] = d[key]
     return feat
+
+
+def table1_nominal(speed: pd.Series, status: pd.Series | None, turning: pd.Series | None) -> np.ndarray:
+    """ITU-R M.1371-6 Table 1 (Class A) 공칭 보고주기(s) — 생성기 `ReportIntervalTable.lookup` 과 동결
+    룰베이스 `logic.expected_interval_sec` 과 같은 해석.
+
+        정박·계류(status 1·5) & (SOG ≤ 3 kn 또는 속도 없음) → 180
+        정박·계류 & SOG > 3                                  → 10
+        SOG ≤ 14 (또는 속도 없음)                            → 10 (변침 3⅓)
+        SOG ≤ 23                                             → 6  (변침 2)
+        > 23                                                 → 2
+    """
+    sog = pd.Series(np.asarray(speed, float), index=speed.index)
+    no_speed = sog.isna() | (sog >= 102.0) | (sog < 0)
+    st = (pd.Series(status, index=speed.index).astype(float) if status is not None
+          else pd.Series(np.nan, index=speed.index))
+    tn = (pd.Series(turning, index=speed.index).fillna(False).astype(bool) if turning is not None
+          else pd.Series(False, index=speed.index))
+    anchored = st.isin((1, 5))
+    conds = [anchored & (no_speed | (sog <= 3)), anchored,
+             (no_speed | (sog <= 14)) & tn, no_speed | (sog <= 14),
+             (sog <= 23) & tn, sog <= 23]
+    choices = [180.0, 10.0, 10.0 / 3, 10.0, 2.0, 6.0]
+    return np.select(conds, choices, default=2.0)
+
+
+def _turning(pos: pd.DataFrame) -> pd.Series:
+    """변침 중 — 동결 룰베이스 `logic.enrich_vessel` 과 같은 식(선수 우선, 없으면 SOG>2 의 침로; 30 s 원형
+    평균(closed=left)과 5° 넘게 다르면 변침). pos 는 (mmsi, vsi_time) 정렬 위치 보고 행."""
+    hdg = pos.heading.astype(float)
+    cog = pos.course.astype(float)
+    spd = pos.speed.astype(float)
+    proxy = np.where(hdg.notna() & (hdg != 511), hdg,
+                     np.where(cog.notna() & (cog != 360.0) & (spd > 2) & (spd < 102.0), cog, np.nan))
+    out = pd.Series(False, index=pos.index)
+    rad = np.radians(proxy)
+    sn = pd.Series(np.sin(rad), index=pos.index)
+    cs = pd.Series(np.cos(rad), index=pos.index)
+    for _, g in pos.groupby("mmsi", sort=False):
+        t = pd.DatetimeIndex(g.vsi_time.to_numpy())
+        ss = pd.Series(sn.loc[g.index].to_numpy(), index=t).rolling("30s", closed="left").mean()
+        cc = pd.Series(cs.loc[g.index].to_numpy(), index=t).rolling("30s", closed="left").mean()
+        avg = np.degrees(np.arctan2(ss.to_numpy(), cc.to_numpy())) % 360
+        d = np.abs((proxy[pos.index.get_indexer(g.index)] - avg + 180) % 360 - 180)
+        out.loc[g.index] = np.where(np.isnan(d), False, d > 5.0)
+    return out
+
+
+def _roll_by(s: pd.Series, key: pd.Series, window: int, fn: str, min_periods: int,
+             center: bool = False, q: float | None = None) -> pd.Series:
+    """키별 건수 이동창. fn = mean|median|std|quantile."""
+    def f(x):
+        r = x.rolling(window, min_periods=min_periods, center=center)
+        if fn == "quantile":
+            return r.quantile(q)
+        return getattr(r, fn)()
+    return s.groupby(key, sort=False).transform(f)
+
+
+def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
+                    site_xy: tuple | None, pos: pd.DataFrame, P: pd.DataFrame) -> None:
+    """새 후보 feature 를 F 에 채운다(제자리). V = 수신소 site 의 VDM 행(mmsi, vsi_time 정렬),
+    pos = 그중 위치 보고(1·2·3), P = 그중 선박 형식·좌표 있는 행."""
+    new = ["status", "turning", "nominal_t1", "nominal_ratio_t1", "k_multiple", "grid_dev_norm",
+           "dt_med_10", "dt_p10_10", "dt_p90_10", "ri_p10_ratio_10", "ri_slow_rate_60", "dt_cv_20",
+           "to_chain_err", "to_chain_err_rate_40", "to_reinit_bad", "promise_kept", "promise_err_slots",
+           "promise_keep_rate_20", "promise_kept_next", "slot_num_mismatch", "slot_num_delta",
+           "slot_num_mismatch_rate", "resel_dev_ni", "slot_occupancy_n", "slot_owned_by_other",
+           "owned_dist_km", "slot_promised_by_other", "is_reserved_fatdma", "frame_rssi_spread",
+           "heading_rate", "track_bend_deg", "snr_resid", "snr_resid_mean_1h", "snr_resid_mean_24h"]
+    for c in new:
+        F[c] = np.nan
+    if "status" in V.columns:
+        F["status"] = V.status.astype(float)
+
+    # ── 보고주기 (Table 1 전체)
+    if len(pos):
+        pos = pos.sort_values(["mmsi", "vsi_time"], kind="stable")
+        tn = _turning(pos)
+        F.loc[pos.index, "turning"] = tn.astype(float).to_numpy()
+        st = pos.status if "status" in pos.columns else None
+        nom = pd.Series(table1_nominal(pos.speed, st, tn), index=pos.index)
+        F.loc[pos.index, "nominal_t1"] = nom.to_numpy()
+        dt = pos.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
+        ratio = dt / nom
+        k = np.round(ratio)
+        F.loc[pos.index, "nominal_ratio_t1"] = ratio.to_numpy()
+        F.loc[pos.index, "k_multiple"] = k.to_numpy()
+        F.loc[pos.index, "grid_dev_norm"] = (np.abs(dt - k * nom) / nom).to_numpy()
+        key = pos.mmsi
+        F.loc[pos.index, "dt_med_10"] = _roll_by(dt, key, 10, "median", 5).to_numpy()
+        p10 = _roll_by(dt, key, 10, "quantile", 5, q=0.10)
+        F.loc[pos.index, "dt_p10_10"] = p10.to_numpy()
+        F.loc[pos.index, "dt_p90_10"] = _roll_by(dt, key, 10, "quantile", 5, q=0.90).to_numpy()
+        F.loc[pos.index, "ri_p10_ratio_10"] = (p10 / nom).to_numpy()
+        slow = pd.Series(np.where(dt.notna(), (dt > nom * 1.5).astype(float), np.nan), index=pos.index)
+        F.loc[pos.index, "ri_slow_rate_60"] = _roll_by(slow, key, 60, "mean", 30, center=True).to_numpy()
+        mean20 = _roll_by(dt, key, 20, "mean", 10)
+        std20 = _roll_by(dt, key, 20, "std", 10)
+        F.loc[pos.index, "dt_cv_20"] = (std20 / mean20.replace(0, np.nan)).to_numpy()
+
+    # ── 통신상태 (SOTDMA Msg 1·2, time-out 있는 행, A/B 채널)
+    S = V[V.msg_type.isin((1, 2)) & V.slot_timeout.notna() & V.vsi_slot.notna()
+          & V.channel.isin(("A", "B"))].copy()
+    if len(S):
+        S["to"] = S.slot_timeout.astype(int)
+        S["slot"] = S.vsi_slot.astype(int)
+        ck = ["mmsi", "channel", "slot"]
+        Ss = S.sort_values(ck + ["frame"], kind="stable")
+        gc = Ss.groupby(ck, sort=False)
+        gap = (Ss.frame - gc["frame"].shift()).dt.total_seconds() / 60.0
+        to_prev = gc["to"].shift()
+        live = gap <= to_prev                       # 이전 time-out 이 덮는 기간 안의 재사용만 같은 체인
+        reinit = Ss.to > to_prev
+        err = ((to_prev - Ss.to) - gap).where(live & ~reinit)
+        F.loc[Ss.index, "to_chain_err"] = err.to_numpy()
+        F.loc[Ss.index, "to_reinit_bad"] = np.where(live & reinit, (~Ss.to.between(3, 7)).astype(float), np.nan)
+        bad = pd.Series(np.where(err.notna(), (err != 0).astype(float), np.nan), index=Ss.index)
+        bad = bad.reindex(S.index)                  # S 는 (mmsi, vsi_time) 순서 — 창은 그 순서로
+        F.loc[S.index, "to_chain_err_rate_40"] = S.assign(b=bad).groupby("mmsi")["b"].transform(
+            lambda x: x.rolling(40, min_periods=10, center=True).mean()).to_numpy()
+
+        # 예고 이행 — time-out 0 의 sub message = 다음 송신 슬롯까지의 offset (ITU-R M.1371 §3.3.7.2.2)
+        ann = S[(S.to == 0) & S.sub_message.notna() & (S.sub_message > 0)]
+        if len(ann):
+            ann = ann.assign(p_frame=ann.frame + pd.Timedelta(minutes=1),
+                             p_slot=(ann.slot + ann.sub_message.astype(int)) % 2250).reset_index(names="a_i")
+            rows = S[["mmsi", "channel", "frame", "slot"]].reset_index(names="r_i")
+            own = rows.merge(ann[["a_i", "mmsi", "channel", "p_frame", "p_slot"]],
+                             left_on=["mmsi", "channel", "frame"], right_on=["mmsi", "channel", "p_frame"])
+            if len(own):
+                own["err"] = ((own.slot - own.p_slot + 1125) % 2250) - 1125
+                best = (own.assign(a=own.err.abs()).sort_values("a").drop_duplicates("a_i").drop_duplicates("r_i"))
+                F.loc[best.r_i.to_numpy(), "promise_kept"] = (best.err == 0).astype(float).to_numpy()
+                F.loc[best.r_i.to_numpy(), "promise_err_slots"] = best.err.abs().to_numpy()
+                kept_next = pd.Series(0.0, index=ann.a_i)
+                exact = best[best.err == 0].a_i
+                kept_next.loc[exact] = 1.0
+            else:
+                kept_next = pd.Series(0.0, index=ann.a_i)
+            # 다음 프레임에 그 배가 아예 안 들렸으면 "이행 못 봄"(결측) — 유실과 위반을 섞지 않는다
+            heard = rows.groupby(["mmsi", "channel", "frame"]).size()
+            nxt = pd.MultiIndex.from_frame(ann[["mmsi", "channel", "p_frame"]].rename(columns={"p_frame": "frame"}))
+            seen = nxt.isin(heard.index)
+            kn = kept_next.to_numpy()
+            kn = np.where(seen, kn, np.nan)
+            F.loc[ann.a_i.to_numpy(), "promise_kept_next"] = kn
+            kseries = pd.Series(kn, index=ann.a_i.to_numpy())
+            # 예고 행의 이행 비율 창(그 배의 예고 20건 중심) → 그 배의 모든 S 행에 최근 값으로 전파
+            a_sorted = ann.set_index("a_i").loc[kseries.index]
+            r20 = kseries.groupby(a_sorted.mmsi.to_numpy()).transform(
+                lambda x: x.rolling(20, min_periods=5, center=True).mean())
+            tmp = pd.Series(np.nan, index=S.index)
+            tmp.loc[r20.index] = r20.to_numpy()
+            F.loc[S.index, "promise_keep_rate_20"] = tmp.groupby(S.mmsi).transform(lambda x: x.ffill().bfill()).to_numpy()
+
+        # 슬롯 번호 일치 (time-out 2·4·6 → sub message = 슬롯 번호, §3.3.7.2.2 Table 19)
+        m246 = S.to.isin((2, 4, 6)) & S.sub_message.notna()
+        if m246.any():
+            d = ((S.loc[m246, "slot"] - S.loc[m246, "sub_message"].astype(int) + 1125) % 2250) - 1125
+            F.loc[d.index, "slot_num_mismatch"] = (d != 0).astype(float).to_numpy()
+            F.loc[d.index, "slot_num_delta"] = d.abs().to_numpy()
+            rate = (d != 0).astype(float).groupby(S.loc[m246, "mmsi"]).mean()
+            F.loc[S.index, "slot_num_mismatch_rate"] = S.mmsi.map(rate).to_numpy()
+        # 재선택 편차 / NI
+        z = (S.to == 0) & S.sub_message.notna()
+        if z.any():
+            spf = V[V.msg_type.isin((1, 2, 3))].groupby(["mmsi", "frame"])["vsi_slot"].nunique().groupby("mmsi").median()
+            ni = 2250.0 / S.loc[z, "mmsi"].map(spf).clip(lower=1)
+            F.loc[S.index[z], "resel_dev_ni"] = ((S.loc[z, "sub_message"].astype(float) - 2250).abs() / ni).to_numpy()
+
+    # ── 점유·침범 (수신소 site 의 위치 보고 행, A/B 채널)
+    Q = V[V.msg_type.isin((1, 2, 3)) & V.vsi_slot.notna() & V.channel.isin(("A", "B"))]
+    if len(Q):
+        okey = ["frame", "channel", "vsi_slot"]
+        F.loc[Q.index, "slot_occupancy_n"] = Q.groupby(okey)["mmsi"].transform("nunique").to_numpy()
+        rows = Q[["mmsi", "frame", "channel", "vsi_slot", "lat", "lon"]].reset_index(names="r_i")
+        rows["vsi_slot"] = rows.vsi_slot.astype(int)
+        # 점유 선언: time-out T 인 송신은 그 (채널, 슬롯)을 T 프레임 더 쓴다 (§3.3.7.3.2)
+        src = Q[Q.msg_type.isin((1, 2)) & (Q.slot_timeout >= 1)]
+        F.loc[Q.index, "slot_owned_by_other"] = 0.0
+        if len(src):
+            T = src.slot_timeout.astype(int).to_numpy()
+            rep_ = src.loc[src.index.repeat(T)]
+            offs = np.arange(T.sum()) - np.repeat(np.cumsum(T) - T, T) + 1
+            rep_ = pd.DataFrame({"owner": rep_.mmsi.to_numpy(), "channel": rep_.channel.to_numpy(),
+                                 "vsi_slot": rep_.vsi_slot.astype(int).to_numpy(),
+                                 "frame": rep_.frame.to_numpy() + pd.to_timedelta(offs, unit="m"),
+                                 "o_lat": rep_.lat.to_numpy(float), "o_lon": rep_.lon.to_numpy(float)})
+            m = rows.merge(rep_, on=["channel", "vsi_slot", "frame"])
+            m = m[m.owner != m.mmsi]
+            if len(m):
+                m["dist"] = haversine_km(m.lat.astype(float), m.lon.astype(float), m.o_lat, m.o_lon)
+                F.loc[m.r_i.unique(), "slot_owned_by_other"] = 1.0
+                near = m.groupby("r_i")["dist"].min()
+                F.loc[near.index.to_numpy(), "owned_dist_km"] = near.to_numpy()
+        # 남의 예고
+        F.loc[Q.index, "slot_promised_by_other"] = 0.0
+        annq = Q[Q.msg_type.isin((1, 2)) & (Q.slot_timeout == 0) & Q.sub_message.notna() & (Q.sub_message > 0)]
+        if len(annq):
+            pr = pd.DataFrame({"owner": annq.mmsi.to_numpy(), "channel": annq.channel.to_numpy(),
+                               "frame": annq.frame.to_numpy() + pd.Timedelta(minutes=1),
+                               "vsi_slot": ((annq.vsi_slot.astype(int) + annq.sub_message.astype(int)) % 2250).to_numpy()})
+            m = rows.merge(pr, on=["channel", "vsi_slot", "frame"])
+            m = m[m.owner != m.mmsi]
+            if len(m):
+                F.loc[m.r_i.unique(), "slot_promised_by_other"] = 1.0
+        # 기지국 FATDMA 예약 (Msg 20 — offset 은 송신 슬롯 기준 상대값, timeout 분 동안 유효)
+        m20 = ctx.get("msg20") if ctx else None
+        if m20 is not None and len(m20) and all(f"timeout{i}" in m20.columns for i in (1, 2, 3, 4)):
+            m20 = m20[m20.channel.isin(("A", "B"))]
+            if "site_id" in m20.columns:
+                m20 = m20[m20.site_id == site]
+            res = []
+            for r in m20.itertuples(index=False):
+                base_slot = r.vsi_slot
+                if pd.isna(base_slot):
+                    continue
+                for i in (1, 2, 3, 4):
+                    o, n_, inc, tmo = (getattr(r, f"offset{i}"), getattr(r, f"number{i}"),
+                                       getattr(r, f"increment{i}"), getattr(r, f"timeout{i}"))
+                    if pd.isna(o) or pd.isna(n_) or n_ <= 0:
+                        continue
+                    start = int(base_slot + o) % 2250
+                    inc = 0 if pd.isna(inc) else int(inc)
+                    tmo = 0 if pd.isna(tmo) else int(tmo)
+                    reps = range(0, 2250, inc) if inc > 0 else (0,)
+                    slots = {(start + k_ + j) % 2250 for k_ in reps for j in range(int(n_))}
+                    for t in range(0, tmo + 1):
+                        fr = r.frame + pd.Timedelta(minutes=t)
+                        res.extend((r.channel, sl, fr) for sl in slots)
+            F.loc[Q.index, "is_reserved_fatdma"] = 0.0
+            if res:
+                R_ = pd.DataFrame(res, columns=["channel", "vsi_slot", "frame"]).drop_duplicates()
+                m = rows.merge(R_, on=["channel", "vsi_slot", "frame"])
+                if len(m):
+                    F.loc[m.r_i.unique(), "is_reserved_fatdma"] = 1.0
+
+    # ── 위치: 같은 프레임 세기 폭, 선수 변화율, 꺾임각
+    if len(P):
+        g = P.groupby(["mmsi", "frame"])["vsi_rssi"]
+        spread = (g.transform("max") - g.transform("min")).astype(float)
+        F.loc[P.index, "frame_rssi_spread"] = spread.to_numpy()
+        Ps = P.sort_values(["mmsi", "vsi_time"], kind="stable")
+        same = Ps.mmsi.eq(Ps.mmsi.shift())
+        hdg = Ps.heading.astype(float).where(Ps.heading != 511)
+        hdg = hdg.where(hdg.notna(), Ps.course.astype(float).where(Ps.course != 360.0))
+        dh = np.abs((hdg - hdg.shift() + 180) % 360 - 180)
+        dts = Ps.vsi_time.diff().dt.total_seconds()
+        F.loc[Ps.index, "heading_rate"] = (dh / dts).where(same & (dts >= 1.0)).to_numpy()
+        la, lo = Ps.lat.astype(float), Ps.lon.astype(float)
+        dx1, dy1 = (lo - lo.shift()) * np.cos(np.radians(la)), la - la.shift()
+        dx2, dy2 = dx1.shift(), dy1.shift()
+        same2 = same & Ps.mmsi.eq(Ps.mmsi.shift(2))
+        ang1 = np.degrees(np.arctan2(dy1, dx1))
+        ang2 = np.degrees(np.arctan2(dy2, dx2))
+        bend = np.abs((ang1 - ang2 + 180) % 360 - 180)
+        moved = (np.hypot(dx1, dy1) > 1e-5) & (np.hypot(dx2, dy2) > 1e-5)
+        F.loc[Ps.index, "track_bend_deg"] = bend.where(same2 & moved).to_numpy()
+
+    # ── SNR 잔차 (RSSI 잔차와 같은 거리 모델 방식 — build_risk_map.snr_residual)
+    if site_xy is not None and len(P):
+        fit = P[P.vsi_snr.notna()]
+        model = fit_distance_model(fit.lat.values, fit.lon.values, fit.vsi_snr.values, *site_xy)
+        if model is not None:
+            coord = V.lat.between(-90, 90) & V.lon.between(-180, 180) & V.vsi_snr.notna()
+            F.loc[coord, "snr_resid"] = residual(V.loc[coord, "lat"], V.loc[coord, "lon"], V.loc[coord, "vsi_snr"],
+                                                 site_xy[0], site_xy[1], model)
+            sr = F["snr_resid"].dropna()
+            if len(sr):
+                m1, _ = _roll_time_mean(sr, V.loc[sr.index, "mmsi"], V.vsi_time, "1h")
+                m24, _ = _roll_time_mean(sr, V.loc[sr.index, "mmsi"], V.vsi_time, "24h")
+                F.loc[sr.index, "snr_resid_mean_1h"] = m1
+                F.loc[sr.index, "snr_resid_mean_24h"] = m24
 
 
 def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
@@ -763,6 +1228,11 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
         F.loc[C.index, "frame_n_reports"] = fr["n"].reindex(idx).to_numpy()
         F.loc[C.index, "single_ch_run"] = fr["run"].reindex(idx).to_numpy()
         F.loc[C.index, "mmsi_chA_share"] = (C.channel == "A").groupby(C.mmsi).transform("mean").to_numpy()
+        nfr = fr.groupby(level="mmsi").size()
+        F.loc[C.index, "single_ch_run_share"] = (fr["run"] / nfr.reindex(fr.index.get_level_values("mmsi")).to_numpy()
+                                                 ).reindex(idx).to_numpy()
+    if "single_ch_run_share" not in F.columns:
+        F["single_ch_run_share"] = np.nan
 
     # ── SOTDMA comm state · 보고 주기 (위치 보고 행 — 기존 feature 그대로)
     pos = V[F.mt_pos]
@@ -789,6 +1259,9 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
         F.loc[pos.index, "dt_prev"] = dtp.to_numpy()
         F.loc[pos.index, "dt_next"] = dtn.to_numpy()
         F.loc[pos.index, "nominal_ratio"] = (dtp / nominal).to_numpy()
+
+    # ── 2026-10-08 ML 통합 §2 새 후보 (Table 1 전체·통신상태 대조·점유·위치·SNR 잔차)
+    _extra_features(F, V, ctx, site, site_xy, pos, P)
 
     # ── 정리: bool → 0/1, † 열 log1p, 정의 순서
     for c in F.columns:

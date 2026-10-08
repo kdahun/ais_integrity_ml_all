@@ -46,7 +46,8 @@ OUT = ROOT / "output" / "datagen"
 DATASETS = {"ds_008": {"key": "ds008", "db": dbenv.DATAGEN}, "real": {"key": "real", "db": dbenv.REAL}}
 KEY = ["site_id", "mmsi", "msg_type", "vsi_time", "vsi_slot", "channel"]
 POS_MSG = (1, 2, 3, 4, 11, 18, 19)          # 좌표가 있는 메시지 종류(엔진 조회 기준 1·2·3·4·11)
-CODES = list(R.CODES)
+from aisint.risk import threats as TH  # noqa: E402
+CODES = TH.ml_codes()            # 위협 엔진 19 + 동결 룰베이스 EVENT9 — 표에 없는 코드는 아래서 뺀다
 VERSIONS = ("G", "R")
 
 
@@ -148,6 +149,11 @@ def main() -> int:
     site = a.site or int(meta_t.get("site", 1))
     T = pd.read_parquet(table)
     print(f"표 {table.name} {T.shape} · 수신소 {site} · 구간 {meta_t.get('since')} ~ {meta_t.get('until')}")
+    global CODES
+    missing = [c for c in CODES if f"y_rule__{c}" not in T.columns]
+    if missing:
+        print(f"  ⚠ 표에 룰 판정 열이 없는 코드 {missing} — 이 표에서는 뺀다(28코드 표로 다시 만들면 들어온다)")
+        CODES = [c for c in CODES if c not in missing]
 
     # ── 기본 열
     # 열을 dict 에 모아 한 번에 만든다(열을 하나씩 붙이면 pandas 가 조각난 프레임 경고를 낸다)
