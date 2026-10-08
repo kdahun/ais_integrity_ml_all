@@ -31,8 +31,67 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "src"))
 
 import dbconf  # noqa: E402
+from aisint import dbenv  # noqa: E402
 
-_dsn = dbconf.dsn()
+
+# 판정 구간 — run_threat 과 같은 이유다(RESULTS §12). 이 표는 events·threat_events
+# 와 <b>같은 범위</b>여야 한다. 한쪽만 두 벌이면 라벨이 없는 행이 정상으로 섞여
+# 학습이 통째로 흔들린다.
+def _window(ap):
+    ap.add_argument("--since", help="이 시각부터 (예: 2020-02-12)")
+    ap.add_argument("--until", help="이 시각까지 (예: 2020-02-14)")
+    ap.add_argument("--site", default="1",
+                    help="학습에 쓸 수신소 id. 쉼표로 여럿, 'all' 이면 전체 "
+                         "(기본 1 = 부산역호텔. 이유는 filter_sites 주석)")
+    # 위협 엔진 19코드 표 (2026-10-01). --name 을 주면 이 모드다.
+    ap.add_argument("--name", help="19코드 표 이름 → output/datagen/ml_table_<name>.parquet "
+                                   "(예: ds007). 안 주면 예전 표(ml_table.parquet)")
+    ap.add_argument("--truth", help="정답지 벌 이름 (예: ds_007) — output/datagen/truth/<벌>.parquet")
+    ap.add_argument("--role", choices=("train", "eval"), default="train",
+                    help="train = MMSI 단위 train/valid 분할 · eval = 전부 평가용")
+    ap.add_argument("--group-runs", default="ds_007,ds_008",
+                    help="배 무리(A/B/F)를 나눌 때 볼 정답지 벌들 (기본 ds_007,ds_008)")
+    ap.add_argument("--keep-groups",
+                    help="표에 남길 무리 (기본: train=A,F · eval=B,F)")
+    ap.add_argument("--valid-share", type=float, default=0.25,
+                    help="train 표에서 valid 로 보낼 MMSI 비율 (기본 0.25)")
+    # 실해역 19코드 표 (2026-10-08 지시서 §1 (a)). 정답지 없음 · DB = AIS_REAL_DB_NAME
+    ap.add_argument("--real", action="store_true",
+                    help="실해역 DB(AIS_REAL_DB_NAME)로 19코드 표를 만든다 — 정답지 없음, "
+                         "화이트리스트는 config/base_station_whitelist_real.csv. "
+                         "--since/--until 을 안 주면 DB 전체 구간")
+    return ap
+
+
+_WIN = (_window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args()
+        if __name__ == "__main__" else
+        argparse.Namespace(since=None, until=None, site="1", name=None, real=False))
+
+# 실해역 모드의 화이트리스트 — 룰(detect_all)·feature 가 같은 파일을 보게 환경변수로 준다.
+# 이미 창에서 AISINT_BASE_WHITELIST 를 줬으면 그 값이 이긴다(envfile 규칙과 같다).
+REAL_WHITELIST = ROOT / "config" / "base_station_whitelist_real.csv"
+
+
+def _pick_db(real: bool) -> dict:
+    """생성 데이터 DB(기본) 또는 실해역 DB(--real). 서로 반대쪽 이름을 거부한다.
+
+    생성 모드: `dbconf.dsn()` 이 실해역 이름(ais_analysis_db)을 거부한다(기존).
+    실해역 모드: AIS_REAL_DB_NAME 이 생성 DB 이름(AIS_DB_NAME 값 또는 ais_datagen*)이면 거부 —
+    생성 데이터로 "실해역 표"를 만들어 보고서에 들어가는 사고를 막는다.
+    """
+    if not real:
+        return dbconf.dsn()
+    p = dbenv.db_params(dbenv.REAL)
+    datagen_name = os.environ.get("AIS_DB_NAME", "").strip() or dbenv.DEFAULT_DATAGEN_DB
+    if p["dbname"] == datagen_name or p["dbname"].startswith("ais_datagen"):
+        raise SystemExit(f"--real 인데 AIS_REAL_DB_NAME 이 생성 데이터 DB({p['dbname']})입니다. "
+                         f"실해역 DB 이름(예: {dbenv.REAL_SEA_DB})을 .env.local 의 AIS_REAL_DB_NAME 에 적으세요.")
+    os.environ.setdefault("AISINT_BASE_WHITELIST", str(REAL_WHITELIST))
+    return p
+
+
+_dsn = _pick_db(_WIN.real)
+# 룰엔진 조회(get_engine → dbenv.CURRENT)가 같은 DB 를 보게 AIS_DB_NAME 을 이 DB 로 맞춘다.
 os.environ.update(AIS_DB_HOST=_dsn["host"], AIS_DB_PORT=str(_dsn["port"]),
                   AIS_DB_USER=_dsn["user"], AIS_DB_PASSWORD=_dsn["password"],
                   AIS_DB_NAME=_dsn["dbname"])
@@ -294,8 +353,14 @@ def load_window(since: str, until: str) -> tuple[pd.DataFrame, dict]:
     from aisint.engines.threat import data
     from aisint.engines.rulebase.db import get_engine
 
-    win = "WHERE q.vsi_time >= :s AND q.vsi_time < :u"
-    p = {"s": pd.Timestamp(since).to_pydatetime(), "u": pd.Timestamp(until).to_pydatetime()}
+    # 구간을 안 주면(실해역 전체) WHERE 없이 — DB 가 가진 행 전부
+    if since and until:
+        win = "WHERE q.vsi_time >= :s AND q.vsi_time < :u"
+        p = {"s": pd.Timestamp(since).to_pydatetime(), "u": pd.Timestamp(until).to_pydatetime()}
+    elif since or until:
+        raise SystemExit("--since 와 --until 은 둘 다 주거나 둘 다 비워야 한다")
+    else:
+        win, p = "", {}
     with get_engine().connect() as conn:
         sql = data._build_sql(conn)
         df = pd.read_sql(text(f"SELECT * FROM ({sql}) q {win} ORDER BY q.mmsi, q.vsi_time"),
@@ -507,31 +572,157 @@ def main_threat19(a) -> int:
     return 0
 
 
-# 판정 구간 — run_threat 과 같은 이유다(RESULTS §12). 이 표는 events·threat_events
-# 와 <b>같은 범위</b>여야 한다. 한쪽만 두 벌이면 라벨이 없는 행이 정상으로 섞여
-# 학습이 통째로 흔들린다.
-def _window(ap):
-    ap.add_argument("--since", help="이 시각부터 (예: 2020-02-12)")
-    ap.add_argument("--until", help="이 시각까지 (예: 2020-02-14)")
-    ap.add_argument("--site", default="1",
-                    help="학습에 쓸 수신소 id. 쉼표로 여럿, 'all' 이면 전체 "
-                         "(기본 1 = 부산역호텔. 이유는 filter_sites 주석)")
-    # 위협 엔진 19코드 표 (2026-10-01). --name 을 주면 이 모드다.
-    ap.add_argument("--name", help="19코드 표 이름 → output/datagen/ml_table_<name>.parquet "
-                                   "(예: ds007). 안 주면 예전 표(ml_table.parquet)")
-    ap.add_argument("--truth", help="정답지 벌 이름 (예: ds_007) — output/datagen/truth/<벌>.parquet")
-    ap.add_argument("--role", choices=("train", "eval"), default="train",
-                    help="train = MMSI 단위 train/valid 분할 · eval = 전부 평가용")
-    ap.add_argument("--group-runs", default="ds_007,ds_008",
-                    help="배 무리(A/B/F)를 나눌 때 볼 정답지 벌들 (기본 ds_007,ds_008)")
-    ap.add_argument("--keep-groups",
-                    help="표에 남길 무리 (기본: train=A,F · eval=B,F)")
-    ap.add_argument("--valid-share", type=float, default=0.25,
-                    help="train 표에서 valid 로 보낼 MMSI 비율 (기본 0.25)")
-    return ap
+# ════════════════════════════════════════════════════════════════════
+# 실해역 19코드 표 (2026-10-08 지시서 §1 (a)) — `--real --name real`
+#
+# 생성 데이터 표(main_threat19)와 <b>같은 행 정의·같은 feature 36개·같은 룰 판정</b>이되
+#   · 정답지가 없다 — `y_truth__*` 열을 만들지 않는다. truth_matched=False, truth_msg="".
+#   · 배 무리(A/B/F)·분할이 없다 — grp·split 은 전부 "real".
+#   · 구간을 안 주면 DB 전체(min~max recv_time). 룰 판정은 구간 전체(전 수신소·전 메시지),
+#     feature 행은 수신소 `--site`(기본 1) 의 VDM 만 — 생성 데이터 표와 같은 규칙.
+#   · 화이트리스트는 실측 국 목록(config/base_station_whitelist_real.csv, `_pick_db`).
+#   · feature 설정 파일(ml_features_percode.json)은 <b>덮어쓰지 않는다</b> — 기존 models_G/R 이
+#     그 파일로 학습됐다. 코드 정의(ml_features.config())와 다르면 멈추고 알린다.
+# ════════════════════════════════════════════════════════════════════
+def _db_span(conn) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """DB 전체 구간 — recv_time 의 최소·최대."""
+    from sqlalchemy import text
+    lo, hi = conn.execute(text("SELECT min(recv_time), max(recv_time) FROM ais_messages")).one()
+    if lo is None:
+        raise SystemExit("ais_messages 가 비어 있다")
+    return pd.Timestamp(lo), pd.Timestamp(hi)
+
+
+def _db_site_counts(conn, site: int) -> dict:
+    """표 행 수와 견주기 위한 DB 쪽 행 수 — 수신소별 전체, 그 수신소의 메시지 종류별."""
+    from sqlalchemy import text
+    by_site = {int(s): int(n) for s, n in
+               conn.execute(text("SELECT site_id, count(*) FROM ais_messages GROUP BY 1 ORDER BY 1"))}
+    by_type = {int(t): int(n) for t, n in
+               conn.execute(text("SELECT msg_type, count(*) FROM ais_messages WHERE site_id = :s "
+                                 "GROUP BY 1 ORDER BY 1"), {"s": site})}
+    return {"rows_by_site": by_site, "site_rows_by_msg_type": by_type}
+
+
+def main_real19(a) -> int:
+    """`--real --name <x>` — 실해역 DB 로 19코드 표(정답지 없음)."""
+    import datetime
+    import json
+    import time
+    import ml_features as MF
+    from aisint.engines.threat import data as threat_data
+    from aisint.engines.threat.whitelist import load_whitelist
+    from aisint.engines.rulebase.db import get_engine
+
+    t0 = time.time()
+    site = int(a.site)
+    wl_path = os.environ.get("AISINT_BASE_WHITELIST", "")
+    with get_engine().connect() as conn:
+        lo, hi = _db_span(conn)
+        db_counts = _db_site_counts(conn, site)
+        tables = sorted(threat_data._existing(conn, [f"ais_msg_{n}" for n, _ in threat_data._TABLES]))
+    since, until = a.since, a.until
+    whole = not (since and until)
+    if whole:
+        # 구간 없이 전부 읽는다. meta 에는 DB 가 가진 실제 범위를 적는다.
+        since_s, until_s = str(lo), str(hi)
+    else:
+        since_s, until_s = since, until
+    print(f"DB {_dsn['dbname']} (실해역) · 구간 {since_s} ~ {until_s}{' (DB 전체)' if whole else ''} · "
+          f"수신소 {site} · 정답지 없음 · 화이트리스트 {Path(wl_path).name or '(기본)'}")
+    print(f"  엔진이 읽는 메시지 표 {tables}")
+    df, ctx = load_window(since, until)
+    print(f"  조회 {len(df):,}행 · 수신소별 {df.groupby(['site_id', 'sentence_type']).size().to_dict()}")
+    if df.empty:
+        raise SystemExit("구간에 행이 없다 — 적재·구간을 확인할 것")
+    t_load = time.time() - t0
+
+    # 룰 판정 — 구간 전체(전 수신소)에. feature 는 수신소 site 의 VDM 행에만.
+    flags = threat_rules.detect_all(df, ctx=dict(ctx))
+    t_rules = time.time() - t0 - t_load
+    F = MF.compute(df, ctx, load_whitelist(), site=site)
+    V = df.loc[F.index]
+    meta = ["mmsi", "msg_type", "vsi_time", "frame", "vsi_slot", "channel", "site_id"]
+    T = pd.concat([V[meta], F], axis=1)
+    for c in THREAT_CODES:
+        T[f"y_rule__{c}"] = flags.loc[F.index, c].astype("int8")
+    T["truth_matched"] = False          # 정답지 없음 — 하류가 같은 열 이름을 기대한다
+    T["truth_msg"] = ""
+    T["grp"] = "real"
+    T["split"] = "real"
+    T = T.reset_index(drop=True)
+    t_feat = time.time() - t0 - t_load - t_rules
+
+    # feature 설정 — 기존 파일과 코드 정의가 같아야 한다(models_G/R 과 어긋나면 안 된다)
+    cfg_now = json.dumps(MF.config(), ensure_ascii=False, indent=2)
+    cfg_file = MF.CONFIG_JSON
+    if cfg_file.exists():
+        same = cfg_file.read_text(encoding="utf-8") == cfg_now
+        if not same:
+            raise SystemExit(f"feature 설정이 코드 정의와 다르다: {cfg_file} — 덮어쓰지 않고 멈춘다. "
+                             f"(기존 models_G/R 과 어긋날 수 있다. 먼저 어느 쪽이 맞는지 확인할 것)")
+        cfg_note = "기존 파일과 코드 정의 동일 — 덮어쓰지 않음"
+    else:
+        MF.write_config()
+        cfg_note = "파일이 없어 새로 씀"
+
+    # DB 행 수 ↔ 표 행 수 설명 — 수신소 site 의 DB 행 중 엔진이 읽는 메시지 종류만 표에 온다
+    engine_types = sorted(n for n, _ in threat_data._TABLES)
+    site_types = db_counts["site_rows_by_msg_type"]
+    n_site_db = sum(site_types.values())
+    n_site_engine = sum(n for t, n in site_types.items() if t in engine_types)
+    n_site_other = {str(t): n for t, n in site_types.items() if t not in engine_types}
+    pos_mask = T.msg_type.isin((1, 2, 3, 4, 11))
+
+    n_mmsi = int(T.mmsi.nunique())
+    print(f"\n  키 (mmsi, frame, vsi_slot, channel) · 행 {len(T):,} · 선박 {n_mmsi:,}척 · feature {F.shape[1]}개")
+    print(f"  DB 수신소 {site} 행 {n_site_db:,} = 엔진이 읽는 종류 {n_site_engine:,} + 안 읽는 종류 "
+          f"{sum(n_site_other.values()):,} {n_site_other}")
+    print(f"  표 행 {len(T):,} ↔ 엔진 종류 행 {n_site_engine:,} (차이 {n_site_engine - len(T):,} — "
+          f"VDO·vsi_time 재조립 실패·구간 밖)")
+    print(f"  위치 보고(Msg 1·2·3·4·11) 행 {int(pos_mask.sum()):,} ({pos_mask.mean() * 100:.1f}%)")
+    print(f"\n  {'코드':28s} {'룰 양성':>10s} {'룰 MMSI':>9s}")
+    pos_rule, mmsi_rule = {}, {}
+    for c in THREAT_CODES:
+        pos_rule[c] = int(T[f"y_rule__{c}"].sum())
+        mmsi_rule[c] = int(T.loc[T[f"y_rule__{c}"] > 0, "mmsi"].nunique())
+        print(f"  {c:28s} {pos_rule[c]:>10,} {mmsi_rule[c]:>9,}")
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    path = OUT / f"ml_table_{a.name}.parquet"
+    T.to_parquet(path, index=False)
+    (OUT / f"ml_table_{a.name}.meta.json").write_text(json.dumps({
+        "name": a.name, "real": True, "db": _dsn["dbname"],
+        "since": since_s, "until": until_s, "window": "db_all" if whole else "args",
+        "site": site, "truth": None, "role": "real", "rows": len(T), "n_mmsi": n_mmsi,
+        "features": list(F.columns), "codes": THREAT_CODES,
+        "positives_rule": pos_rule, "mmsi_rule": mmsi_rule,
+        "truth_join_rate": 0.0, "truth_note": "실해역 — 정답지 없음. y_truth__* 열 없음",
+        "whitelist": str(Path(wl_path).relative_to(ROOT)) if wl_path and Path(wl_path).is_relative_to(ROOT) else wl_path,
+        "engine_msg_types": engine_types, "engine_tables_present": tables,
+        "db_rows_by_site": db_counts["rows_by_site"],
+        "db_site_rows_by_msg_type": {str(k): v for k, v in site_types.items()},
+        "db_site_rows": n_site_db, "db_site_rows_engine_types": n_site_engine,
+        "db_site_rows_other_types": n_site_other,
+        "rows_position_msgs": int(pos_mask.sum()),
+        "loaded_rows_by_site_type": {f"{int(s)}/{t}": int(n) for (s, t), n in
+                                     df.groupby(["site_id", "sentence_type"]).size().items()},
+        "feature_config": cfg_note,
+        "seconds": {"load": round(t_load, 1), "rules": round(t_rules, 1), "features": round(t_feat, 1),
+                    "total": round(time.time() - t0, 1)},
+        "created": datetime.datetime.now().isoformat(timespec="seconds"),
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n저장 {path}  {T.shape} · feature 설정: {cfg_note} · {time.time() - t0:.0f}초")
+    return 0
 
 
 def main() -> int:
+    if _WIN.real:
+        if not _WIN.name:
+            raise SystemExit("--real 모드는 --name 이 필요하다 (예: --name real)")
+        if _WIN.truth:
+            raise SystemExit("--real 모드에는 정답지가 없다 — --truth 를 빼라")
+        return main_real19(_WIN)
     if _WIN.name:
         if not _WIN.truth:
             raise SystemExit("--name 모드는 --truth 가 필요하다 (예: --truth ds_007)")
@@ -575,8 +766,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-_WIN = _window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args() \
-    if __name__ == "__main__" else argparse.Namespace(since=None, until=None, site="1", name=None)
-
-if __name__ == "__main__":
     sys.exit(main())
