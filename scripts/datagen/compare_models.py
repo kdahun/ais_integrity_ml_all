@@ -55,8 +55,11 @@ def metrics(pred: np.ndarray, act: np.ndarray) -> dict:
             "f1": 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None}
 
 
-def predict_xgb(models: Path, E: pd.DataFrame) -> tuple[dict, dict]:
-    """코드별 XGBoost 예측(0/1). 반환: ({code: pred 또는 None}, {code: 학습 정보})."""
+def predict_xgb(models: Path, E: pd.DataFrame, probs: dict | None = None) -> tuple[dict, dict]:
+    """코드별 XGBoost 예측(0/1). 반환: ({code: pred 또는 None}, {code: 학습 정보}).
+
+    probs (선택, 2026-10-08 predict_ml 용) — dict 를 주면 코드별 확률 배열을 채워 준다.
+    반환값·판정식은 그대로다(채점 결과 불변)."""
     import xgboost as xgb
     rep = json.loads((models / "report.json").read_text(encoding="utf-8"))
     preds, info = {}, {}
@@ -71,12 +74,18 @@ def predict_xgb(models: Path, E: pd.DataFrame) -> tuple[dict, dict]:
         bst.load_model(str(models / r["model_file"]))
         p = bst.predict(xgb.DMatrix(E[feats]))
         preds[c] = p >= r["threshold"]
+        if probs is not None:
+            probs[c] = p
     return preds, info
 
 
-def predict_knn(home: Path, E: pd.DataFrame) -> tuple[dict, dict, float]:
+def predict_knn(home: Path, E: pd.DataFrame, detail: dict | None = None) -> tuple[dict, dict, float]:
+    """kNN 판정(0/1)·학습 정보·Unknown 비율. detail (선택) 에 엔진 judge 표(p_·is_unknown)를 담아 준다."""
     eng = train_knn.load_engine(home)
     out = train_knn.judge(eng, E)
+    if detail is not None:
+        detail["judge"] = out
+        detail["engine"] = eng
     preds, info = {}, {}
     for c in eng.label_cols:
         t = eng.thresholds.get(c, {})
