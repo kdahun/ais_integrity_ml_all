@@ -124,9 +124,11 @@ pre.cmds{font-size:12px;background:var(--card2);border:1px solid var(--line);bor
 .rctl select,.rctl input[type=number]{font-size:12.5px;padding:2px 4px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;max-width:100%}
 .band{overflow-wrap:anywhere}
 #rkTbl td:first-child,#rkCell td:first-child{white-space:nowrap}
-.rmaps{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
-.rmap{flex:1 1 420px;min-width:300px}
-.rmap canvas{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--bg);display:block;cursor:grab}
+/* 두 지도 수평 맞춤 (2026-10-08 사용자): 왼쪽 범례가 두 줄로 접히면 지도가 내려가 어긋났다.
+   두 열을 같은 높이로 늘리고 캔버스를 바닥에 붙인다 — 폭이 같으니 높이도 같아 윗선이 맞는다. */
+.rmaps{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch}
+.rmap{flex:1 1 420px;min-width:300px;display:flex;flex-direction:column}
+.rmap canvas{width:100%;margin-top:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg);display:block;cursor:grab}
 .rmhead{font-size:12px;color:var(--ink2);margin:4px 0;line-height:1.5}
 .rsw{display:inline-block;width:11px;height:11px;border-radius:2px;vertical-align:-1px;margin:0 3px 0 2px}
 .rbelow{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
