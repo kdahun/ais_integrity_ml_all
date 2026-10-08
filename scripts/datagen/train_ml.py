@@ -74,6 +74,9 @@ def main() -> int:
     ap.add_argument("--spw", default="auto", help="scale_pos_weight — auto(음성/양성)·숫자·'cap:N'(auto 를 N 으로 상한)")
     ap.add_argument("--params-json", type=Path,
                     help="코드별 덮어쓰기 JSON {코드: {max_depth, eta, min_child_weight, subsample, colsample, spw, rounds}} — valid 로 정한 값")
+    ap.add_argument("--refit-all", action="store_true",
+                    help="train/valid 로 라운드(조기 종료)·임계를 정한 뒤 train+valid 전 행(전 가족)으로 같은 라운드 수만큼 다시 학습해 저장 "
+                         "(코디네이터 2026-10-09: 최종 모델은 824 가족 전부로). 임계·보고의 valid F1 은 1차 것")
     a = ap.parse_args()
     if a.target:
         if a.table == OUT / "ml_table.parquet":
@@ -268,14 +271,26 @@ def main_versioned(a) -> int:
             bst = xgb.train(params, dtr, min(hp["rounds"], 100), verbose_eval=False)
             f1, th = None, 0.5
             note = "valid 양성 없음 — 100라운드·임계 0.5 고정"
+        n_round = int(getattr(bst, "best_iteration", 0) or 0) + 1 if vpos > 0 else min(hp["rounds"], 100)
+        if getattr(a, "refit_all", False):
+            allc = (tr.to_numpy() | va.to_numpy()) & ~held
+            dall = xgb.DMatrix(MF.apply_winsor(X.loc[allc, feats], bounds), label=y[allc])
+            hp_all = dict(hp)
+            auto_all = max(1.0, (int(allc.sum()) - int(y[allc].sum())) / max(int(y[allc].sum()), 1))
+            s_ = str(hp["spw"]) if isinstance(hp["spw"], str) else None
+            params_all = dict(params, scale_pos_weight=(auto_all if a.spw == "auto" else (min(auto_all, float(a.spw[4:])) if str(a.spw).startswith("cap:") else params["scale_pos_weight"])))
+            bst = xgb.train(params_all, dall, n_round, verbose_eval=False)
+            rec["refit_all"] = {"rows": int(allc.sum()), "pos": int(y[allc].sum()), "rounds": n_round,
+                                "mmsi": int(X.loc[allc & (y == 1).to_numpy(), "mmsi"].nunique()), "scale_pos_weight": params_all["scale_pos_weight"]}
         bst.save_model(str(out / f"{safe_name(c)}.json"))
         rec.update(trained=True, valid_f1=f1, threshold=th, note=note,
-                   best_iteration=int(getattr(bst, "best_iteration", 0) or 0),
+                   best_iteration=n_round - 1,
                    model_file=f"{safe_name(c)}.json")
         report.append(rec)
         f1s = f"{f1:.3f}" if f1 is not None else "  —  "
         print(f"  {c:28s} 양성 {pos:>7,} ({pos_m}척)  valid F1 {f1s}  임계 {th:.2f}  feature {len(feats)}"
               + (f"  절단 {len(bounds)}" if bounds else "") + (f"  hold 제외 {rec['hold_excluded']}" if held.any() else "")
+              + (f"  → 전 가족 재학습 {rec['refit_all']['rows']:,}행/{rec['refit_all']['rounds']}라운드" if rec.get("refit_all") else "")
               + (f"  ⚠ {note}" if note else ""))
 
     try:
@@ -291,6 +306,7 @@ def main_versioned(a) -> int:
             "params_default": {"max_depth": a.max_depth, "eta": a.eta, "min_child_weight": a.min_child_weight,
                                "subsample": a.subsample, "colsample": a.colsample, "spw": a.spw},
             "params_json": str(a.params_json) if a.params_json else None, "no_selection": bool(getattr(a, "no_selection", False)),
+            "refit_all": bool(getattr(a, "refit_all", False)),
             "feature_selection": (cfg.get("selection") or {}).get("meta"), "codes": report}
     (out / "report.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
                                      encoding="utf-8")

@@ -127,6 +127,13 @@ def knn_fold(T: pd.DataFrame, pool: np.ndarray, test: np.ndarray, target: str, c
     Y = T[ycols].to_numpy(np.float32)
     H = TK.held_matrix(T, codes) if target == "rule" else np.zeros((len(T), len(codes)), dtype=bool)
     ref_i, n_pos, _, _ = TK.select_reference(Y, tr, codes, held=H)
+    # 겹의 학습 풀에서 값이 하나도 없는 열(예: vdo_gap_ms — 기지국 행에만 값)은 중앙값 대치가 NaN 이 돼 멈춘다 → 그 열만 0 으로 채운다
+    empty = [f for f in feats if T.loc[tr, f].notna().sum() == 0]
+    if empty:
+        T = T.copy()
+        for f in empty:
+            T[f] = T[f].fillna(0.0)
+        print(f"    (풀에서 전부 결측인 열 {empty} → 0 으로 채움)")
     pre = Preprocessor(feats).fit(T[tr])
     nn = TK.make_nn(a.metric, a.k).fit(pre.transform(T.iloc[ref_i]))
     pv, sv = TK._probs(pre, nn, Y[ref_i], T[va])
@@ -218,6 +225,8 @@ def main() -> int:
                 mf = metrics(oof[c][sel], act[sel])
                 per.append(mf["f1"])
             vals = [x for x in per if x is not None]
+            if untrained[c] >= a.folds:            # 어느 겹에서도 학습 못 함(룰 양성 < min_pos 등) — valid_report 의 "—" 와 같이 평균에서 뺀다
+                m["f1"], per, vals = None, [None] * a.folds, []
             rows.append({"version": v, "model": a.what, "code": c, **m, "oof_f1": m["f1"],
                          "fold_f1": per, "fold_mean": float(np.mean(vals)) if vals else None,
                          "fold_std": float(np.std(vals)) if vals else None,

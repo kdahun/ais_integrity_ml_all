@@ -191,7 +191,8 @@ def make_nn(metric: str, k: int):
 
 
 def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
-          min_pos: int = 30, k: int = K, metric: str = "euclidean", gate_pct: float = GATE_PCT) -> None:
+          min_pos: int = 30, k: int = K, metric: str = "euclidean", gate_pct: float = GATE_PCT,
+          refit_all: bool = False) -> None:
     codes = [c for c in cfg["codes"] if f"y_{target}__{c}" in T.columns]
     if len(codes) < len(cfg["codes"]):
         print(f"  ⚠ 표에 정답 열이 없는 코드 {[c for c in cfg['codes'] if c not in codes]} — 뺀다")
@@ -228,6 +229,19 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     gate = float(np.percentile(sv[normal_v], gate_pct)) if normal_v.any() else float("inf")
     n_cal = int(normal_v.sum())
     unk_valid = float((sv > gate).mean())
+    refit = None
+    if refit_all:
+        # 코디네이터 2026-10-09: 최종 참조는 824 가족 전부 — 임계·게이트는 위 train/valid 로 정한 값을 그대로 두고 참조만 train+valid 로 다시 만든다
+        # (valid 행이 참조에 들어가면 자기 이웃이라 valid 로 다시 재면 안 된다). 참조가 촘촘해져 거리가 조금 줄므로 게이트는 보수 쪽(Unknown 약간 감소).
+        allm = tr | va
+        ref_i, n_pos, n_ref_pos, n_normal = select_reference(Y, allm, codes, held=H)
+        pre = Preprocessor(feats).fit(T[allm])
+        Xref = pre.transform(T.iloc[ref_i])
+        nn = make_nn(metric, k).fit(Xref)
+        ref_y = Y[ref_i]
+        refit = {"rows": int(allm.sum()), "n_reference": int(len(ref_i)), "ref_pos_rows": int(n_ref_pos), "ref_normal_rows": int(n_normal),
+                 "train_pos": n_pos}
+        print(f"[전 가족 재학습] 참조 {len(ref_i):,}행 (양성 행 {n_ref_pos:,} · 정상 {n_normal:,}) — 임계·게이트는 1차(train/valid) 값 유지")
     print(f"\n[게이트] valid 정상 {n_cal:,}행 거리 p{gate_pct:g} = {gate:.3f} · valid Unknown {unk_valid:.1%} · k={k} · 공식 {metric}")
 
     (home / "artifacts").mkdir(parents=True, exist_ok=True)
@@ -251,6 +265,7 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
         "feature_selection": (cfg.get("selection") or {}).get("meta"),
         "hold_policy": "exclude" if target == "rule" else "include",
         "hold_excluded_pos": {c: int((tr & H[:, j] & (Y[:, j] > 0)).sum()) for j, c in enumerate(codes) if H[:, j].any()},
+        "refit_all": refit,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"저장 {home}")
 
@@ -324,6 +339,8 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=K)
     ap.add_argument("--metric", default="euclidean", help="euclidean(기본)·cosine·manhattan·chebyshev")
     ap.add_argument("--gate-pct", type=float, default=GATE_PCT, help="Unknown 게이트 백분위(기본 99)")
+    ap.add_argument("--refit-all", action="store_true",
+                    help="임계·게이트를 train/valid 로 정한 뒤 참조를 train+valid(전 가족)로 다시 만든다 (코디네이터 2026-10-09)")
     a = ap.parse_args()
 
     ver = VERSION_OF[a.target]
@@ -332,7 +349,7 @@ def main() -> int:
     if not a.map_only:
         T = pd.read_parquet(a.table)
         print(f"버전 {ver} · 표 {a.table.name} {T.shape} → 홈 {home}")
-        train(T, a.target, home, cfg, a.table.name, a.min_pos, k=a.k, metric=a.metric, gate_pct=a.gate_pct)
+        train(T, a.target, home, cfg, a.table.name, a.min_pos, k=a.k, metric=a.metric, gate_pct=a.gate_pct, refit_all=a.refit_all)
     if a.eval_table:
         E = pd.read_parquet(a.eval_table)
         build_map(home, E, a.eval_table.name)

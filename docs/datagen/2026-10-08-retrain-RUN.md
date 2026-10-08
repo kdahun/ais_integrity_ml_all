@@ -79,6 +79,19 @@ $T = "output\datagen\ml_table_train.parquet"
 `train_knn.py --k/--metric/--gate-pct`, 위협 엔진 문턱(`engines/threat/rules.py THRESHOLDS`, 근거 있을 때만). 회차마다 `valid_report.py --round n` 으로
 표를 남긴다 — ds_011 을 보고 고치지 않는다.
 
+**조정의 판단 기준은 단일 valid 가 아니라 항적 가족 4겹 교차검증**(코디네이터 지시 2026-10-09) — valid 양성 배가 5~15척이라 valid F1 은 잡음이다.
+
+```powershell
+.\venv\Scripts\python.exe scripts\datagen\cv_eval.py --what rule --tag rule                                  # 룰 OOF(참고, 1초)
+.\venv\Scripts\python.exe scripts\datagen\cv_eval.py --what xgb --tag base                                   # XGB 기본 (G+R, 겹당 1~2분)
+.\venv\Scripts\python.exe scripts\datagen\cv_eval.py --what xgb --tag d4m5 --max-depth 4 --min-child-weight 5
+.\venv\Scripts\python.exe scripts\datagen\cv_eval.py --what knn --tag base                                   # kNN k7 유클리드 p99
+.\venv\Scripts\python.exe scripts\datagen\cv_eval.py --what knn --tag cos --metric cosine
+```
+
+가족 824 를 희귀 라벨부터 md5 순서로 4겹에 배정(`output/datagen/cv/folds.json`, 조합끼리 같은 겹), 겹마다 나머지 3겹(그 안의 train/valid 로 조기 종료·문턱·게이트)으로
+학습해 그 겹을 채점 → 코드별 **OOF F1**(네 겹 예측을 모아 계산) + 겹별 평균·표준편차 → `output/datagen/cv/<what>_<tag>.json`. 선택 기준은 OOF F1.
+
 ## 6. 최종 채점 ds_011 (한 번) · 거리 공식 비교 · 예측·지도 (채점 3분 · 공식 6종 약 30분 · 지도 5분)
 
 ```powershell
