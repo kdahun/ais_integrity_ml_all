@@ -10,6 +10,10 @@
            같은 키(site_id·mmsi·msg_type·vsi_time·vsi_slot·channel)에 붙인다. 위치가 없는 메시지(Msg 5·20·
            질의 등)는 lat·lon 이 비고 `has_pos=False` — 지도에서는 빠지고 표에는 남는다.
     세기   rssi·snr·rssi_resid·dist_site_km — ml_table 의 feature 그대로(dist 는 log1p 를 되돌린 km).
+    SNR 잔차 snr_resid (2026-10-08 후속 §4(a)) — RSSI 와 같은 방식으로 "거리 대비 SNR 기대값"을 뺀 값.
+           `engines/threat/rssi.py` 의 fit_distance_model·residual 을 <b>그대로 호출</b>(인자만 SNR). 적합 행은
+           RSSI 쪽(ml_features)과 같은 선택 — 선박 형식 MMSI 의 위치 보고(Msg 1·2·3)·좌표 있음·SNR 있음, 판정값으로
+           거르지 않는다. 수신소별 적합(수신소 좌표는 DB rx_sites). 검증값(정상 배 잔차 중앙값·거리 구간별 중앙값)은 meta 의 snr_fit.
     판정   y_rule__* (룰), y_truth__* (ds_008 만), xgb_{G,R}__*·xgb_p_{G,R}__*, knn_{G,R}__*·knn_p_{G,R}__*,
            knn_unknown_{G,R} — predict_ml.py 산출물(pred_<x>_<v>.parquet).
   격자 칸 id 는 넣지 않는다 — 격자 크기가 화면에서 바뀌므로 서버(/api/risk_map)가 요청 때 계산한다.
@@ -35,6 +39,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "src"))
 
 from aisint import dbenv  # noqa: E402
+from aisint.engines.threat import rssi as RS  # noqa: E402  — 호출만, 수정 금지(룰과 공용)
 from aisint.engines.threat import rules as R  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
@@ -64,6 +69,57 @@ def load_positions(kind: str, since: str | None, until: str | None, site: int) -
     eng.dispose()
     df = df[df.sentence_type.fillna("VDM") == "VDM"].drop(columns=["sentence_type"])
     return df
+
+
+def load_site_xy(kind: str, site: int) -> tuple[float, float] | None:
+    """수신소 좌표 — DB rx_sites(id·lat·lon). 없으면 None(SNR 잔차를 만들지 않는다)."""
+    from sqlalchemy import create_engine, text
+    eng = create_engine(dbenv.sqlalchemy_url(kind))
+    try:
+        with eng.connect() as conn:
+            if conn.execute(text("SELECT to_regclass('rx_sites')")).scalar() is None:
+                return None
+            row = conn.execute(text("SELECT lat, lon FROM rx_sites WHERE id = :s"), {"s": site}).fetchone()
+    finally:
+        eng.dispose()
+    return (float(row[0]), float(row[1])) if row else None
+
+
+def snr_residual(M: pd.DataFrame, site_xy: tuple[float, float]) -> tuple[np.ndarray, dict]:
+    """SNR 잔차 = 관측 SNR − 거리 기대 SNR. RSSI 거리 모델 함수를 SNR 에 그대로 적용한다.
+
+    적합 행: Msg 1·2·3 · 선박 형식 MMSI(≥ SHIP_MMSI_MIN) · 좌표 있음 · SNR 있음 (ml_features 의 P 와 같다).
+    돌려주는 meta 에는 모델 요약과 검증값 — 전체/정상 배(룰 양성 0인 배) 잔차 중앙값, 거리 구간별 중앙값 표."""
+    lat, lon, snr = M["lat"].to_numpy(float), M["lon"].to_numpy(float), M["snr"].to_numpy(float)
+    has = M["has_pos"].to_numpy(bool) & np.isfinite(snr)
+    fit = has & M["msg_type"].isin((1, 2, 3)).to_numpy() & (M["mmsi"].to_numpy() >= R.SHIP_MMSI_MIN)
+    model = RS.fit_distance_model(lat[fit], lon[fit], snr[fit], site_xy[0], site_xy[1])
+    out = np.full(len(M), np.nan, dtype="float32")
+    info = {"site_xy": list(site_xy), "fit_rows": int(fit.sum()), "model": None}
+    if model is None:
+        return out, info
+    out[has] = RS.residual(lat[has], lon[has], snr[has], site_xy[0], site_xy[1], model).astype("float32")
+    info["model"] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in model.items()}
+    # 검증 — 위치 보고(적합 행)의 잔차 중앙값, 정상 배(19코드 룰 양성 0)의 잔차 중앙값, 거리 구간별
+    r = out.astype(float)
+    rule_any = M[[f"y_rule__{c}" for c in CODES]].to_numpy(np.int8).max(axis=1) > 0
+    bad_mmsi = set(M.loc[rule_any, "mmsi"].unique().tolist())
+    normal = fit & ~M["mmsi"].isin(bad_mmsi).to_numpy()
+    d = M["dist_site_km"].to_numpy(float)
+    edges = [0, 2, 5, 10, 20, 30, 50, 100, 1e9]
+    by_dist = []
+    for a, b in zip(edges[:-1], edges[1:]):
+        m = fit & (d >= a) & (d < b) & np.isfinite(r)
+        mn = normal & (d >= a) & (d < b) & np.isfinite(r)
+        by_dist.append({"km": f"{a:g}~{b:g}" if b < 1e9 else f"{a:g}+", "rows": int(m.sum()),
+                        "resid_med": round(float(np.median(r[m])), 2) if m.any() else None,
+                        "normal_rows": int(mn.sum()), "normal_resid_med": round(float(np.median(r[mn])), 2) if mn.any() else None,
+                        "snr_med": round(float(np.median(snr[m])), 1) if m.any() else None})
+    info.update(resid_med_all=round(float(np.nanmedian(r[fit])), 3),
+                resid_med_normal=round(float(np.nanmedian(r[normal])), 3) if normal.any() else None,
+                normal_rows=int(normal.sum()), normal_ships=int(M.loc[normal, "mmsi"].nunique()),
+                resid_std=round(float(np.nanstd(r[fit])), 2), by_dist=by_dist)
+    return out, info
 
 
 def norm_key(d: pd.DataFrame) -> pd.DataFrame:
@@ -174,6 +230,27 @@ def main() -> int:
               f"{(join['latlon_rate_pos'] or 0) * 100:.2f}% (위치 메시지 {join['pos_rows']:,}행)")
     M["has_pos"] = M["lat"].notna()
 
+    # ── SNR 잔차 (§4(a)) — 거리 모델 함수를 SNR 에 그대로 적용, 수신소별 적합
+    M["snr_resid"] = np.float32(np.nan)
+    snr_fit: dict = {"skipped": True}
+    if not a.skip_db:
+        site_xy = load_site_xy(ds["db"], site)
+        if site_xy is None:
+            print("  ⚠ rx_sites 에 수신소 좌표가 없어 SNR 잔차를 만들지 않는다")
+        else:
+            t2 = time.time()
+            resid, snr_fit = snr_residual(M, site_xy)
+            M["snr_resid"] = resid
+            snr_fit["seconds"] = round(time.time() - t2, 1)
+            if snr_fit.get("model"):
+                print(f"  SNR 잔차: 적합 {snr_fit['fit_rows']:,}행 · 잔차 중앙값 전체 {snr_fit['resid_med_all']:+.2f} dB · "
+                      f"정상 배({snr_fit['normal_ships']}척) {snr_fit['resid_med_normal']:+.2f} dB · σ {snr_fit['resid_std']} dB "
+                      f"({snr_fit['seconds']}초)")
+                for b in snr_fit["by_dist"]:
+                    print(f"      {b['km']:>8} km  행 {b['rows']:>8,}  잔차 중앙 {b['resid_med']!s:>6}  정상 배 {b['normal_resid_med']!s:>6}  SNR 중앙 {b['snr_med']}")
+            else:
+                print(f"  ⚠ SNR 거리 모델 적합 실패(행 {snr_fit['fit_rows']:,} < {RS.MIN_FIT_ROWS})")
+
     out = OUT / f"risk_map_{key}.parquet"
     M.to_parquet(out, index=False)
     try:
@@ -194,6 +271,7 @@ def main() -> int:
             "rule_positives": {c: int(M[f"y_rule__{c}"].sum()) for c in CODES},
             "rule_mmsi": {c: int(M.loc[M[f"y_rule__{c}"] > 0, "mmsi"].nunique()) for c in CODES},
             "rssi_resid_threshold_db": R.THRESHOLDS["rssi_resid_db"],
+            "snr_fit": snr_fit,
             "table_meta_created": meta_t.get("created"), "table_mtime": datetime.datetime.fromtimestamp(table.stat().st_mtime).isoformat(timespec="seconds"),
             "commit": commit, "created": datetime.datetime.now().isoformat(timespec="seconds"),
             "seconds": round(time.time() - t0, 1)}

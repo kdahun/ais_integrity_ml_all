@@ -17,6 +17,16 @@
 임의로 정한 값(지시서 §2 — CHANGES 에도 적는다): 영향등급 가중치 H=3·M=2·L=1, 최소 배 수 3, 격자 0.5/1/2 km
 (기본 1), 시간대 = 1시간(KST, vsi_time floor), 환경 지수 문턱 X = rules.THRESHOLDS["rssi_resid_db"](4 dB),
 표(§e) 행은 룰·XGB·kNN·정답 중 하나라도 양성인 (배, 코드, 시간대)만.
+
+후속(2026-10-08 저녁, `2026-10-08-risk-map-2-spec-A.md`)
+  · 분 단위 시간 창 — `risk_minutes()` 가 <b>배×분 요약표</b>(열 배열, GZip)를 한 번 내려 주고 브라우저가 창 안을
+    집계한다(서버 요청 0). 배 값 = 그 배의 분 중앙값들의 중앙값(코디네이터 결정 A — 말 많은 배의 행 쏠림을 한 번 더
+    누른다), 칸 값은 `cell_level` 과 같은 정의. `risk_window()` 는 같은 요약표로 서버가 같은 정의로 계산한 것 —
+    브라우저 결과와 오차 0 검사용(node 검사).
+  · SNR 잔차(`snr_resid`, build_risk_map.py) 층과 <b>위치 효과</b> 층(전체 기간 고정 칸 중앙값) — `pos_effect()`.
+  · 원인 나누기(`risk_cause()`): 배×분 r2 = SNR 잔차 − 위치 효과, x = 그 분 수신소 배 수(또는 반경 3 km 배 수),
+    설명 몫 = `explained_shares()`(분산 분해, 합성 데이터 검사 tests/datagen_view/cause_share_check.py).
+  · 배 점(`risk_ships()`)·항적(`risk_track()`) — 시간 모드용. 분 모드는 브라우저가 요약표에서 만든다.
 """
 from __future__ import annotations
 
@@ -58,7 +68,14 @@ LAYERS_L = {
     "snr_low":   {"label": "SNR 문턱 미만 비율", "unit": "%", "desc": "배별 SNR 중앙값이 문턱(AISINT_SNR_THRESHOLD_DB) 미만인 배 비율", "higher_is_worse": True},
     "resid_med": {"label": "RSSI 잔차 중앙값", "unit": "dB", "desc": "관측 − 거리 기대값(dB). 배별 중앙값 → 칸 중앙값. 거리 효과를 뺀 환경 영향", "higher_is_worse": False},
     "env_idx":   {"label": "환경 지수", "unit": "%", "desc": f"그 칸·시간대 배들 중 잔차 중앙값 ≤ −{RESID_X_DB:g} dB 인 배 비율. 여러 배가 함께 낮으면 환경, 한 배만 낮으면 그 배", "higher_is_worse": True},
+    "snr_resid_med": {"label": "SNR 잔차 중앙값", "unit": "dB", "desc": "관측 SNR − 거리 기대 SNR(dB, RSSI 와 같은 거리 모델). 배별 중앙값 → 칸 중앙값. 거리 효과를 뺀 환경·혼잡 영향", "higher_is_worse": False},
+    "pos_effect": {"label": "위치 효과 (전체 기간 고정)", "unit": "dB", "desc": "칸마다 전체 기간 배별 SNR 잔차 중앙값 → 칸 중앙값. 시간 창을 움직여도 안 변함 — 늘 낮은 칸 = 지리 환경(가림)", "higher_is_worse": False, "fixed": True},
 }
+MINUTE_COLS = ("minute", "mmsi", "lat", "lon", "n_rows", "snr_med", "rssi_resid_med", "snr_resid_med", "dist_km",
+               "rule", "xgb_G", "xgb_R", "knn_G", "knn_R", "truth", "knn_unk_G", "knn_unk_R")
+NEAR_KM = 3.0                       # 원인 나누기 보조 x — 같은 분, 그 배 반경 3 km 안 배 수
+CAUSE_BINS = 10                     # 배 수 구간(분위) 수
+CAUSE_POINTS = 4000                 # 원인 패널 산점도에 보내는 점 표본 수
 LAYERS_R = {
     "viol_rate": {"label": "위반 선박 비율", "unit": "%", "desc": "위반 1건 이상인 배 ÷ 칸의 배 (필터: 위협/코드)"},
     "impact":    {"label": "영향등급 가중 점수", "unit": "", "desc": "배별 최고 등급 H=3·M=2·L=1 의 합 ÷ 배 수 (임시 가중치)"},
@@ -167,6 +184,8 @@ def load(dataset: str) -> tuple[pd.DataFrame, dict]:
         _agg_cache.clear()
         df = pd.read_parquet(pq)
         df["vsi_time"] = pd.to_datetime(df["vsi_time"])
+        if "snr_resid" not in df.columns:          # 후속 전 표 — build_risk_map.py 를 다시 돌리면 생긴다
+            df["snr_resid"] = np.float32(np.nan)
         hour = df["vsi_time"].dt.floor("h")
         df["hour"] = hour
         df["hod"] = hour.dt.hour.astype("int8")
@@ -280,14 +299,14 @@ def _subset(df: pd.DataFrame, meta: dict, site: int | None, date: str | None, ho
 def ship_cells(df: pd.DataFrame, meta: dict, g: dict, mask: np.ndarray, rl: dict,
                by_hour: bool = False, snr_thr: float | None = None) -> pd.DataFrame:
     """(칸[, 시간대], mmsi) 단위 표 — n, snr_med, resid_med, viol, imp, truth, unk."""
-    sub = df.loc[mask, ["mmsi", "lat", "lon", "snr", "rssi_resid", "hour"]].copy()
+    sub = df.loc[mask, ["mmsi", "lat", "lon", "snr", "rssi_resid", "snr_resid", "hour"]].copy()
     ix, iy = cell_index(sub["lat"].to_numpy(float), sub["lon"].to_numpy(float), g)
     sub["ix"], sub["iy"] = ix, iy
     for k, v in rl.items():
         sub[k] = v[mask]
     keys = ["ix", "iy"] + (["hour"] if by_hour else []) + ["mmsi"]
     agg = {"n": ("snr", "size"), "snr_med": ("snr", "median"), "resid_med": ("rssi_resid", "median"),
-           "viol": ("viol", "max"), "imp": ("imp", "max")}
+           "snr_resid_med": ("snr_resid", "median"), "viol": ("viol", "max"), "imp": ("imp", "max")}
     if "truth" in rl:
         agg["truth"] = ("truth", "max")
     if "unk" in rl:
@@ -305,6 +324,8 @@ def cell_level(S: pd.DataFrame, keys: list[str], snr_thr: float | None) -> pd.Da
            "snr_med": ("snr_med", "median"), "snr_low": ("snr_low", "mean"),
            "resid_med": ("resid_med", "median"), "env_idx": ("env", "mean"),
            "viol_rate": ("viol", "mean"), "impact": ("imp", "mean")}
+    if "snr_resid_med" in S.columns:
+        agg["snr_resid_med"] = ("snr_resid_med", "median")
     if "unk" in S.columns:
         agg["unknown"] = ("unk", "mean")
     if "truth" in S.columns:
@@ -358,9 +379,11 @@ def risk_map(dataset: str, site: int | None, date: str | None, grid: float, hour
     cells = [{"ix": int(r.ix), "iy": int(r.iy), **{f: _clean(getattr(r, f)) for f in fields}}
              for r in C.itertuples(index=False)]
     n_ships_total = int(df.loc[mask, "mmsi"].nunique())
+    pe = pos_effect(dataset, site, grid)
     res = {"dataset": dataset, "label": DATASETS[dataset]["label"], "site": site, "date": date or "all",
            "hour": "all" if hod is None else hod, "grid": g, "judge": judge, "version": version,
            "filter": filt or "all", "codes": codes, "cells": cells,
+           "pos_cells": pe["cells"], "pos_effect_n_ships": pe["n_ships"],
            "n_cells": len(cells), "n_rows": int(mask.sum()), "n_ships": n_ships_total,
            "n_ships_thin_cells": int(C.loc[C["thin"], "n_ships"].sum()),
            "bounds": _bounds(C, g), "seconds": round(time.time() - t0, 3),
@@ -385,6 +408,7 @@ def band_meta(meta: dict) -> dict:
             "created": meta.get("created"), "commit": meta.get("commit"), "file_mtime": meta.get("file_mtime"),
             "has_truth": meta.get("has_truth"), "real": meta.get("real"), "site": meta.get("site"),
             "days": meta.get("days"), "hours": meta.get("hours"),
+            "snr_fit": _snr_fit_summary(meta.get("snr_fit")),
             "preds": {v: (p and {"created": p.get("created"), "commit": p.get("commit"),
                                  "knn_unknown_rate": p.get("knn_unknown_rate")})
                       for v, p in (meta.get("preds") or {}).items()}}
@@ -409,6 +433,9 @@ def risk_scatter(dataset: str, site: int | None, date: str | None, grid: float, 
     rl = _row_level(df, cols, codes, judge, version, meta)
     S = ship_cells(df, meta, g, mask, rl, by_hour=True)
     C = cell_level(S, ["ix", "iy", "hour"], st["snr_threshold_db"])
+    if layer_l == "pos_effect":
+        pe = pos_effect(dataset, site, grid)["map"]
+        C["pos_effect"] = [pe.get((int(a), int(b))) for a, b in zip(C["ix"], C["iy"])]
     if layer_r not in C.columns:
         raise HTTPException(422, f"'{layer_r}' 층은 이 데이터·판정기에서 낼 수 없습니다")
     pts = []
@@ -441,14 +468,16 @@ def risk_cell(dataset: str, site: int | None, date: str | None, grid: float, ix:
     sub = df.loc[mask]
     rl = _row_level(df, cols, codes, judge, version, meta)
     # 시간별: 배별 SNR 중앙값 → 시간 중앙값, 배 수
-    sh = sub.assign(viol=rl["viol"][mask]).groupby(["hour", "mmsi"]).agg(snr=("snr", "median"), viol=("viol", "max")).reset_index()
-    hourly = sh.groupby("hour").agg(snr_med=("snr", "median"), n_ships=("mmsi", "size"), n_viol=("viol", "sum")).reset_index()
+    sh = sub.assign(viol=rl["viol"][mask]).groupby(["hour", "mmsi"]).agg(snr=("snr", "median"), viol=("viol", "max"), sr=("snr_resid", "median")).reset_index()
+    hourly = sh.groupby("hour").agg(snr_med=("snr", "median"), n_ships=("mmsi", "size"), n_viol=("viol", "sum"), snr_resid_med=("sr", "median")).reset_index()
     rows_h = sub.groupby("hour").size()
     hourly["n_rows"] = hourly["hour"].map(rows_h).astype(int)
     # 잔차 분포(배별 중앙값 히스토그램)
     rs = sub.groupby("mmsi")["rssi_resid"].median().dropna()
     edges = np.arange(-30, 31, 2.0)
     hist, _ = np.histogram(np.clip(rs.to_numpy(), -30, 30), bins=edges)
+    rs2 = sub.groupby("mmsi")["snr_resid"].median().dropna()
+    hist2, _ = np.histogram(np.clip(rs2.to_numpy(), -30, 30), bins=edges)
     # 코드별 위반 배 수
     per_code = {}
     for c in codes:
@@ -463,14 +492,17 @@ def risk_cell(dataset: str, site: int | None, date: str | None, grid: float, ix:
         ships.append({"mmsi": int(m), "rows": int(len(idx)), "codes": cl,
                       "snr_med": _clean(np.nanmedian(sub["snr"].to_numpy(float)[idx])) if np.isfinite(sub["snr"].to_numpy(float)[idx]).any() else None,
                       "resid_med": _clean(np.nanmedian(sub["rssi_resid"].to_numpy(float)[idx])) if np.isfinite(sub["rssi_resid"].to_numpy(float)[idx]).any() else None,
+                      "snr_resid_med": _clean(np.nanmedian(sub["snr_resid"].to_numpy(float)[idx])) if np.isfinite(sub["snr_resid"].to_numpy(float)[idx]).any() else None,
                       "unknown": _clean(float(sub[f"knn_unknown_{version}"].to_numpy(bool)[idx].mean())) if f"knn_unknown_{version}" in sub else None})
     ships.sort(key=lambda s: (-len(s["codes"]), -s["rows"]))
     return {"ix": ix, "iy": iy, "grid": g, "judge": judge, "version": version, "codes": codes,
             "lat": float(g["lat0"] + (iy + 0.5) * g["dlat"]), "lon": float(g["lon0"] + (ix + 0.5) * g["dlon"]),
             "n_rows": int(mask.sum()), "n_ships": len(ships),
             "hourly": [{"hour": str(r.hour)[:13], "snr_med": _clean(r.snr_med), "n_ships": int(r.n_ships),
-                        "n_viol": int(r.n_viol), "n_rows": int(r.n_rows)} for r in hourly.itertuples(index=False)],
+                        "n_viol": int(r.n_viol), "n_rows": int(r.n_rows), "snr_resid_med": _clean(r.snr_resid_med)} for r in hourly.itertuples(index=False)],
             "resid_hist": {"edges": edges.tolist(), "counts": hist.tolist(), "n": int(len(rs))},
+            "snr_resid_hist": {"edges": edges.tolist(), "counts": hist2.tolist(), "n": int(len(rs2))},
+            "pos_effect": pos_effect(dataset, site, grid)["map"].get((ix, iy)),
             "per_code": per_code, "ships": ships}
 
 
@@ -489,6 +521,7 @@ def _table_frame(dataset: str) -> pd.DataFrame:
         vers = [v for v in VERSIONS if f"xgb_{v}__{CODES[0]}" in df.columns]
         grp = df.groupby(["mmsi", "hour"], sort=False)
         base = grp.agg(n_rows=("row", "size"), snr_med=("snr", "median"), resid_med=("rssi_resid", "median"),
+                       snr_resid_med=("snr_resid", "median"),
                        lat=("lat", "mean"), lon=("lon", "mean"), site_id=("site_id", "first")).reset_index()
         for v in vers:
             base[f"unk_{v}"] = grp[f"knn_unknown_{v}"].mean().to_numpy()
@@ -623,15 +656,15 @@ def risk_table(dataset: str, version: str, judge: str | None, threat: str | None
     sort = sort if sort in D.columns else "hour_s"
     D = D.sort_values([sort, "mmsi", "code"], ascending=[not desc, True, True], kind="stable")
     cols_out = ["hour_s", "mmsi", "code", "threat", "impact", "provisional", "rule", "xgb", "xgb_p", "knn", "knn_p", "unk",
-                "truth", "site_id", "cell", "snr_med", "resid_med", "n_rows", "rule_n", "review", "review_memo"]
+                "truth", "site_id", "cell", "snr_med", "resid_med", "snr_resid_med", "n_rows", "rule_n", "review", "review_memo"]
     if fmt == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["시간대", "mmsi", "코드", "위협", "영향등급", "잠정", "룰", "XGB", "XGB확률", "kNN", "kNN투표", "Unknown비율",
-                    "정답", "수신소", "칸", "SNR중앙값", "잔차중앙값", "행", "룰양성행", "우선처리점수(2단계)", "확인", "메모"])
+                    "정답", "수신소", "칸", "SNR중앙값", "RSSI잔차중앙값", "SNR잔차중앙값", "행", "룰양성행", "우선처리점수(2단계)", "확인", "메모"])
         for r in D[cols_out].itertuples(index=False):
             r = list(r)
-            w.writerow(r[:19] + [""] + r[19:])
+            w.writerow(r[:20] + [""] + r[20:])
         return buf.getvalue()
     rows = []
     for r in D[cols_out].head(size * page).tail(size).itertuples(index=False):
@@ -725,6 +758,386 @@ def risk_summary(dataset: str, version: str, model: str) -> dict:
             "impact_weights": IMPACT_W, "meta": band_meta(meta)}
 
 
+
+# ── 후속 2026-10-08: SNR 잔차 요약 · 위치 효과 ─────────────────────────────
+def _snr_fit_summary(f: dict | None) -> dict | None:
+    """build_risk_map.py 가 meta 에 남긴 SNR 거리 모델 검증값 — 띠·범례용."""
+    if not f or f.get("skipped") or not f.get("model"):
+        return None
+    return {"fit_rows": f.get("fit_rows"), "resid_med_all": f.get("resid_med_all"),
+            "resid_med_normal": f.get("resid_med_normal"), "normal_ships": f.get("normal_ships"),
+            "resid_std": f.get("resid_std"), "by_dist": f.get("by_dist")}
+
+
+def pos_effect(dataset: str, site: int | None, grid: float) -> dict:
+    """위치 효과 — <b>전체 기간 고정</b>. 칸마다 배별 SNR 잔차 중앙값 → 칸 중앙값(배 MIN_SHIPS 미만 칸은 값 없음).
+
+    시간 창과 무관하다(창을 움직여도 안 변함). 늘 낮은 칸 = 지리 환경(가림)."""
+    df, meta = load(dataset)
+    key = ("pos", dataset, meta.get("file_mtime"), site, grid)
+    if key in _cache:
+        return _cache[key]
+    g = grid_spec(grid)
+    mask = _subset(df, meta, site, None, None)
+    sub = df.loc[mask, ["mmsi", "lat", "lon", "snr_resid"]]
+    ix, iy = cell_index(sub["lat"].to_numpy(float), sub["lon"].to_numpy(float), g)
+    S = sub.assign(ix=ix, iy=iy).groupby(["ix", "iy", "mmsi"], sort=False)["snr_resid"].median().reset_index()
+    C = S.groupby(["ix", "iy"], sort=False).agg(pos_effect=("snr_resid", "median"), n_ships=("mmsi", "size")).reset_index()
+    C["thin"] = C["n_ships"] < MIN_SHIPS
+    cells, pmap = [], {}
+    for r in C.itertuples(index=False):
+        v = None if (r.thin or not np.isfinite(r.pos_effect)) else float(r.pos_effect)
+        cells.append({"ix": int(r.ix), "iy": int(r.iy), "pos_effect": _clean(v), "n_ships": int(r.n_ships), "thin": bool(r.thin)})
+        pmap[(int(r.ix), int(r.iy))] = v
+    res = {"grid": g, "cells": cells, "map": pmap, "n_ships": int(sub["mmsi"].nunique()), "n_cells": len(cells)}
+    _cache[key] = res
+    return res
+
+
+# ── 배×분 요약표 (분 모드) ─────────────────────────────────────────────────
+def _minute_t0(df: pd.DataFrame, mask: np.ndarray, date: str | None) -> pd.Timestamp:
+    """분 번호의 기준 시각 — 날짜를 고르면 그 날 00:00, 전체면 첫 행의 분."""
+    if date and date != "all":
+        return pd.Timestamp(date)
+    return pd.Timestamp(df.loc[mask, "vsi_time"].min()).floor("min")
+
+
+def _judge_cols(df: pd.DataFrame, meta: dict) -> dict[str, dict[str, str]]:
+    """요약표에 넣을 판정기별 코드 열 — 표에 있는 것만."""
+    out = {"rule": {c: f"y_rule__{c}" for c in CODES}}
+    for v in VERSIONS:
+        if f"xgb_{v}__{CODES[0]}" in df.columns:
+            out[f"xgb_{v}"] = {c: f"xgb_{v}__{c}" for c in CODES}
+            out[f"knn_{v}"] = {c: f"knn_{v}__{c}" for c in CODES}
+    if meta.get("has_truth"):
+        out["truth"] = {c: f"y_truth__{c}" for c in CODES}
+    return out
+
+
+def _bitmask(df: pd.DataFrame, cols: dict[str, str]) -> np.ndarray:
+    """코드별 0/1 열 → 비트마스크(비트 i = CODES[i])."""
+    F = df[[cols[c] for c in CODES]].to_numpy(np.int8).astype(np.int32)
+    return (F * (1 << np.arange(len(CODES), dtype=np.int32))).sum(axis=1).astype(np.int32)
+
+
+def _minute_table(dataset: str, site: int | None, date: str | None) -> tuple[pd.DataFrame, dict]:
+    """배×분 요약표 — 행 = (분, mmsi) 중 그 분에 행이 있는 것. 열은 MINUTE_COLS.
+
+    값은 분 안 행들의 평균(lat·lon, 소수 4자리)·중앙값(snr·잔차·거리, 소수 2자리)·합(n_rows, knn_unk_*)·
+    비트 OR(rule·xgb_*·knn_*·truth). 브라우저와 서버(risk_window)가 <b>같은 반올림 값</b>을 쓴다."""
+    df, meta = load(dataset)
+    key = ("min", dataset, meta.get("file_mtime"), site, date)
+    if key in _cache:
+        return _cache[key]
+    with _lock:
+        if key in _cache:
+            return _cache[key]
+        t0_ = time.time()
+        mask = _subset(df, meta, site, date, None)
+        sub = df.loc[mask]
+        t0 = _minute_t0(df, mask, date)
+        minute = ((sub["vsi_time"] - t0).dt.total_seconds() // 60).astype("int32").to_numpy()
+        jc = _judge_cols(df, meta)
+        T = pd.DataFrame({"minute": minute, "mmsi": sub["mmsi"].to_numpy(), "lat": sub["lat"].to_numpy(float),
+                          "lon": sub["lon"].to_numpy(float), "snr": sub["snr"].to_numpy(float),
+                          "rssi_resid": sub["rssi_resid"].to_numpy(float), "snr_resid": sub["snr_resid"].to_numpy(float),
+                          "dist": sub["dist_site_km"].to_numpy(float)})
+        masks = {k: _bitmask(sub, c) for k, c in jc.items()}
+        unk = {v: sub[f"knn_unknown_{v}"].to_numpy(bool).astype(np.int32) for v in VERSIONS if f"knn_unknown_{v}" in sub.columns}
+        order = np.lexsort((T["mmsi"].to_numpy(), T["minute"].to_numpy()))
+        T = T.iloc[order].reset_index(drop=True)
+        keys = np.c_[T["minute"].to_numpy(), T["mmsi"].to_numpy()]
+        starts = np.r_[0, np.flatnonzero((keys[1:] != keys[:-1]).any(axis=1)) + 1]
+        grp = T.groupby(["minute", "mmsi"], sort=True)
+        A = grp.agg(lat=("lat", "mean"), lon=("lon", "mean"), n_rows=("snr", "size"), snr_med=("snr", "median"),
+                    rssi_resid_med=("rssi_resid", "median"), snr_resid_med=("snr_resid", "median"),
+                    dist_km=("dist", "median")).reset_index()
+        assert len(A) == len(starts), "요약표 그룹 수가 맞지 않는다"
+        for k, arr in masks.items():
+            A[k] = np.bitwise_or.reduceat(arr[order], starts)
+        for v, arr in unk.items():
+            A[f"knn_unk_{v}"] = np.add.reduceat(arr[order], starts)
+        A["lat"] = A["lat"].round(4)
+        A["lon"] = A["lon"].round(4)
+        for c in ("snr_med", "rssi_resid_med", "snr_resid_med", "dist_km"):
+            A[c] = A[c].round(2)
+        A["minute"] = A["minute"].astype("int32")
+        A["mmsi"] = A["mmsi"].astype("int64")
+        A["n_rows"] = A["n_rows"].astype("int32")
+        info = {"t0": t0.isoformat(timespec="seconds"), "n_minutes": int(A["minute"].max()) + 1 if len(A) else 0,
+                "n": int(len(A)), "n_rows": int(len(sub)), "n_ships": int(sub["mmsi"].nunique()),
+                "judges": list(jc), "versions": [v for v in VERSIONS if f"xgb_{v}" in jc],
+                "has_truth": "truth" in jc, "seconds": round(time.time() - t0_, 2)}
+        _cache[key] = (A, info)
+        return A, info
+
+
+def _nan_none(a) -> list:
+    out = a.tolist() if hasattr(a, "tolist") else list(a)
+    return [None if (isinstance(v, float) and not math.isfinite(v)) else v for v in out]
+
+
+def risk_minutes_json(dataset: str, site: int | None, date: str | None) -> bytes:
+    """`/api/risk_minutes` 본문(JSON bytes, 캐시) — 열 배열. GZip 은 app.py 의 미들웨어."""
+    df, meta = load(dataset)
+    key = ("minjson", dataset, meta.get("file_mtime"), site, date, settings()["snr_threshold_db"])
+    if key in _cache:
+        return _cache[key]
+    A, info = _minute_table(dataset, site, date)
+    t0_ = time.time()
+    cols = {}
+    for c in MINUTE_COLS:
+        if c not in A.columns:
+            continue
+        cols[c] = _nan_none(A[c].to_numpy()) if A[c].dtype.kind == "f" else A[c].astype("int64").tolist()
+    st = settings()
+    w = [IMPACT_W.get((TH.threat_of(c) or TH.Threat("", 0, "", "L", "", "", "")).impact, 1) for c in CODES]
+    rk = [(TH.threat_of(c).rank if TH.threat_of(c) else None) for c in CODES]
+    doc = {"dataset": dataset, "site": site, "date": date or "all", **info, "codes": CODES, "impact_w": w, "threat_rank": rk,
+           "columns": cols, "grid_origin": {"lat0": _mask()["lat0"], "lon0": _mask()["lon0"]},
+           "settings": {"min_ships": MIN_SHIPS, "resid_x_db": RESID_X_DB, "snr_threshold_db": st["snr_threshold_db"]},
+           "definition": "분 모드 = 배별 분 중앙값의 중앙값 → 칸 중앙값 (칸 정의는 시간 모드 cell_level 과 같음)",
+           "serialize_seconds": None}
+    body = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    doc["serialize_seconds"] = round(time.time() - t0_, 2)
+    _cache[key] = body
+    return body
+
+
+def _impact_of_bits(bits: np.ndarray, codes: list[str]) -> np.ndarray:
+    """비트마스크 → 필터 코드 중 켜진 코드의 최고 영향 가중치."""
+    out = np.zeros(len(bits), np.int8)
+    for c in codes:
+        i = CODES.index(c)
+        w = IMPACT_W.get((TH.threat_of(c) or TH.Threat("", 0, "", "L", "", "", "")).impact, 1)
+        out = np.maximum(out, (((bits >> i) & 1) * w).astype(np.int8))
+    return out
+
+
+def risk_window(dataset: str, site: int | None, date: str | None, grid: float, m0: int, m1: int,
+                judge: str, version: str, filt: str | None) -> dict:
+    """분 창 [m0, m1) 의 칸 집계 — 브라우저와 <b>같은 요약표·같은 정의</b>로 서버가 계산(검사용).
+
+    배 값 = 그 배의 분 중앙값들의 중앙값(snr·잔차), 위반/정답 = 비트 OR 가 필터와 겹치면, 영향 = 켜진 코드 최고 가중치의
+    최댓값, Unknown = Σ knn_unk / Σ n_rows. 그다음은 시간 모드의 `cell_level` 그대로. 값은 반올림하지 않는다."""
+    df, meta = load(dataset)
+    _check(df, judge, version, meta)
+    if grid not in GRIDS:
+        raise HTTPException(422, f"grid(km) 는 {list(GRIDS)} 중 하나")
+    codes = resolve_filter(filt)
+    A, info = _minute_table(dataset, site, date)
+    jcol = {"rule": "rule", "truth": "truth", "xgb": f"xgb_{version}", "knn": f"knn_{version}"}[judge]
+    if jcol not in A.columns:
+        raise HTTPException(422, f"요약표에 {jcol} 이 없습니다")
+    g = grid_spec(grid)
+    W = A[(A["minute"] >= m0) & (A["minute"] < m1)]
+    bits = sum(1 << CODES.index(c) for c in codes)
+    ix, iy = cell_index(W["lat"].to_numpy(float), W["lon"].to_numpy(float), g)
+    fl = W[jcol].to_numpy(np.int64) & bits
+    S = W.assign(ix=ix, iy=iy, viol=fl > 0, imp=_impact_of_bits(W[jcol].to_numpy(np.int64), codes))
+    agg = {"n": ("n_rows", "sum"), "snr_med": ("snr_med", "median"), "resid_med": ("rssi_resid_med", "median"),
+           "snr_resid_med": ("snr_resid_med", "median"), "viol": ("viol", "max"), "imp": ("imp", "max")}
+    if "truth" in A.columns:
+        S = S.assign(truth=(W["truth"].to_numpy(np.int64) & bits) > 0)
+        agg["truth"] = ("truth", "max")
+    if judge == "knn":
+        S = S.assign(unk_n=W[f"knn_unk_{version}"].to_numpy())
+        agg["unk_n"] = ("unk_n", "sum")
+    S = S.groupby(["ix", "iy", "mmsi"], sort=False).agg(**agg).reset_index()
+    if judge == "knn":
+        S["unk"] = S["unk_n"] / S["n"]
+    C = cell_level(S, ["ix", "iy"], settings()["snr_threshold_db"])
+    fields = [c for c in C.columns if c not in ("ix", "iy")]
+    cells = []
+    for r in C.itertuples(index=False):
+        d = {"ix": int(r.ix), "iy": int(r.iy)}
+        for f in fields:
+            v = getattr(r, f)
+            if isinstance(v, (np.bool_, bool)):
+                d[f] = bool(v)
+            elif isinstance(v, (np.integer, int)):
+                d[f] = int(v)
+            else:
+                d[f] = None if (v is None or not np.isfinite(v)) else float(v)
+        cells.append(d)
+    return {"dataset": dataset, "site": site, "date": date or "all", "m0": m0, "m1": m1, "t0": info["t0"], "grid": g,
+            "judge": judge, "version": version, "filter": filt or "all", "cells": cells, "n_cells": len(cells),
+            "n_ship_minutes": int(len(W)), "n_ships": int(W["mmsi"].nunique())}
+
+
+# ── 원인 나누기 (§4 (c)(d)) ───────────────────────────────────────────────
+def _quantile_bins(x: np.ndarray, nbins: int) -> tuple[np.ndarray, np.ndarray]:
+    """x 를 분위 구간으로 — 같은 값이 많아 경계가 겹치면 구간이 줄어든다. (구간 번호, 경계)."""
+    edges = np.unique(np.quantile(x, np.linspace(0, 1, nbins + 1)))
+    if len(edges) < 2:
+        return np.zeros(len(x), int), edges
+    b = np.searchsorted(edges[1:-1], x, side="right")
+    return b, edges
+
+
+def explained_shares(r, pos, x, nbins: int = CAUSE_BINS) -> dict:
+    """SNR 저하 분산 나누기 — 배×분 행 단위.
+
+        r   = SNR 잔차(거리 효과를 뺀 dB)
+        pos = 그 행이 있던 칸의 위치 효과(전체 기간 칸 중앙값)           r2 = r − pos
+        x   = 그 분의 배 수(수신소 전체 또는 반경 3 km)                   r3 = r2 − median(r2 | x 의 분위 구간)
+
+        위치 %   = (Var r  − Var r2) / Var r
+        혼잡 %   = (Var r2 − Var r3) / Var r
+        나머지 % = Var r3 / Var r                      (셋의 합 = 100 %)
+
+    중앙값으로 빼므로 분산이 늘 줄지는 않는다 — 음수가 나오면 0 으로 보이되 raw 값을 같이 돌려준다.
+    합성 검사: 위치만 있는 데이터 → 위치 ≈ 100 %, 혼잡만 → 혼잡 ≈ 100 % (tests/datagen_view/cause_share_check.py)."""
+    r = np.asarray(r, float); pos = np.asarray(pos, float); x = np.asarray(x, float)
+    ok = np.isfinite(r) & np.isfinite(pos) & np.isfinite(x)
+    r, pos, x = r[ok], pos[ok], x[ok]
+    n = int(len(r))
+    if n < 10 or np.var(r) <= 0:
+        return {"n": n, "pos": None, "cong": None, "rest": None, "bins": []}
+    v0 = float(np.var(r))
+    r2 = r - pos
+    v1 = float(np.var(r2))
+    b, edges = _quantile_bins(x, nbins)
+    med = np.zeros(len(edges) + 1)
+    bins = []
+    for k in range(int(b.max()) + 1):
+        m = b == k
+        if not m.any():
+            continue
+        med[k] = float(np.median(r2[m]))
+        q = np.percentile(r2[m], [25, 50, 75])
+        bins.append({"bin": k, "x_min": float(x[m].min()), "x_max": float(x[m].max()), "x_med": float(np.median(x[m])),
+                     "n": int(m.sum()), "q25": float(q[0]), "med": float(q[1]), "q75": float(q[2])})
+    r3 = r2 - med[b]
+    v2 = float(np.var(r3))
+    raw = {"pos": (v0 - v1) / v0, "cong": (v1 - v2) / v0, "rest": v2 / v0}
+    clip = {k: max(0.0, v) for k, v in raw.items()}
+    tot = sum(clip.values()) or 1.0
+    return {"n": n, "var_total": v0, "var_after_pos": v1, "var_after_cong": v2,
+            "pos": clip["pos"] / tot, "cong": clip["cong"] / tot, "rest": clip["rest"] / tot, "raw": raw, "bins": bins,
+            "r2_med": float(np.median(r2))}
+
+
+def _near_counts(A: pd.DataFrame, km: float) -> np.ndarray:
+    """같은 분, 그 배 위치 반경 km 안의 다른 배 수(요약표의 분 평균 위치 기준)."""
+    out = np.zeros(len(A), np.int32)
+    lat = np.radians(A["lat"].to_numpy(float)); lon = np.radians(A["lon"].to_numpy(float))
+    minute = A["minute"].to_numpy()
+    starts = np.r_[0, np.flatnonzero(minute[1:] != minute[:-1]) + 1, len(A)]
+    for s, e in zip(starts[:-1], starts[1:]):
+        la, lo = lat[s:e], lon[s:e]
+        dlat = la[:, None] - la[None, :]
+        dlon = lo[:, None] - lo[None, :]
+        a = np.sin(dlat / 2) ** 2 + np.cos(la)[:, None] * np.cos(la)[None, :] * np.sin(dlon / 2) ** 2
+        d = 6371.0 * 2 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+        out[s:e] = (d <= km).sum(axis=1) - 1
+    return out
+
+
+def risk_cause(dataset: str, site: int | None, date: str | None, grid: float) -> dict:
+    """원인 나누기 — 배×분 r2 = SNR 잔차 − 위치 효과, x = 그 분 수신소 배 수(x1) / 반경 3 km 배 수(x2).
+    구간별 중앙값·사분위, 시간대 선, 설명 몫(explained_shares). 캐시."""
+    df, meta = load(dataset)
+    if grid not in GRIDS:
+        raise HTTPException(422, f"grid(km) 는 {list(GRIDS)} 중 하나")
+    key = ("cause", dataset, meta.get("file_mtime"), site, date, grid)
+    if key in _agg_cache:
+        return _agg_cache[key]
+    t0_ = time.time()
+    A, info = _minute_table(dataset, site, date)
+    g = grid_spec(grid)
+    pe = pos_effect(dataset, site, grid)
+    ix, iy = cell_index(A["lat"].to_numpy(float), A["lon"].to_numpy(float), g)
+    pm = pd.DataFrame([(k[0], k[1], v) for k, v in pe["map"].items()], columns=["ix", "iy", "pos"])
+    pos = pd.DataFrame({"ix": ix, "iy": iy}).merge(pm, on=["ix", "iy"], how="left")["pos"].to_numpy(float)
+    r = A["snr_resid_med"].to_numpy(float)
+    # x1 — 그 분에 수신소가 들은 배 수(위치 없는 행 포함)
+    mask_all = _subset(df, meta, site, date, None, need_pos=False)
+    t0 = pd.Timestamp(info["t0"])
+    mn_all = ((df.loc[mask_all, "vsi_time"] - t0).dt.total_seconds() // 60).astype("int32")
+    ships_per_min = df.loc[mask_all].groupby(mn_all.to_numpy())["mmsi"].nunique()
+    x1 = A["minute"].map(ships_per_min).to_numpy(float)
+    # x2 — 반경 3 km 안 배 수
+    x2 = _near_counts(A, NEAR_KM).astype(float)
+    sh1 = explained_shares(r, pos, x1)
+    sh2 = explained_shares(r, pos, x2)
+    ok = np.isfinite(r) & np.isfinite(pos)
+    r2 = np.where(ok, r - pos, np.nan)
+    # 시간대 선 — 분마다 수신소 배 수·r2 중앙값, 10분 이동 중앙값(가운데 맞춤)
+    tm = pd.DataFrame({"minute": A["minute"].to_numpy(), "r2": r2}).groupby("minute")["r2"].median()
+    mins = np.arange(0, info["n_minutes"])
+    r2m = tm.reindex(mins)
+    roll = r2m.rolling(10, center=True, min_periods=3).median()
+    series = {"minute": mins.tolist(), "ships": _nan_none(ships_per_min.reindex(mins).to_numpy(float)),
+              "r2_med": _nan_none(r2m.to_numpy()), "r2_roll10": _nan_none(roll.to_numpy())}
+    # 점 표본
+    idx = np.flatnonzero(ok)
+    rng = np.random.default_rng(0)
+    if len(idx) > CAUSE_POINTS:
+        idx = np.sort(rng.choice(idx, CAUSE_POINTS, replace=False))
+    pts = {"x1": _nan_none(x1[idx]), "x2": _nan_none(x2[idx]), "r2": _nan_none(r2[idx]),
+           "mmsi": A["mmsi"].to_numpy()[idx].astype(int).tolist(), "minute": A["minute"].to_numpy()[idx].astype(int).tolist()}
+    res = {"dataset": dataset, "label": DATASETS[dataset]["label"], "site": site, "date": date or "all", "grid": g,
+           "t0": info["t0"], "n_ship_minutes": info["n"], "n_used": int(ok.sum()),
+           "n_excluded_thin": int((~np.isfinite(pos)).sum()), "near_km": NEAR_KM, "bins": CAUSE_BINS,
+           "shares": {"site_ships": sh1, "near_ships": sh2}, "series": series, "points": pts,
+           "limit_note": "실해역 16시간 — 밤(배 적음)과 밤의 전파 환경을 완전히 가를 수 없음",
+           "formula": "위치 % = (Var r − Var(r − 위치효과)) / Var r · 혼잡 % = (Var r2 − Var(r2 − 배 수 구간 중앙값)) / Var r · 나머지 = 그 나머지 (r = 배×분 SNR 잔차)",
+           "snr_fit": _snr_fit_summary(meta.get("snr_fit")), "seconds": round(time.time() - t0_, 2), "meta": band_meta(meta)}
+    _agg_cache[key] = res
+    return res
+
+
+# ── 배 점 · 항적 (시간 모드용 — 분 모드는 브라우저가 요약표에서 만든다) ─────────
+def risk_ships(dataset: str, site: int | None, date: str | None, hour: str | None, judge: str, version: str,
+               filt: str | None) -> dict:
+    """선택(날짜·시간대) 안 배마다 마지막 위치 한 점 + 위반 여부·코드·행 수·SNR·잔차·Unknown."""
+    df, meta = load(dataset)
+    hod = None if (hour is None or hour == "all") else int(hour)
+    cols = _check(df, judge, version, meta)
+    codes = resolve_filter(filt)
+    key = _params_key("ships", dataset, meta.get("file_mtime"), site, date, hod, judge, version, filt)
+    if key in _agg_cache:
+        return _agg_cache[key]
+    t0_ = time.time()
+    mask = _subset(df, meta, site, date, hod)
+    sub = df.loc[mask].sort_values("vsi_time", kind="stable")
+    F = sub[[cols[c] for c in codes]].to_numpy(np.int8)
+    S = sub.assign(**{f"f{i}": F[:, i] for i in range(len(codes))})
+    agg = {"lat": ("lat", "last"), "lon": ("lon", "last"), "t_last": ("vsi_time", "last"), "n_rows": ("lat", "size"),
+           "snr_med": ("snr", "median"), "resid_med": ("rssi_resid", "median"), "snr_resid_med": ("snr_resid", "median")}
+    for i in range(len(codes)):
+        agg[f"f{i}"] = (f"f{i}", "max")
+    if judge == "knn":
+        agg["unk"] = (f"knn_unknown_{version}", "mean")
+    G = S.groupby("mmsi", sort=False).agg(**agg).reset_index()
+    ships = []
+    for r in G.itertuples(index=False):
+        cl = [codes[i] for i in range(len(codes)) if getattr(r, f"f{i}") > 0]
+        ships.append({"mmsi": int(r.mmsi), "lat": round(float(r.lat), 5), "lon": round(float(r.lon), 5),
+                      "t": str(r.t_last)[11:19], "n_rows": int(r.n_rows), "viol": bool(cl), "codes": cl,
+                      "snr_med": _clean(r.snr_med), "resid_med": _clean(r.resid_med), "snr_resid_med": _clean(r.snr_resid_med),
+                      "unk": _clean(float(r.unk)) if judge == "knn" else None})
+    res = {"dataset": dataset, "site": site, "date": date or "all", "hour": "all" if hod is None else hod,
+           "judge": judge, "version": version, "filter": filt or "all", "ships": ships, "n_ships": len(ships),
+           "n_viol": sum(1 for s in ships if s["viol"]), "seconds": round(time.time() - t0_, 3)}
+    _agg_cache[key] = res
+    return res
+
+
+def risk_track(dataset: str, site: int | None, date: str | None, hour: str | None, mmsi: int, max_points: int = 4000) -> dict:
+    """선택한 배의 선택 안 항적(시각순 위치)."""
+    df, meta = load(dataset)
+    hod = None if (hour is None or hour == "all") else int(hour)
+    mask = _subset(df, meta, site, date, hod) & (df["mmsi"].to_numpy() == mmsi)
+    sub = df.loc[mask, ["vsi_time", "lat", "lon", "snr", "snr_resid"]].sort_values("vsi_time")
+    n = len(sub)
+    if n > max_points:
+        sub = sub.iloc[np.linspace(0, n - 1, max_points).astype(int)]
+    return {"mmsi": mmsi, "n_rows": int(n), "n_points": int(len(sub)),
+            "points": [[round(float(a), 5), round(float(b), 5), str(t)[11:19]] for a, b, t in zip(sub["lat"], sub["lon"], sub["vsi_time"])]}
+
+
 def risk_state() -> dict:
     """탭이 처음 열릴 때 — 데이터 벌별 준비 상태, 타일, 설정, 코드·위협 목록, 육지 격자."""
     st = settings()
@@ -741,6 +1154,6 @@ def risk_state() -> dict:
     return {"datasets": ds, "settings": st, "tiles_ok": tiles_ok(st["tile_url"]),
             "tiles_ok_light": tiles_ok(st["tile_url_light"]) if st["tile_url_light"] else None,
             "codes": code_info(), "threats": threat_list(), "judges": JUDGES,
-            "layers_l": LAYERS_L, "layers_r": LAYERS_R,
+            "layers_l": LAYERS_L, "layers_r": LAYERS_R, "near_km": NEAR_KM, "cause_bins": CAUSE_BINS,
             "sea_mask": {"cell_deg": m["cell_deg"], "lat0": m["lat0"], "lon0": m["lon0"], "cells": m["cells"]},
             "review_file": str(REVIEW_JSONL.relative_to(config.ROOT)).replace("\\", "/")}

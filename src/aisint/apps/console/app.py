@@ -25,6 +25,11 @@ from aisint.engines.knn import retrain as retrain_mod
 app = FastAPI(title="ais_integrity_loop 판정 콘솔")
 STATIC = Path(__file__).parent / "static"
 
+# 응답 GZip (2026-10-08 후속 §3) — 배×분 요약표(/api/risk_minutes, 실해역 ≈17 MB → 2 MB)가 이유.
+# 1 KB 넘는 응답은 전부 압축하고 작은 응답·기존 응답에는 무해하다(브라우저가 알아서 푼다).
+from starlette.middleware.gzip import GZipMiddleware  # noqa: E402
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
+
 _state: dict = {"engine": None, "table": None, "bucket": None,
                 "engine_mtime": None, "table_mtime": None}
 
@@ -209,7 +214,7 @@ def knn_metrics(version: str = "G"):
 
 # ── 위험 해역 지도 · ML 결과 표 · 위협 종별 집계 (2026-10-08) — 데이터 층은 risk.py ─────────
 from . import risk as RK  # noqa: E402
-from fastapi.responses import PlainTextResponse  # noqa: E402
+from fastapi.responses import PlainTextResponse, Response  # noqa: E402
 
 
 @app.get("/api/risk_state")
@@ -285,6 +290,41 @@ def risk_review_post(r: RiskReview):
 def risk_summary(dataset: str = "ds_008", version: str = "G", model: str = "xgb"):
     """위협 종별 집계(§f)."""
     return RK.risk_summary(dataset, version, model)
+
+
+# ── 후속 2026-10-08: 분 단위 창(브라우저 집계) · 위치/혼잡 원인 나누기 · 배 점 ───────────
+@app.get("/api/risk_minutes")
+def risk_minutes(dataset: str = "ds_008", site: int | None = None, date: str | None = "all"):
+    """배×분 요약표 — 열 배열 JSON(GZip). 데이터·수신소·날짜가 바뀔 때만 받고, 창 집계는 브라우저가 한다.
+    본문은 서버가 직렬화해 캐시해 둔 bytes 그대로."""
+    return Response(content=RK.risk_minutes_json(dataset, site, date), media_type="application/json")
+
+
+@app.get("/api/risk_window")
+def risk_window(dataset: str = "ds_008", site: int | None = None, date: str | None = "all",
+                grid: float = RK.DEFAULT_GRID, m0: int = 0, m1: int = 10, judge: str = "rule",
+                version: str = "G", filter: str | None = "all"):
+    """분 창 [m0, m1) 칸 집계 — 브라우저와 같은 요약표·같은 정의로 서버가 계산(검사용, 반올림 없음)."""
+    return RK.risk_window(dataset, site, date, float(grid), m0, m1, judge, version, filter)
+
+
+@app.get("/api/risk_cause")
+def risk_cause(dataset: str = "ds_008", site: int | None = None, date: str | None = "all", grid: float = RK.DEFAULT_GRID):
+    """원인 나누기 — 위치 효과(전체 기간 칸 중앙값) vs 혼잡(그 분 배 수) 설명 몫, 구간별 중앙값·사분위, 시간대 선."""
+    return RK.risk_cause(dataset, site, date, float(grid))
+
+
+@app.get("/api/risk_ships")
+def risk_ships(dataset: str = "ds_008", site: int | None = None, date: str | None = "all", hour: str | None = "all",
+               judge: str = "rule", version: str = "G", filter: str | None = "all"):
+    """배 점(시간 모드) — 선택 안 배마다 마지막 위치·위반·코드·SNR·잔차."""
+    return RK.risk_ships(dataset, site, date, hour, judge, version, filter)
+
+
+@app.get("/api/risk_track")
+def risk_track(dataset: str, mmsi: int, site: int | None = None, date: str | None = "all", hour: str | None = "all"):
+    """선택한 배의 항적(시간 모드)."""
+    return RK.risk_track(dataset, site, date, hour, mmsi)
 
 
 @app.get("/api/dossier/{did}")
