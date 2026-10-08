@@ -63,3 +63,19 @@
 - 코드별 수신 주체(ds_011, 코디네이터 독립 집계): 전부 ≥32척, 예외는 구조적 상한 SPOOF_BASE_STATION 11척·SPOOF_BASE_STATION:FOREIGN 8척 — 이 둘의 F1 은 배 한 척이 9~12%p 라 "90 미만 이유"에 표본 상한을 적으면 된다.
 - ds_010·011 의 DESTROYED(충돌 소실)가 ds_008 대비 +22%/+37% (같은 설정의 시드 간 변동, 더 조정하지 않음). 벌별 통계를 표에 두고, 성능 차이를 해석할 때 참고.
 - hold 정책(코디네이터 잠정, 사용자 확정 필요): R·룰 채점은 hold 제외, G 는 hold 포함 기본 + 제외 수치 나란히 (A 지시서 질문 답).
+
+## 5. 코디네이터 추가 메모 2 (개발자 A 1단계 완료 후, 커밋 26c7791 기준)
+
+- **"전부 넣고 SHAP 거르기"는 그대로 쓰면 안 된다.** 1단계 결과: 거른 뒤 ds_008 G xgb 19코드 평균 84.2 → 64.8. 원인은 배 단위 상수 feature
+  (`residency_min`·`rssi_resid_n_24h`·`mmsi_chA_share`·`birth_crowd` 류)가 주입 배를 외우는 것. ds_009~011 은 합성 배(재적 3~4.5 h)가 많아 이런 feature 는
+  **벌을 알아맞히는 지문**이 되기 쉽다. 그래서 A2 에서는:
+  1. 후보에서 **배 단위 상수·재적 길이·행 수 계열**을 뺀다(목록을 CHANGES 에, 각 feature 의 "배 안에서 변하는가" 검사로 — 배별 표준편차 0 이면 상수).
+     필요하면 같은 뜻을 창(window) 버전으로 바꾼다.
+  2. **거르기 판단은 벌을 건너서**: 학습 ds_007+009, 검증 ds_008+010 (또는 그 반대) 처럼 **다른 벌의 배**로 valid F1 을 재서 외운 것을 잡는다.
+     한 벌 안의 train/valid 로만 고르면 1단계처럼 속는다.
+  3. 기본값은 손 목록(`--no-selection`)이고, SHAP 로 **더하는** 것만 채택(코드별, 교차 벌 valid 에서 +0.5%p 이상일 때).
+- 1단계가 남긴 "근거 없음" 문턱: `ri_slow_factor 1.5`(RI_DIST_SLOW) — 동결 RI_UNDER_REPORT 의 1.5 배가 출처이면 그렇게 적고, 아니면 분포로 갈림값을 보여라.
+  `sync_unit_tol`·`timeout_window`·`sync_min_msgs`·`reselect_dev_min`·`reselect_window` 는 "근거 없음"으로 남아 있다 — A2 에서 바꾸려면 근거, 안 바꾸면 그대로 표기.
+- 1단계 ds_008 에서 룰·ML 둘 다 낮은 코드(TIMEOUT_DIST_BAD 룰 49·xgb 54, SPOOF_TELEPORT 룰 64, RI_DIST_SLOW 28.7, 동결 RI_INTERVAL_BAD/INTRUSION_OFFENSE/FATDMA 0)는
+  §0 "90 미만 이유"의 1순위 후보다 — 오답 배를 먼저 봐라.
+- 실해역 표에는 동결 룰베이스 9코드가 아직 없다(1단계 범위 밖). A2 에서 `run_rules.py --out-dir` 로 실해역에도 돌려 29코드를 맞춘다(🌊·📋 탭 실해역 표시용).
