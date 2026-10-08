@@ -291,7 +291,7 @@ function drawRiskMaps(){
         +(dom?`<span class="rsw" style="background:${lerpColor(SCALE[side][0],SCALE[side][1],0)}"></span>${LY.unit==='%'?rpct(side==='L'&&!LY.higher_is_worse?dom[1]:dom[0]):rnum(side==='L'&&!LY.higher_is_worse?dom[1]:dom[0],1)+' '+LY.unit}
             → <span class="rsw" style="background:${lerpColor(SCALE[side][0],SCALE[side][1],1)}"></span>${LY.unit==='%'?rpct(side==='L'&&!LY.higher_is_worse?dom[0]:dom[1]):rnum(side==='L'&&!LY.higher_is_worse?dom[0]:dom[1],1)+' '+LY.unit} (진할수록 나쁨)`:'값 없음')
         +` · <span class="rsw" style="background:rgba(128,128,128,.45)"></span>표본 부족(배 &lt; ${RS.settings.min_ships})`
-        +(RM.ships?` · 배 점: <span class="rsw" style="background:#e34948;border-radius:50%"></span>위반 <span class="rsw" style="background:${window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'#fff':'#000'};border-radius:50%"></span>정상 <span class="rsw" style="border:2px solid #999;border-radius:50%;width:8px;height:8px"></span>kNN Unknown${RM.selShip?` · 선택 배 <b>${RM.selShip}</b> <a href="#" onclick="clearShip();return false">×</a>`:''}`:'');
+        +(RM.ships?` · 배 점: <span class="rsw" style="background:#e34948;border-radius:50%"></span>위반 <span class="rsw" style="background:${window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'#fff':'#000'};border-radius:50%"></span>정상 <span class="rsw" style="border:2px solid #999;border-radius:50%;width:8px;height:8px"></span>kNN Unknown${RM.selShip?` · 선택 배 <b>${RM.selShip}</b> <a href="#" onclick="gotoTable();return false" title="아래 표가 이 배로 걸러져 있습니다">↓ 표</a> <a href="#" onclick="clearShip();return false">×</a>`:''}`:'');
     }
   }
 }
@@ -374,7 +374,10 @@ function renderCell(d){
     <b>배 목록</b> <span class="hint">(위반 코드 많은 순, 최대 60척 · 클릭하면 그 배를 선택: 아래 표 거르기 + 항적)</span>
     <div class="tw"><table class="cmp"><thead><tr><th>mmsi</th><th>행</th><th>위반 코드</th><th>SNR 중앙</th><th>RSSI 잔차</th><th>SNR 잔차</th><th>Unknown</th></tr></thead><tbody>${ships}</tbody></table></div>`;
 }
-function filterTableByMmsi(m){RT.mmsi=m;RT.cells=null;RT.hours=null;RT.page=1;loadRiskTable();RQ('#rkTblCtl').scrollIntoView({behavior:'smooth'});}
+// 표를 그 배로 거르기만 한다 — 화면을 표로 내리지 않는다(2026-10-08 사용자: 배를 고른 뒤 메뉴를 바꿀 때마다
+// loadShips→selectShip 이 다시 불려 표로 끌려 내려갔다). 표로 가고 싶으면 범례의 "↓ 표" 를 누른다.
+function filterTableByMmsi(m){RT.mmsi=m;RT.cells=null;RT.hours=null;RT.page=1;loadRiskTable();}
+function gotoTable(){const e=RQ('#rkTblCtl');if(e)e.scrollIntoView({behavior:'smooth'});}
 
 // ── 산점도 ─────────────────────────────────────────────────────────
 async function loadScatter(){
