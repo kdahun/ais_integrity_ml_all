@@ -182,7 +182,12 @@ FEATURES: dict[str, tuple[str, str]] = {
     "slot_owned_by_other": ("점유", "다른 배가 앞 프레임에 time-out T 로 점유를 선언한 (채널, 슬롯)을 그 T 프레임 안에 썼는가"),
     "owned_dist_km":    ("점유", "† 그 점유 선언 배와의 거리(km, 가장 가까운 것)"),
     "slot_promised_by_other": ("점유", "다른 배가 직전 프레임에 예고(time-out 0)한 (채널, 슬롯)인가"),
-    "is_reserved_fatdma": ("점유", "기지국 Msg 20 이 예약한 (채널, 슬롯, 프레임)인가 — 예약 offset 은 Msg 20 송신 슬롯 기준 상대값, timeout 분 동안 유효"),
+    "is_reserved_fatdma": ("점유", "정식 기지국(화이트리스트) Msg 20 이 예약한 (채널, 슬롯, 프레임)인가 — 예약 offset 은 Msg 20 송신 슬롯 기준 상대값, timeout 분 동안 유효 (2026-10-09: 선박 형식·목록 밖 국의 Msg 20 은 제외)"),
+    "is_reserved_fatdma_any": ("점유", "정식 기지국이 구간 안 어느 때든 선언한 예약 배치(채널, 슬롯)에 드는가 — Msg 20 이 유실된 프레임도 덮는다(기지국 FATDMA 배치는 고정이라는 가정)"),
+    "chain_start_timeout": ("통신상태", "이 행이 속한 (채널, 슬롯) 체인의 첫 관측 time-out 값 — 정상 재초기화는 3~7, 1~2 는 Table 16 밖(유실로 첫 행을 놓치면 낮게 보일 수 있다)"),
+    "chain_start_bad_rate_20": ("통신상태", "체인 첫 관측 time-out ≤2 인 행 비율, Msg 1·2 20건 중심창"),
+    "grid_dev_med_10": ("주기", "격자 편차(grid_dev_norm)의 최근 10개 중앙값 — RI_INTERVAL_BAD 의 창 버전"),
+    "grid_dev_rate_20": ("주기", "격자 편차 > 0.2 인 간격 비율, 20건 중심창"),
     # 위치
     "frame_rssi_spread": ("위치", "같은 MMSI·같은 프레임 위치 보고들의 RSSI 최대−최소(dB) — 두 자리 송신기는 세기도 갈린다"),
     "heading_rate":     ("위치", "† 직전 위치 보고 대비 선수(없으면 침로) 변화율(°/s)"),
@@ -364,6 +369,7 @@ XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
         ("timeout_hi_all", "그 배 전체 비율"),
         ("slots_in_frame", "홍수 프레임은 룰이 제외"),
         ("mt_pos", "SOTDMA 위치 보고만"),
+        ("chain_start_timeout", "체인 첫 관측 time-out(1~2 면 Table 16 밖 재초기화)"), ("chain_start_bad_rate_20", "그 비율 창"),
     ],
     "RI_DIST_BAD": [
         ("speed", "공칭 주기를 정하는 SOG"),
@@ -429,16 +435,19 @@ XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
         ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
         ("grid_dev_norm", "정수배 격자에서 벗어난 정도 — 룰의 판정 축"), ("k_multiple", "몇 배 격자 근처인가"),
         ("dt_cv_20", "격자 밖 간격이 일정하면 설정"),
+        ("grid_dev_med_10", "격자 편차 최근 10개 중앙값 — 유실로 생긴 한 행의 편차와 가른다"), ("grid_dev_rate_20", "격자 밖 간격 비율 창"),
     ],
     "TIMEOUT_NOT_DECREMENTED": [
         ("slot_timeout", "time-out 값"), ("to_chain_err", "같은 슬롯 직전 사용 대비 감소 오차 — 룰의 판정 축"),
         ("to_chain_err_rate_40", "그 오차 비율 창"), ("timeout_hi_40", "time-out 분포(분포 기반 짝 코드의 축)"),
         ("mt_pos", "SOTDMA 위치 보고만"),
+        ("chain_start_timeout", "재초기화 값 1~2(OUT_OF_RANGE)와 가르는 축 — 안 줄이는 배는 3~7 에서 시작"),
     ],
     "TIMEOUT_REINIT_OUT_OF_RANGE": [
         ("slot_timeout", "time-out 값"), ("to_reinit_bad", "재초기화 값이 3~7 밖 — 룰의 판정 축"),
         ("to_chain_err_rate_40", "체인 오차 비율 창"), ("timeout_hi_40", "time-out ≥3 비율 창"),
         ("timeout_hi_all", "그 배 전체 비율"),
+        ("chain_start_timeout", "체인 첫 관측 time-out(1~2 면 Table 16 밖 재초기화)"), ("chain_start_bad_rate_20", "그 비율 창"),
     ],
     "SLOT_NUM_MISMATCH": [
         ("slot_timeout", "2·4·6 행만 sub message 가 슬롯 번호"), ("sub_message", "보고한 슬롯"),
@@ -458,7 +467,8 @@ XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
         ("slot_timeout", "time-out 값"),
     ],
     "FATDMA_INTRUSION": [
-        ("is_reserved_fatdma", "기지국 Msg 20 예약 슬롯인가 — 룰의 판정 축"), ("slot_occupancy_n", "같은 슬롯에서 들린 국 수"),
+        ("is_reserved_fatdma", "정식 기지국 Msg 20 예약 슬롯인가 — 룰의 판정 축"),
+        ("is_reserved_fatdma_any", "구간 안 정식 국 예약 배치(유실된 Msg 20 프레임도 덮음)"), ("slot_occupancy_n", "같은 슬롯에서 들린 국 수"),
         ("slot_owned_by_other", "선박 점유와 가르는 축"), ("mt_pos", "위치 보고만"), ("slot_timeout", "time-out 값"),
     ],
 }
@@ -852,7 +862,9 @@ def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
            "promise_keep_rate_20", "promise_kept_next", "slot_num_mismatch", "slot_num_delta",
            "slot_num_mismatch_rate", "resel_dev_ni", "slot_occupancy_n", "slot_owned_by_other",
            "owned_dist_km", "slot_promised_by_other", "is_reserved_fatdma", "frame_rssi_spread",
-           "heading_rate", "track_bend_deg", "snr_resid", "snr_resid_mean_1h", "snr_resid_mean_24h"]
+           "heading_rate", "track_bend_deg", "snr_resid", "snr_resid_mean_1h", "snr_resid_mean_24h",
+           # 2026-10-09 A2 3회차 — 오답 분석(CHANGES §3)에서 나온 창·체인·정식 국 버전
+           "is_reserved_fatdma_any", "chain_start_timeout", "chain_start_bad_rate_20", "grid_dev_med_10", "grid_dev_rate_20"]
     for c in new:
         F[c] = np.nan
     if "status" in V.columns:
@@ -883,6 +895,10 @@ def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
         mean20 = _roll_by(dt, key, 20, "mean", 10)
         std20 = _roll_by(dt, key, 20, "std", 10)
         F.loc[pos.index, "dt_cv_20"] = (std20 / mean20.replace(0, np.nan)).to_numpy()
+        gdev = pd.Series(F.loc[pos.index, "grid_dev_norm"].to_numpy(), index=pos.index)
+        F.loc[pos.index, "grid_dev_med_10"] = _roll_by(gdev, key, 10, "median", 5).to_numpy()
+        gbad = pd.Series(np.where(gdev.notna(), (gdev > 0.2).astype(float), np.nan), index=pos.index)
+        F.loc[pos.index, "grid_dev_rate_20"] = _roll_by(gbad, key, 20, "mean", 10, center=True).to_numpy()
 
     # ── 통신상태 (SOTDMA Msg 1·2, time-out 있는 행, A/B 채널)
     S = V[V.msg_type.isin((1, 2)) & V.slot_timeout.notna() & V.vsi_slot.notna()
@@ -904,6 +920,14 @@ def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
         bad = bad.reindex(S.index)                  # S 는 (mmsi, vsi_time) 순서 — 창은 그 순서로
         F.loc[S.index, "to_chain_err_rate_40"] = S.assign(b=bad).groupby("mmsi")["b"].transform(
             lambda x: x.rolling(40, min_periods=10, center=True).mean()).to_numpy()
+        # 체인 첫 관측 time-out — 새 체인 = 같은 (채널, 슬롯)의 첫 행, 이전 time-out 이 덮지 못한 뒤의 재사용, 또는 재초기화(증가)
+        start = to_prev.isna() | ~live | reinit
+        chain_id = start.cumsum()
+        cst = Ss.groupby(chain_id)["to"].transform("first").astype(float)
+        F.loc[Ss.index, "chain_start_timeout"] = cst.to_numpy()
+        cbad = (cst <= 2).astype(float).reindex(S.index)
+        F.loc[S.index, "chain_start_bad_rate_20"] = S.assign(b=cbad).groupby("mmsi")["b"].transform(
+            lambda x: x.rolling(20, min_periods=5, center=True).mean()).to_numpy()
 
         # 예고 이행 — time-out 0 의 sub message = 다음 송신 슬롯까지의 offset (ITU-R M.1371 §3.3.7.2.2)
         ann = S[(S.to == 0) & S.sub_message.notna() & (S.sub_message > 0)]
@@ -996,7 +1020,13 @@ def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
             m20 = m20[m20.channel.isin(("A", "B"))]
             if "site_id" in m20.columns:
                 m20 = m20[m20.site_id == site]
+            # 정식 국만 — 선박 형식 MMSI(UNAUTH_RESERVATION)·목록 밖 국의 Msg 20 은 생성기가 예약으로 존중하지 않는다
+            # (2026-10-09 오답 분석: 그 Msg 20 까지 펼치면 정상 위치 보고 2.2% 가 "예약 자리"로 잘못 표시됐다)
+            legit = ctx.get("_legit_stations") if ctx else None
+            if legit:
+                m20 = m20[m20.mmsi.isin(legit)]
             res = []
+            res_any = set()
             for r in m20.itertuples(index=False):
                 base_slot = r.vsi_slot
                 if pd.isna(base_slot):
@@ -1011,15 +1041,22 @@ def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
                     tmo = 0 if pd.isna(tmo) else int(tmo)
                     reps = range(0, 2250, inc) if inc > 0 else (0,)
                     slots = {(start + k_ + j) % 2250 for k_ in reps for j in range(int(n_))}
+                    res_any.update((r.channel, sl) for sl in slots)
                     for t in range(0, tmo + 1):
                         fr = r.frame + pd.Timedelta(minutes=t)
                         res.extend((r.channel, sl, fr) for sl in slots)
             F.loc[Q.index, "is_reserved_fatdma"] = 0.0
+            F.loc[Q.index, "is_reserved_fatdma_any"] = 0.0
             if res:
                 R_ = pd.DataFrame(res, columns=["channel", "vsi_slot", "frame"]).drop_duplicates()
                 m = rows.merge(R_, on=["channel", "vsi_slot", "frame"])
                 if len(m):
                     F.loc[m.r_i.unique(), "is_reserved_fatdma"] = 1.0
+            if res_any:
+                RA = pd.DataFrame(sorted(res_any), columns=["channel", "vsi_slot"])
+                m = rows.merge(RA, on=["channel", "vsi_slot"])
+                if len(m):
+                    F.loc[m.r_i.unique(), "is_reserved_fatdma_any"] = 1.0
 
     # ── 위치: 같은 프레임 세기 폭, 선수 변화율, 꺾임각
     if len(P):
@@ -1299,6 +1336,9 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
         F.loc[pos.index, "nominal_ratio"] = (dtp / nominal).to_numpy()
 
     # ── 2026-10-08 ML 통합 §2 새 후보 (Table 1 전체·통신상태 대조·점유·위치·SNR 잔차)
+    if wl is not None and len(wl):
+        ctx = dict(ctx or {})
+        ctx["_legit_stations"] = set(int(m) for m in wl.mmsi)      # FATDMA 예약 feature 가 정식 국 Msg 20 만 펼치게
     _extra_features(F, V, ctx, site, site_xy, pos, P)
 
     # ── 정리: bool → 0/1, † 열 log1p, 정의 순서
