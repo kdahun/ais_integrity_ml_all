@@ -38,6 +38,8 @@ main{display:grid;grid-template-columns:380px 1fr;gap:0;min-height:calc(100vh - 
 .pill.promote{background:var(--ok);color:#fff}
 .pill.reject{background:var(--card2);color:var(--no);border:1px solid var(--no)}
 .pill.hold{background:var(--card2);color:var(--hold);border:1px dashed var(--hold)}
+.pill.viol{background:color-mix(in srgb, var(--no) 18%, transparent);color:var(--no);border:1px solid var(--no)}   /* 2026-10-09 갈래(kind) — 위반 갈래 */
+tr.nonviol td{color:var(--ink2);font-style:italic}                                                                  /* 위반 아닌 갈래(환경성 유실·미상·대조 불가) */
 #detail{padding:18px 24px;overflow-y:auto;max-height:calc(100vh - 60px)}
 h2{font-size:16.5px;margin:14px 0 6px}
 h3{font-size:14px;margin:16px 0 5px;color:var(--ink2)}
@@ -515,10 +517,10 @@ async function showCompare(version,method){
   const C=await r.json();
   const vbtn=["G","R"].map(v=>`<button class="vtab ${v===CMPVER?"on":""}" onclick="showCompare('${v}')">버전 ${v} — ${VERDESC[v]}</button>`).join('');
   const nCodes=C.ready?[...new Set(C.rows.map(r=>r.code))].length:null;
-  let html=`<h2>📊 모델 성능 — 룰 · XGBoost · kNN${nCodes?` <span class="hint">(${nCodes}코드 = 위협 엔진 ${(C.meta&&C.meta.threat_codes||[]).length||19} + 동결 룰베이스 ${(C.meta&&C.meta.rule_codes||[]).length})</span>`:''}</h2>
+  let html=`<h2>📊 모델 성능 — 룰 · XGBoost · kNN${nCodes?` <span class="hint">(${nCodes}코드 = 위협 엔진 ${(C.meta&&C.meta.threat_codes||[]).length||nCodes}${(C.meta&&C.meta.rule_codes||[]).length?` + 동결 룰베이스 ${C.meta.rule_codes.length}`:' · 2026-10-09 재정의, 동결 룰베이스 EVENT9 는 참고 열'})</span>`:''}</h2>
     <div style="margin:6px 0 4px">${vbtn}</div>
     ${C.band?`<div class="band"><b>${C.band.text}</b>${C.band.eval_groups?` · 평가 무리 ${C.band.eval_groups.join('+')} (항적 가족 단위, 평가 가족 ${C.band.group_eval_share!=null?Math.round(C.band.group_eval_share*100)+'%':'?'} · 배 ${fmt(C.band.eval_ships)}/${fmt(C.band.eval_ships_in_table)})`:''}</div>`:''}
-    <p class="hint">두 버전은 <b>같은 feature·같은 학습 데이터${C.band?' ('+C.band.train+')':''}</b>를 쓰고 정답 종류만 다릅니다. 채점은 두 버전 모두 <b>평가 데이터${C.band?' ('+C.band.eval+')':''}의 생성기 정답</b> — 메시지 단위·수신 행 기준. 평가표에 학습쪽 항적 가족이 섞여 있으면 정식 점수는 평가 무리만이고, 같은 예측을 전체 배로 집계한 값(외운 몫 대조)은 F1 칸 아래 작은 글씨. 룰은 학습하지 않으므로 두 버전에 같은 값입니다. 룰베이스 코드(RI_*·SLOT_NUM_*·TIMEOUT_*·INTRUSION_OFFENSE·FATDMA_INTRUSION)의 "룰"은 <b>동결 룰베이스 엔진</b> 판정이고, 그 코드는 룰이 판정을 보류한 행(hold)을 채점에서 뺍니다.</p>`;
+    <p class="hint">두 버전은 <b>같은 feature·같은 학습 데이터${C.band?' ('+C.band.train+')':''}</b>를 쓰고 정답 종류만 다릅니다. 채점은 두 버전 모두 <b>평가 데이터${C.band?' ('+C.band.eval+')':''}의 생성기 정답</b> — 메시지 단위·수신 행 기준. 평가표에 학습쪽 항적 가족이 섞여 있으면 정식 점수는 평가 무리만이고, 같은 예측을 전체 배로 집계한 값(외운 몫 대조)은 F1 칸 아래 작은 글씨. 룰은 학습하지 않으므로 두 버전에 같은 값입니다. "룰"은 <b>위협 엔진(15코드)</b> 판정입니다. 동결 룰베이스 코드가 표에 있으면(옛 결과) 그 "룰"은 동결 룰베이스 엔진 판정이고 판정 보류 행(hold)을 채점에서 뺍니다 — hold 가 있는 코드는 F1 칸 아래 작은 글씨로 다른 쪽 값을 나란히 둡니다. 코드별 F1 이 정식이고, <b>속성(갈래)별 F1</b> 은 아래 참고 표입니다.</p>`;
   if(!C.ready){
     html+=`<div class="sum"><b>${C.message}</b><br><span class="hint">PowerShell 에서 저장소 폴더 기준으로 위에서부터 차례로 — 자세한 설명은 docs/datagen/2026-10-01-model-compare-RUN.md</span>
       <pre class="cmds">${C.commands.join('\n')}</pre></div>`;
@@ -531,7 +533,7 @@ async function showCompare(version,method){
   }
   html+=`<h2>🗺 버전 ${CMPVER} kNN 지도 <span class="hint">(홈 ${C.home} — ○ 점 색 = 이 버전 kNN 의 평가 데이터 판정)</span></h2><div id="cmpMap">`
     +(C.map_ready?'<p class="hint">지도를 불러오는 중…</p>':`<p class="hint">아직 학습·평가 전 — 지도가 없습니다 (<code>train_knn.py --eval-table …</code> 실행 후 새로고침).</p>`)+`</div>`;
-  if(C.ready)html+=compareTable(C)+featureTable(C)+fidelityTable(C)+knownBad(C);
+  if(C.ready)html+=compareTable(C)+kindTable(C)+featureTable(C)+fidelityTable(C)+knownBad(C);
   $('#detail').innerHTML=html;
   if(C.map_ready)drawCompareMap(C.home);
 }
@@ -555,8 +557,20 @@ function compareTable(C){
       if(r.all_ships)sub+=`<br><span class="hint" title="같은 예측을 전체 배(학습쪽 가족 포함)로 집계 — 참고(외운 몫), 조정에 쓰지 않음 (TP ${r.all_ships.tp} · FP ${r.all_ships.fp} · FN ${r.all_ships.fn})">전체배 ${pct(r.all_ships.f1)}</span>`;
       return `<td>${pct(r.accuracy)}</td><td>${pct(r.precision)}</td><td>${pct(r.recall)}</td><td class="f1${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}${r.n_hold?' · hold '+(r.hold_policy==='exclude'?'제외':'포함')+' '+fmt(r.n_hold)+'행':''}">${pct(r.f1)}${sub}</td>`;}).join('')+`</tr>`;}).join('');
   return `<h2>코드별 지표 (버전 ${CMPVER}, %)</h2>
-    <p class="hint">칸 색 = 그 코드에서 F1 이 가장 높은 모델. F1 칸에 마우스를 올리면 TP·FP·FN. <b>*정확도는 참고용</b> — 위반 행이 드물어 "전부 정상"이라고만 해도 99% 가 넘습니다. 비교는 F1 로 하세요(합격선 F1 ≥ 85%). "학습 불가" = 학습 데이터에 그 코드 양성이 너무 적어 모델을 만들지 않음. 룰베이스 코드의 hold 행(룰이 다음 프레임을 못 들어 판정 보류, R1-2 는 행의 약 85%)은 <b>룰·버전 R 채점에서 제외</b>, 버전 G 는 포함이 기본이며 다른 쪽 값을 작은 글씨로 나란히 둡니다(코디네이터 잠정 — 사용자 확정 필요).</p>
+    <p class="hint">칸 색 = 그 코드에서 F1 이 가장 높은 모델. F1 칸에 마우스를 올리면 TP·FP·FN. <b>*정확도는 참고용</b> — 위반 행이 드물어 "전부 정상"이라고만 해도 99% 가 넘습니다. 비교는 F1 로 하세요(목표 F1 ≥ 90, 합격선 85). "학습 불가" = 학습 데이터에 그 코드 양성이 너무 적어 모델을 만들지 않음. hold 행(동결 룰베이스가 다음 프레임을 못 들어 판정 보류한 행)이 있는 코드는 <b>룰·버전 R 채점에서 제외</b>, 버전 G 는 포함이 기본이며 다른 쪽 값을 작은 글씨로 나란히 둡니다(코디네이터 잠정 — 사용자 확정 필요). 15코드(2026-10-09)에는 hold 코드가 없어 이 표시는 비어 있습니다.</p>
     <div style="overflow-x:auto"><table class="cmp"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+// 속성(갈래)별 F1 — 참고 표 (2026-10-09 A2 §0). 정답 갈래 = truth_<속성>, 판정 갈래 = 룰의 rule_<속성>(ML 은 코드만 예측하므로 룰 것을 빌림).
+// REPORT_RATE_SLOW 의 ENV_LOSS·UNKNOWN 은 위반이 아니라 갈래 열끼리만 대조(코드 플래그와 무관).
+function kindTable(C){
+  const K=C.kind_rows||[];if(!K.length)return '';
+  const by={};K.forEach(r=>{const k=r.code+'|'+r.attr+'|'+r.kind;(by[k]=by[k]||{code:r.code,attr:r.attr,kind:r.kind,nonviol:r.nonviolation,n_true:r.n_true,pos_ships:r.pos_ships,m:{}}).m[r.model]=r;});
+  const rows=Object.values(by).map(r=>`<tr class="${r.nonviol?'nonviol':''}"><td style="text-align:left"><b>${r.code}</b></td><td style="text-align:left">${r.attr} = <b>${r.kind}</b>${r.nonviol?' <span class="pill pending" title="위반 아닌 갈래 — 갈래 열끼리만 대조">위반 아님</span>':''}</td><td>${fmt(r.n_true)}</td><td>${r.pos_ships}</td>`
+    +MODELS.map(([k])=>{const x=r.m[k];return x?`<td class="f1" title="TP ${x.tp} · FP ${x.fp} · FN ${x.fn} · 예측 ${x.n_pred}">${pct(x.f1)}</td>`:'<td class="untrained">—</td>';}).join('')+`</tr>`).join('');
+  return `<h2>속성(갈래)별 F1 <span class="hint">(참고 — 정식은 위 코드별 F1 · 버전 ${CMPVER}, %)</span></h2>
+    <p class="hint">코드 안의 갈래(kind)끼리 대조한 F1. 판정 갈래는 룰의 속성 열(XGBoost·kNN 은 코드만 예측하므로 룰 것을 빌림), 정답 갈래는 생성기 라벨. "위반 아님" 갈래(환경성 유실·미상·대조 불가)는 코드 플래그와 무관하게 갈래 열끼리만 맞춘 값입니다. 양성 배 20척 미만은 거칠게 읽힙니다.</p>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th style="text-align:left">코드</th><th style="text-align:left">갈래</th><th>정답 행</th><th>정답 배</th>${MODELS.map(([k,l])=>`<th>${l} F1</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function featureTable(C){

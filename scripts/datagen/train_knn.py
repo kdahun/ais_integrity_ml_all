@@ -77,9 +77,43 @@ def load_engine(home: Path) -> Engine:
 
 
 def judge(eng: Engine, rows: pd.DataFrame) -> pd.DataFrame:
-    """엔진 판정을 덩어리로 — 반환은 rows 와 같은 index, 코드별 0/1·p_·is_unknown."""
+    """엔진 판정을 덩어리로 — 반환은 rows 와 같은 index, 코드별 0/1·p_·is_unknown.
+
+    홈의 gate.json 에 `per_code`(코드별 관문, 2026-10-09 A2 (b)-5)가 있으면 엔진 판정 뒤 여기서 코드별로 다시 자른다 —
+    엔진 본체(`engines/knn/classify.Engine.judge`)는 그대로다(공통 관문만 안다)."""
     parts = [eng.judge(rows.iloc[s:s + CHUNK]) for s in range(0, len(rows), CHUNK)]
-    return pd.concat(parts) if parts else pd.DataFrame()
+    out = pd.concat(parts) if parts else pd.DataFrame()
+    return apply_code_gate(out, eng) if len(out) else out
+
+
+def apply_code_gate(out: pd.DataFrame, eng: Engine) -> pd.DataFrame:
+    """코드별 관문 후처리 — gate.json 의 `per_code` {코드: 거리 상한}. 코드 c 의 양성은 `p_c ≥ 임계 & 평균 거리 ≤ 관문_c`.
+    관문_c = max(공통 관문, valid 의 그 코드 양성 행 평균 거리 p99) — 참조 정상 구름에서 멀어도 그 코드 참조 가까이면 Unknown 으로 버리지
+    않는다(어제 ds_011 SLOT_FLOOD 홍수 배 2척 99% Unknown 의 처방). 행의 is_unknown = 공통 관문 밖이고 어느 코드 양성도 아님."""
+    pc = (eng.gate or {}).get("per_code")
+    if not pc:
+        return out
+    score = out["gate_score"].to_numpy()
+    base_unk = score > float(eng.gate["threshold"])
+    any_pos = np.zeros(len(out), bool)
+    for c in eng.label_cols:
+        t = eng.thresholds.get(c, {}).get("threshold", 0.5)
+        g = float(pc.get(c, eng.gate["threshold"]))
+        pred = (out[f"p_{c}"].to_numpy() >= t) & ~(score > g)
+        out[c] = pred.astype("int8")
+        any_pos |= pred
+    out["is_unknown"] = base_unk & ~any_pos
+    out["verdict"] = np.where(out["is_unknown"], "UNKNOWN", np.where(any_pos, "VIOLATION", "NORMAL"))
+    return out
+
+
+def code_gates(sv: np.ndarray, yv: np.ndarray, codes: list[str], gate: float, pct: float) -> dict:
+    """코드별 관문 = max(공통 관문, valid 양성 행(그 코드) 평균 거리 p{pct}). 양성이 없으면 공통 관문."""
+    out = {}
+    for j, c in enumerate(codes):
+        pos = yv[:, j] > 0
+        out[c] = float(max(gate, np.percentile(sv[pos], pct))) if pos.any() else float(gate)
+    return out
 
 
 def _probs(pre, nn, ref_y: np.ndarray, rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -192,7 +226,7 @@ def make_nn(metric: str, k: int):
 
 def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
           min_pos: int = 30, k: int = K, metric: str = "euclidean", gate_pct: float = GATE_PCT,
-          refit_all: bool = False) -> None:
+          refit_all: bool = False, code_gate: bool = False) -> None:
     codes = [c for c in cfg["codes"] if f"y_{target}__{c}" in T.columns]
     if len(codes) < len(cfg["codes"]):
         print(f"  ⚠ 표에 정답 열이 없는 코드 {[c for c in cfg['codes'] if c not in codes]} — 뺀다")
@@ -229,6 +263,9 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     gate = float(np.percentile(sv[normal_v], gate_pct)) if normal_v.any() else float("inf")
     n_cal = int(normal_v.sum())
     unk_valid = float((sv > gate).mean())
+    per_code = code_gates(sv, yv, codes, gate, gate_pct) if code_gate else None
+    if per_code:
+        print("  [코드별 관문] " + " · ".join(f"{c} {g:.3f}" for c, g in per_code.items() if g > gate + 1e-9) or "  [코드별 관문] 공통 관문과 같음")
     refit = None
     if refit_all:
         # 코디네이터 2026-10-09: 최종 참조는 824 가족 전부 — 임계·게이트는 위 train/valid 로 정한 값을 그대로 두고 참조만 train+valid 로 다시 만든다
@@ -254,13 +291,13 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
         json.dumps(thresholds, ensure_ascii=False, indent=2), encoding="utf-8")
     (home / "artifacts" / "gate.json").write_text(json.dumps(
         {"threshold": gate, "percentile": gate_pct, "n_calibration": n_cal, "valid_unknown_rate": unk_valid,
-         "k": k, "metric": metric},
+         "k": k, "metric": metric, **({"per_code": per_code} if per_code else {})},
         indent=2), encoding="utf-8")
     (home / "artifacts" / "model_version.json").write_text(json.dumps(
         {"version": 1, "kind": "datagen", "target": target}, indent=2), encoding="utf-8")
     (home / "shared" / "train_meta.json").write_text(json.dumps({
         "feature_cols": feats, "target": target, "version": VERSION_OF[target],
-        "table": table_name, "codes": list(codes), "k": k, "metric": metric, "gate_pct": gate_pct, "pos_cap": POS_CAP,
+        "table": table_name, "codes": list(codes), "k": k, "metric": metric, "gate_pct": gate_pct, "code_gate": bool(per_code), "pos_cap": POS_CAP,
         "normal_cap": NORMAL_CAP, "min_pos": min_pos, "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "feature_selection": (cfg.get("selection") or {}).get("meta"),
         "hold_policy": "exclude" if target == "rule" else "include",
@@ -341,6 +378,8 @@ def main() -> int:
     ap.add_argument("--gate-pct", type=float, default=GATE_PCT, help="Unknown 게이트 백분위(기본 99)")
     ap.add_argument("--refit-all", action="store_true",
                     help="임계·게이트를 train/valid 로 정한 뒤 참조를 train+valid(전 가족)로 다시 만든다 (코디네이터 2026-10-09)")
+    ap.add_argument("--code-gate", action="store_true",
+                    help="코드별 Unknown 관문(valid 그 코드 양성 행 거리 p99, 공통 관문보다 작지 않게) — 2026-10-09 A2 (b)-5, OOF 로 채택 결정")
     a = ap.parse_args()
 
     ver = VERSION_OF[a.target]
@@ -349,7 +388,8 @@ def main() -> int:
     if not a.map_only:
         T = pd.read_parquet(a.table)
         print(f"버전 {ver} · 표 {a.table.name} {T.shape} → 홈 {home}")
-        train(T, a.target, home, cfg, a.table.name, a.min_pos, k=a.k, metric=a.metric, gate_pct=a.gate_pct, refit_all=a.refit_all)
+        train(T, a.target, home, cfg, a.table.name, a.min_pos, k=a.k, metric=a.metric, gate_pct=a.gate_pct, refit_all=a.refit_all,
+              code_gate=a.code_gate)
     if a.eval_table:
         E = pd.read_parquet(a.eval_table)
         build_map(home, E, a.eval_table.name)

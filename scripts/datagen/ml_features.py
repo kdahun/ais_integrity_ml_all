@@ -230,7 +230,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "assign_window":    ("주기", "Msg 16 할당 구간(Msg 2 행·그 다음 행)인가 — 지정 주기 면제"),
     "nominal_alt_match": ("주기", "직전 간격이 자기 공칭이 아닌 다른 Table 1 주기(180·10·6·3⅓·2, ±20%)에 맞는가 — 과속 정의"),
     "fast_step":        ("주기", "몇 단계 빠른 주기에 맞는가(0 정상, 1 한 단계, 2 두 단계…)"),
-    "dt_lt2_rate_60":   ("주기", "위치 보고 간격 < 2 s 비율, 60건 중심창(SLOT_FLOOD 경계)"),
+    "dt_lt2_rate_60":   ("주기", "위치 보고 간격 < 1.6 s(2 s − 지터 여유 20%) 비율, 60건 중심창(SLOT_FLOOD 경계, 룰 flood_dt_lo 와 같다)"),
     # 위치 (§5-4)
     "jump_allowed_m":   ("위치", "† 허용 거리 = v_max × Δt × 1.2 + ε_pos(20/100 m, 정지 신고 배는 300 m)"),
     "jump_actual_m":    ("위치", "† 직전 유효 좌표 보고와의 실제 이동 거리(m)"),
@@ -1250,7 +1250,7 @@ def _redesign_features(F: pd.DataFrame, df: pd.DataFrame, V: pd.DataFrame, ctx: 
         F.loc[d.index, "assign_window"] = ((d.msg_type == 2) | (d.groupby("_key")["msg_type"].shift() == 2)).astype(float).to_numpy()
         F.loc[d.index, "nominal_alt_match"] = d.alt_match.astype(float).to_numpy()
         F.loc[d.index, "fast_step"] = d.fast_step.astype(float).to_numpy()
-        lt2 = pd.Series(np.where(d.dt.notna(), (d.dt < thr["flood_dt_s"]).astype(float), np.nan), index=d.index)
+        lt2 = pd.Series(np.where(d.dt.notna(), (d.dt < R.flood_dt_lo(thr)).astype(float), np.nan), index=d.index)   # 룰과 같은 경계 1.6 s (12-4)
         F.loc[d.index, "dt_lt2_rate_60"] = R._roll(lt2, d._key, thr["flood_window"]).to_numpy()
         # 채널 쌍 (§5-1)
         dc = d[d.channel.isin(("A", "B"))]

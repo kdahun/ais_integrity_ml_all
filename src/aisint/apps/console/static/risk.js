@@ -8,7 +8,7 @@ const rfmt=n=>n==null?'–':Number(n).toLocaleString('ko-KR');
 const rpct=v=>v==null?'–':(v*100).toFixed(1)+'%';
 const rnum=(v,d=1)=>v==null?'–':Number(v).toFixed(d);
 let RS=null;                                   // /api/risk_state
-const RM={dataset:'ds_008',site:null,date:'all',grid:1,hour:'all',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
+const RM={dataset:'ds_015',site:null,date:'all',grid:1,hour:'all',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
   mode:'hour',win:10,minute:null,ships:true,alpha:0.55,selShip:null,causeX:'site_ships'};   // 후속: 시간/분 모드·창(분)·분 번호·배 점·칸 진하기·선택 배·원인 x
 let RMD=null, RSC=null, RCELL=null;            // 칸 집계 · 산점도 · 칸 상세
 let RSEL=null;                                 // 산점도 영역 선택 {cells:Set('ix,iy'), hours:Set}
@@ -26,7 +26,7 @@ let RPLAY=null;                                // 재생 타이머
 const VIEW={lat:35.08,lon:129.05,z:11};
 const MAPS={};                                 // side → {cv, ctx, W, H}
 const TILES=new Map();                         // 타일 이미지 캐시
-const RT={judge:'any',threat:'all',code:'all',pmin:'',pmax:'',date:'all',hour:'all',diff:false,unrev:false,sort:'hour_s',desc:true,page:1,size:50,mmsi:null,cells:null,hours:null};
+const RT={judge:'any',threat:'all',code:'all',kind:'all',pmin:'',pmax:'',date:'all',hour:'all',diff:false,unrev:false,sort:'hour_s',desc:true,page:1,size:50,mmsi:null,cells:null,hours:null};
 let RTD=null;
 // 주소 #risk?dataset=real · #summary?dataset=real — 처음 열 데이터 벌
 {const q=new URLSearchParams((location.hash.split('?')[1])||'');const d=q.get('dataset');if(d){RM.dataset=d;}
@@ -131,7 +131,7 @@ function renderRiskControls(){
   const lL=Object.entries(RS.layers_l).map(([k,v])=>`<option value="${k}" ${k===RM.layerL?'selected':''}>${v.label}</option>`).join('');
   const lR=Object.entries(RS.layers_r).filter(([k])=>ds.has_truth||!['fp','fn'].includes(k)).map(([k,v])=>`<option value="${k}" ${k===RM.layerR?'selected':''}>${v.label}</option>`).join('');
   const judges=Object.entries(RS.judges).filter(([k])=>ds.has_truth||k!=='truth').map(([k,v])=>`<option value="${k}" ${k===RM.judge?'selected':''}>${v}</option>`).join('');
-  const filt=[['all','전체'],...RS.threats.filter(t=>t.codes.length).map(t=>['T'+t.rank,`위협 ${t.rank} ${t.title} (${t.impact})`]),...RS.codes.map(c=>[c.code,c.code+(c.provisional?' ·잠정':'')])]
+  const filt=[['all','전체'],...RS.threats.filter(t=>t.codes.length).map(t=>['T'+t.rank,`위협 ${t.rank} ${t.title} (${t.impact})`]),...RS.codes.flatMap(c=>[[c.code,c.code+(c.provisional?' ·잠정':'')],...kindOptions(c.code)])]
     .map(([k,l])=>`<option value="${k}" ${k===RM.filter?'selected':''}>${l}</option>`).join('');
   const hourOpts=['all',...Array.from({length:24},(_,i)=>i)].map(h=>`<option value="${h}" ${String(h)===String(RM.hour)?'selected':''}>${h==='all'?'전체 합산':String(h).padStart(2,'0')+'시'}</option>`).join('');
   RQ('#rkCtl').innerHTML=`<div class="rctl">
@@ -157,12 +157,18 @@ function setHour(v){RM.hour=(+v<0)?'all':String(+v);const s=RQ('#rkHourSel');if(
 async function reloadRisk(){await loadRiskMap(false);if(RM.mode==='min'){await enterMinuteMode(false);}else{loadShips();}loadScatter();loadRiskTable();loadCause();}
 function setAlpha(v){RM.alpha=Math.min(0.9,Math.max(0.2,+v));const e=RQ('#rkAlphaV');if(e)e.textContent=RM.alpha.toFixed(2);try{localStorage.setItem(ALPHA_KEY,String(RM.alpha));}catch(e){}drawRiskMaps();}
 
+// 실해역 배지(2026-10-09 A2 (d)-11·12-1): SPOOF_BASE_STATION 대조 불가(VDO 없음) · SPOOF_POSITION_RSSI A 경로 미적용 · UNAUTH_CONTROL_MSG 는 실해역도 판정
+function realBadges(codes){const m=RMD&&RMD.meta;if(!m||!m.real)return '';let s='';
+  if(codes.includes('SPOOF_BASE_STATION'))s+=` · <span class="pill pending" title="실해역 DB 에 VDO(자기 송신 기록)가 없어 사칭 대조가 불가 — 정식 국 ${m.sbs_vdo_na?m.sbs_vdo_na.stations:'?'}곳 ${m.sbs_vdo_na?rfmt(m.sbs_vdo_na.rows):'?'}행">SPOOF_BASE_STATION 대조 불가(VDO 없음)</span>`;
+  if(codes.includes('SPOOF_POSITION_RSSI')&&m.pos_rssi_abs_path===false)s+=` · <span class="pill pending" title="실해역은 배별 세기 편차가 커서 (A) 24 h 절대 잔차 경로를 끄고 (B) 자기 중앙값 뺀 1 h 국소 경로만 적용 — 잠정(코디네이터 2026-10-09)">SPOOF_POSITION_RSSI A 경로 미적용</span>`;
+  if(codes.includes('UNAUTH_CONTROL_MSG'))s+=` · <span class="pill" title="선박 형식·목록 밖 주체 판정은 VDO 가 필요 없어 실해역에서도 판정·표시(결정 문서 §4)">UNAUTH_CONTROL_MSG 실해역 판정</span>`;
+  return s;}
 function riskBand(){
   const m=RMD.meta, st=RMD.settings, ds=RS.datasets[RM.dataset];
   const note=m.real?`<b>정답 없음 — 룰/ML 판정만.</b>`:`<b>생성기 RSSI·SNR 은 거리+잡음만 — 수신 상태 지도가 평평한 것이 정상.</b>`;
   const tiles=tilesOn()?` · 타일 ${tileUrl().split('/styles/')[1]||tileUrl()}`:' · <span style="color:var(--no)">타일 서버 없음 — 육지 격자만 회색</span>';
   RQ('#rkBand').innerHTML=`<div class="band">${note} 데이터 <b>${RMD.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 수신소 ${RM.site} · 행 ${rfmt(m.rows)}(위치 있는 행 ${rfmt(m.rows_with_pos)}) · 선박 ${rfmt(m.n_mmsi)}척(위치 ${rfmt(m.mmsi_with_pos)}) · 위치 조인율 ${rpct(m.latlon_rate_all)} (위치 메시지 ${rpct(m.latlon_rate_pos)})<br>
-    표 만든 시각 ${m.created} · 커밋 ${m.commit||'?'} · 예측 G ${m.preds&&m.preds.G?m.preds.G.created:'없음'} / R ${m.preds&&m.preds.R?m.preds.R.created:'없음'}${tiles}<br>
+    표 만든 시각 ${m.created} · 커밋 ${m.commit||'?'} · 예측 G ${m.preds&&m.preds.G?m.preds.G.created:'없음'} / R ${m.preds&&m.preds.R?m.preds.R.created:'없음'}${tiles} · <b>${m.code_scheme||'코드 '+(m.n_codes||'?')}</b>${m.real?realBadges(RS.codes.map(c=>c.code)):''}<br>
     ${RM.mode==='min'&&RWIN?`이번 보기(분 모드): <b>${minuteLabel()}</b> · 격자 ${RM.grid} km · 칸 ${rfmt(RWIN.cells.length)}(표본 부족 ${rfmt(RWIN.cells.filter(c=>c.thin).length)}) · 창 안 배 ${rfmt(RWIN.ships.length)}척 · 행 ${rfmt(RWIN.n_rows)} · 다시 그리기 ${RPERF.last==null?'–':RPERF.last.toFixed(1)+' ms'}(최대 ${RPERF.max.toFixed(1)} ms · ${RPERF.n}회, 서버 요청 0) · 요약표 ${rfmt(RMIN.n)}행 ${RMIN.bytes?(RMIN.bytes/1e6).toFixed(2)+' MB':''} ${RMIN.load_ms?Math.round(RMIN.load_ms)+' ms':''}<br><span class="hint">분 모드 = 배별 분 중앙값의 중앙값 → 칸 중앙값(칸 정의는 시간 모드와 같음 · 배 ${RS.settings.min_ships}척 미만 회색)</span>`
       :`이번 보기: ${RM.date==='all'?'전체 날짜':RM.date} · ${RM.hour==='all'?'전체 합산':RM.hour+'시'} · 격자 ${RM.grid} km · 칸 ${rfmt(RMD.n_cells)}(표본 부족 ${rfmt(RMD.cells.filter(c=>c.thin).length)}) · 배 ${rfmt(RMD.n_ships)}척 · 행 ${rfmt(RMD.n_rows)} · 집계 ${RMD.seconds}s`}
     ${RCAUSE&&RCAUSE.shares[RM.causeX].pos!=null?`<br>${causeHeadline()}`:''}${m.snr_fit?` · SNR 잔차 모델: 정상 배 ${m.snr_fit.normal_ships}척 잔차 중앙값 ${rnum(m.snr_fit.resid_med_normal,2)} dB`:''}</div>`;
@@ -287,6 +293,8 @@ function drawRiskMaps(){
       if(key==='unknown'&&RM.judge!=='knn')extra=' — kNN 판정기일 때만';
       if(key==='pos_effect')extra=` — <b>전체 기간 고정</b>(창을 움직여도 안 변함) · 배 ${RMD.pos_effect_n_ships}척`;
       if(RM.mode==='min'&&key!=='pos_effect')extra+=' · <b>분 모드 = 배별 분 중앙값의 중앙값</b>';
+      const K=filterKind();if(K&&side==='R')extra+=` · 갈래 <b>${K.attr}=${kindLabel(K.code,K.kind)}</b>${K.nonviol?' (<b>위반 아님</b> — 환경 지표·판정 불가. 위반 색이 아니라 "해당 갈래 배 비율")':''}`;
+      if(side==='R')extra+=realBadges(filterCodes());
       legend.innerHTML=`${LY.label} (${LY.desc})${extra} · 판정기 ${RS.judges[RM.judge]} ${RM.version} ${RM.filter!=='all'?'· 필터 '+RM.filter:''} · 진하기 ${RM.alpha.toFixed(2)}<br>`
         +(dom?`<span class="rsw" style="background:${lerpColor(SCALE[side][0],SCALE[side][1],0)}"></span>${LY.unit==='%'?rpct(side==='L'&&!LY.higher_is_worse?dom[1]:dom[0]):rnum(side==='L'&&!LY.higher_is_worse?dom[1]:dom[0],1)+' '+LY.unit}
             → <span class="rsw" style="background:${lerpColor(SCALE[side][0],SCALE[side][1],1)}"></span>${LY.unit==='%'?rpct(side==='L'&&!LY.higher_is_worse?dom[0]:dom[1]):rnum(side==='L'&&!LY.higher_is_worse?dom[0]:dom[1],1)+' '+LY.unit} (진할수록 나쁨)`:'값 없음')
@@ -360,7 +368,8 @@ function renderCell(d){
   const zx=L+15*hb;
   const svg2=`<svg viewBox="0 0 ${HW} ${HH}" role="img">${hbars}<line x1="${zx}" y1="8" x2="${zx}" y2="${HH-18}" stroke="var(--no)" stroke-dasharray="3,3"/><line x1="${L+(30-RS.settings.resid_x_db)/2*hb}" y1="8" x2="${L+(30-RS.settings.resid_x_db)/2*hb}" y2="${HH-18}" stroke="var(--accent)" stroke-dasharray="2,2"/>${hx}<text x="4" y="18" class="sub">배 수</text></svg>`;
   const pc=Object.entries(d.per_code).filter(([c,v])=>v.ships>0).sort((a,b)=>b[1].ships-a[1].ships);
-  const pcT=pc.length?`<table class="cmp"><thead><tr><th>코드</th><th>위반 배</th><th>행</th></tr></thead><tbody>${pc.map(([c,v])=>`<tr><td style="text-align:left">${c}${RS.codes.find(x=>x.code===c)?.provisional?' <span class="pill pending">잠정</span>':''}</td><td>${v.ships}</td><td>${rfmt(v.rows)}</td></tr>`).join('')}</tbody></table>`:'<p class="hint">이 필터·판정기로 위반 배 없음</p>';
+  const kindsOf=(c,v)=>v.kinds?Object.entries(v.kinds).map(([a,kk])=>Object.entries(kk).map(([kd,n])=>`<span class="pill ${(((RS.nonviol_kinds||{})[c]||[]).includes(kd))?'pending':'viol'}" title="${a} — ${kindLabel(c,kd)}">${kd} ${n}</span>`).join(' ')).join(' '):'';
+  const pcT=pc.length?`<table class="cmp"><thead><tr><th>코드</th><th>위반 배</th><th>행</th><th>갈래(행)</th></tr></thead><tbody>${pc.map(([c,v])=>`<tr><td style="text-align:left">${c}${RS.codes.find(x=>x.code===c)?.provisional?' <span class="pill pending">잠정</span>':''}</td><td>${v.ships}</td><td>${rfmt(v.rows)}</td><td style="text-align:left">${kindsOf(c,v)}</td></tr>`).join('')}</tbody></table>`:'<p class="hint">이 필터·판정기로 위반 배 없음</p>';
   // SNR 잔차 분포(배별 중앙값) — RSSI 잔차 분포와 같은 양식
   const h2=d.snr_resid_hist||{counts:[],n:0},hm2=Math.max(...h2.counts,1);
   const hbars2=h2.counts.map((v,i)=>`<rect class="bar" x="${L+i*hb}" y="${10+(HH-30)*(1-v/hm2)}" width="${hb-1}" height="${(HH-30)*v/hm2}"><title>${d.resid_hist.edges[i]}~${d.resid_hist.edges[i+1]} dB: ${v}척</title></rect>`).join('');
@@ -473,7 +482,7 @@ function exportSelCsv(){
 
 // ── ML 결과 표 (§e) ─────────────────────────────────────────────────
 function tableQuery(extra){
-  return rq({dataset:RM.dataset,version:RM.version,judge:RT.judge,threat:RT.threat,code:RT.code,p_min:RT.pmin,p_max:RT.pmax,date:RT.date,hour:RT.hour,grid:RM.grid,
+  return rq({dataset:RM.dataset,version:RM.version,judge:RT.judge,threat:RT.threat,code:RT.code,kind:RT.kind,p_min:RT.pmin,p_max:RT.pmax,date:RT.date,hour:RT.hour,grid:RM.grid,
     cell:RT.cells,hours:RT.hours,mmsi:RT.mmsi,diff_only:RT.diff,unreviewed_only:RT.unrev,sort:RT.sort,desc:RT.desc,page:RT.page,size:RT.size,...extra});
 }
 function exportTableCsv(){window.open('/api/risk_table?'+tableQuery({format:'csv',size:2000}),'_blank');}
@@ -484,7 +493,8 @@ async function loadRiskTable(){
   ctl.innerHTML=`<div class="rctl">
     <label>판정기 <select onchange="RT.judge=this.value;RT.page=1;loadRiskTable()">${opt([['any','아무거나 양성'],['rule','룰'],['xgb','XGBoost'],['knn','kNN'],...(ds.has_truth?[['truth','정답']]:[])],RT.judge)}</select></label>
     <label>위협 <select onchange="RT.threat=this.value;RT.page=1;loadRiskTable()">${opt([['all','전체'],...RS.threats.filter(t=>t.codes.length).map(t=>['T'+t.rank,`${t.rank} ${t.title}`])],RT.threat)}</select></label>
-    <label>코드 <select onchange="RT.code=this.value;RT.page=1;loadRiskTable()">${opt([['all','전체'],...RS.codes.map(c=>[c.code,c.code])],RT.code)}</select></label>
+    <label>코드 <select onchange="RT.code=this.value;RT.kind='all';RT.page=1;loadRiskTable()">${opt([['all','전체'],...RS.codes.map(c=>[c.code,c.code])],RT.code)}</select></label>
+    <label>갈래 <select onchange="RT.kind=this.value;RT.page=1;loadRiskTable()" title="코드의 속성(kind). 환경성 유실·미상·대조 불가는 위반이 아니며 이 필터를 걸었을 때만 표에 나온다">${opt([['all','전체'],...(RT.code==='all'?[]:Object.entries(((ds.kinds||{})[RT.code])||{}).flatMap(([a,l])=>l.map(kd=>[`${a}=${kd}`,`${a} = ${kindLabel(RT.code,kd)}`])))],RT.kind)}</select></label>
     <label>XGB 확률 <input type="number" step="0.05" min="0" max="1" value="${RT.pmin}" placeholder="0" style="width:58px" onchange="RT.pmin=this.value;RT.page=1;loadRiskTable()">~<input type="number" step="0.05" min="0" max="1" value="${RT.pmax}" placeholder="1" style="width:58px" onchange="RT.pmax=this.value;RT.page=1;loadRiskTable()"></label>
     <label>날짜 <select onchange="RT.date=this.value;RT.page=1;loadRiskTable()">${opt([['all','전체'],...(ds.days||[]).map(d=>[d,d])],RT.date)}</select></label>
     <label>시간 <select onchange="RT.hour=this.value;RT.page=1;loadRiskTable()">${opt([['all','전체'],...Array.from({length:24},(_,i)=>[i,String(i).padStart(2,'0')+'시'])],RT.hour)}</select></label>
@@ -496,18 +506,19 @@ async function loadRiskTable(){
   </div>`;
   box.innerHTML='<p class="hint">불러오는 중…</p>';
   try{RTD=await rget('/api/risk_table?'+tableQuery({}));}catch(e){box.innerHTML=`<p class="hint">${e.message}</p>`;return;}
-  const cols=[['hour_s','시간대'],['mmsi','mmsi'],['code','코드'],['threat','위협'],['impact','등급'],['rule','룰'],['xgb_p','XGB 확률'],['knn_p','kNN 투표'],['unk','Unknown'],...(RTD.has_truth?[['truth','정답']]:[]),['site_id','수신소'],['cell','칸'],['snr_med','SNR 중앙'],['resid_med','RSSI 잔차'],['snr_resid_med','SNR 잔차'],['n_rows','행'],['score','우선 처리 점수'],['review','확인']];
+  const cols=[['hour_s','시간대'],['mmsi','mmsi'],['code','코드'],['kind','갈래'],['threat','위협'],['impact','등급'],['rule','룰'],['xgb_p','XGB 확률'],['knn_p','kNN 투표'],['unk','Unknown'],...(RTD.has_truth?[['truth','정답']]:[]),['site_id','수신소'],['cell','칸'],['snr_med','SNR 중앙'],['resid_med','RSSI 잔차'],['snr_resid_med','SNR 잔차'],['n_rows','행'],['score','우선 처리 점수'],['review','확인']];
   const th=cols.map(([k,l])=>`<th ${['hour_s','mmsi','code','xgb_p','knn_p','snr_med','resid_med','snr_resid_med','n_rows','unk'].includes(k)?`class="clickable" onclick="RT.sort='${k}';RT.desc=RT.sort==='${k}'?!RT.desc:true;loadRiskTable()"`:''}>${l}${RT.sort===k?(RT.desc?' ▼':' ▲'):''}</th>`).join('');
   const yn=(v,p)=>v==null?'–':v?`<b style="color:var(--pos)">위반</b>${p!=null?' '+rnum(p,2):''}`:`<span class="hint">정상${p!=null?' '+rnum(p,2):''}</span>`;
   const rows=RTD.rows.map(r=>{const prov=RS.codes.find(c=>c.code===r.code)?.provisional;
     const key=`'${r.mmsi}','${r.code}','${r.hour_s}'`;
-    return `<tr class="${r.review==='wrong'?'rv-wrong':r.review==='correct'?'rv-ok':''}"><td style="text-align:left">${r.hour_s}</td><td>${r.mmsi}</td><td style="text-align:left">${r.code}${prov?' <span class="pill pending">잠정</span>':''}</td><td>${r.threat??'–'}</td><td>${r.impact??'–'}</td>
+    const realNote=(RS.datasets[RM.dataset]||{}).real&&r.code==='SPOOF_BASE_STATION'&&String(r.kind||'').includes('VDO_NA')?' <span class="pill pending" title="VDO 없음 — 사칭 대조 불가(위반 아님)">대조 불가</span>':'';
+    return `<tr class="${r.review==='wrong'?'rv-wrong':r.review==='correct'?'rv-ok':''}${r.nonviol?' nonviol':''}"><td style="text-align:left">${r.hour_s}</td><td>${r.mmsi}</td><td style="text-align:left">${r.code}${prov?' <span class="pill pending">잠정</span>':''}${r.nonviol?' <span class="pill pending" title="위반 아닌 갈래(환경성 유실·미상·대조 불가)">위반 아님</span>':''}${realNote}</td><td style="text-align:left;font-size:11px">${kindPill(r.code,r.kind)}${r.truth_kind&&r.truth_kind!==r.kind?` <span class="hint" title="정답 갈래">(정답 ${r.truth_kind})</span>`:''}</td><td>${r.threat??'–'}</td><td>${r.impact??'–'}</td>
       <td>${yn(r.rule)}</td><td>${yn(r.xgb,r.xgb_p)}</td><td>${yn(r.knn,r.knn_p)}</td><td>${rpct(r.unk)}</td>${RTD.has_truth?`<td>${yn(r.truth)}</td>`:''}<td>${r.site_id}</td><td>${r.cell||'–'}</td><td>${rnum(r.snr_med,1)}</td><td>${rnum(r.resid_med,1)}</td><td>${rnum(r.snr_resid_med,1)}</td><td>${rfmt(r.n_rows)}</td><td class="hint">2단계</td>
       <td style="text-align:left;white-space:nowrap">${r.review?`<b>${{correct:'맞음',wrong:'틀림',hold:'보류'}[r.review]}</b>${r.review_memo?' <span class="hint" title="${r.review_memo}">메모</span>':''} <a href="#" onclick="review(${key},'clear');return false">×</a>`:
         `<a href="#" onclick="review(${key},'correct');return false">맞음</a> · <a href="#" onclick="review(${key},'wrong');return false">틀림</a> · <a href="#" onclick="review(${key},'hold');return false">보류</a>`}</td></tr>`;}).join('');
   const pages=Math.max(1,Math.ceil(RTD.total/RT.size));
   box.innerHTML=`<p class="hint">${rfmt(RTD.total)}행 (확인 표시 ${rfmt(RTD.n_reviewed)}) · ${RTD.page}/${pages}쪽 · 확인 표시는 ${RS.review_file} 에 append-only 로 저장${RM.dataset!=='real'?' · <b>생성 벌의 확인 표시는 보고서 검증용이며 라벨 수정 근거가 아닙니다</b>':''} · "우선 처리 점수"는 2단계(승격 규칙) 자리</p>
-    <div class="tw"><table class="cmp"><thead><tr>${th}</tr></thead><tbody>${rows||'<tr><td colspan="18" class="hint">해당 행 없음</td></tr>'}</tbody></table></div>
+    <div class="tw"><table class="cmp"><thead><tr>${th}</tr></thead><tbody>${rows||'<tr><td colspan="19" class="hint">해당 행 없음</td></tr>'}</tbody></table></div>
     <div class="btnrow"><button class="mapbtn" ${RT.page<=1?'disabled':''} onclick="RT.page--;loadRiskTable()">◀ 이전</button><button class="mapbtn" ${RT.page>=pages?'disabled':''} onclick="RT.page++;loadRiskTable()">다음 ▶</button>
       <select onchange="RT.size=+this.value;RT.page=1;loadRiskTable()">${[25,50,100,200].map(n=>`<option ${n===RT.size?'selected':''}>${n}</option>`).join('')}</select><span class="hint">행/쪽</span></div>`;
 }
@@ -550,8 +561,18 @@ function judgeKey(){return RM.judge==='rule'?'rule':RM.judge==='truth'?'truth':R
 function filterCodes(){
   if(RM.filter==='all')return RS.codes.map(c=>c.code);
   if(/^T\d+$/.test(RM.filter)){const t=RS.threats.find(t=>'T'+t.rank===RM.filter);return t?t.codes:[];}
+  const k=filterKind();if(k)return [k.code];
   return RM.filter.split(',').filter(Boolean);
 }
+// 속성(kind) 필터 — "CODE:속성=값" (2026-10-09 A2 (d)-11). 위반 아닌 갈래(ENV_LOSS·UNKNOWN·VDO_NA)는 nonviol=true
+function filterKind(f){f=f===undefined?RM.filter:f;if(!f||f.indexOf(':')<0)return null;const [code,rest]=f.split(':');const i=rest.indexOf('=');if(i<0)return null;
+  const attr=rest.slice(0,i),kind=rest.slice(i+1);return {code,attr,kind,nonviol:((RS.nonviol_kinds||{})[code]||[]).includes(kind)};}
+function kindLabel(code,kind){const nv=((RS.nonviol_kinds||{})[code]||[]).includes(kind);const l=(RS.kind_labels||{})[kind];return (l?l+'('+kind+')':kind)+(nv?' — 위반 아님':'');}
+function kindOptions(code){const ds=RS.datasets[RM.dataset]||{};const ks=(ds.kinds||{})[code]||{};const out=[];
+  for(const [attr,list] of Object.entries(ks))for(const kd of list)out.push([`${code}:${attr}=${kd}`,`   ↳ ${attr} = ${kindLabel(code,kd)}`]);return out;}
+// 갈래 알약 — 위반 갈래는 위반 색, 환경성 유실·미상·대조 불가는 중립 색(결정 문서 §2-1)
+function kindPill(code,kindStr){if(!kindStr)return '';return String(kindStr).split(' · ').map(kv=>{const i=kv.indexOf('=');const kd=i<0?kv:kv.slice(i+1);const nv=((RS.nonviol_kinds||{})[code]||[]).includes(kd);
+  return `<span class="pill ${nv?'pending':'viol'}" title="${kindLabel(code,kd)}">${kd}</span>`;}).join(' ');}
 function lowerBound(a,v){let lo=0,hi=a.length;while(lo<hi){const m=(lo+hi)>>1;if(a[m]<v)lo=m+1;else hi=m;}return lo;}
 function medianOf(a){if(!a.length)return null;a.sort((x,y)=>x-y);const n=a.length,h=n>>1;return n%2?a[h]:(a[h-1]+a[h])/2;}
 function kahanMean(a){   // pandas group_mean 과 같은 보정 합(Kahan) — 서버와 마지막 비트까지 같게
@@ -564,20 +585,25 @@ function aggWindowCells(m0,m1){
   const codesIdx=filterCodes().map(c=>RMIN.codes.indexOf(c)).filter(i=>i>=0);
   let bits=0;for(const i of codesIdx)bits|=(1<<i);
   const w=RMIN.impact_w;
+  // 속성(kind) 필터 — 룰 kind 비트(krule_<속성>, ML 도 룰 것을 빌림) · 정답 판정기는 ktruth_<속성>. 서버 risk_window 와 같은 식
+  const K=filterKind();const kb=K?(1<<(((RMIN.kinds||{})[K.code]||{})[K.attr]||[]).indexOf(K.kind)):0;
+  const KR=K?(C['krule_'+K.attr]||null):null,KT=K?(C['ktruth_'+K.attr]||null):null;
+  const KJ=K?(RM.judge==='truth'?KT:KR):null;
+  const violOf=(j,ki)=>!K?((j&bits)!==0):(K.nonviol?((ki&kb)!==0):(((j&bits)!==0)&&((ki&kb)!==0)));
   const ships=new Map(),last=new Map();
   for(let i=lo;i<hi;i++){
     const lon=C.lon[i],lat=C.lat[i];const ix=Math.floor((lon-g.lon0)/g.dlon),iy=Math.floor((lat-g.lat0)/g.dlat);
     const mm=C.mmsi[i],key=ix+','+iy+','+mm;let s=ships.get(key);
-    if(!s){s={ix,iy,mmsi:mm,n:0,snr:[],res:[],sres:[],viol:false,imp:0,truth:false,unk:0,bitsAll:0};ships.set(key,s);}
+    if(!s){s={ix,iy,mmsi:mm,n:0,snr:[],res:[],sres:[],viol:false,imp:0,truth:false,unk:0,bitsAll:0,kviol:false};ships.set(key,s);}
     s.n+=C.n_rows[i];
     if(C.snr_med[i]!=null)s.snr.push(C.snr_med[i]);if(C.rssi_resid_med[i]!=null)s.res.push(C.rssi_resid_med[i]);if(C.snr_resid_med[i]!=null)s.sres.push(C.snr_resid_med[i]);
-    const j=J[i];s.bitsAll|=j;if(j&bits)s.viol=true;
-    for(const ci of codesIdx){if((j>>ci)&1){if(w[ci]>s.imp)s.imp=w[ci];}}
-    if(T&&(T[i]&bits))s.truth=true;
+    const j=J[i];s.bitsAll|=j;const vi=violOf(j,KJ?KJ[i]:0);if(vi)s.viol=true;
+    if(!K||(vi&&!K.nonviol))for(const ci of codesIdx){if((j>>ci)&1){if(w[ci]>s.imp)s.imp=w[ci];}}
+    if(T&&violOf(T[i],KT?KT[i]:0))s.truth=true;
     if(U)s.unk+=U[i];
     // 배 점용 — 창 안 마지막 분의 위치(행은 분 오름차순)
-    let L=last.get(mm);if(!L){L={mmsi:mm,n_rows:0,snr:[],res:[],sres:[],bits:0,unk:0,lat,lon,minute:minute[i]};last.set(mm,L);}
-    L.lat=lat;L.lon=lon;L.minute=minute[i];L.n_rows+=C.n_rows[i];L.bits|=j;if(U)L.unk+=U[i];
+    let L=last.get(mm);if(!L){L={mmsi:mm,n_rows:0,snr:[],res:[],sres:[],bits:0,unk:0,lat,lon,minute:minute[i],kviol:false};last.set(mm,L);}
+    L.lat=lat;L.lon=lon;L.minute=minute[i];L.n_rows+=C.n_rows[i];L.bits|=j;if(U)L.unk+=U[i];if(vi)L.kviol=true;
     if(C.snr_med[i]!=null)L.snr.push(C.snr_med[i]);if(C.rssi_resid_med[i]!=null)L.res.push(C.rssi_resid_med[i]);if(C.snr_resid_med[i]!=null)L.sres.push(C.snr_resid_med[i]);
   }
   const cells=new Map();
@@ -601,7 +627,7 @@ function aggWindowCells(m0,m1){
   }
   const t0=new Date(RMIN.t0);
   const shipsOut=[...last.values()].map(L=>{const t=new Date(t0.getTime()+L.minute*60000);
-    return {mmsi:L.mmsi,lat:L.lat,lon:L.lon,t:String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0'),n_rows:L.n_rows,viol:(L.bits&bits)!==0,
+    return {mmsi:L.mmsi,lat:L.lat,lon:L.lon,t:String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0'),n_rows:L.n_rows,viol:K?L.kviol:((L.bits&bits)!==0),
       codes:codesIdx.filter(ci=>(L.bits>>ci)&1).map(ci=>RMIN.codes[ci]),snr_med:medianOf(L.snr),resid_med:medianOf(L.res),snr_resid_med:medianOf(L.sres),
       unk:U?(L.unk/L.n_rows>=0.5):false,unk_rate:U?L.unk/L.n_rows:null};});
   return {cells:out,ships:shipsOut,m0,m1,n_rows:out.reduce((a,c)=>a+c.n_rows,0),n_ship_minutes:hi-lo};
@@ -633,6 +659,7 @@ function cellDetailFromMinutes(ix,iy){
   if(!RMIN||!RMD)return null;const C=RMIN.columns,g=RMD.grid,[m0,m1]=windowRange(),lo=lowerBound(C.minute,m0),hi=lowerBound(C.minute,m1);
   const jk=judgeKey(),J=C[jk],U=RM.judge==='knn'?(C['knn_unk_'+RM.version]||null):null;
   const codes=filterCodes(),codesIdx=codes.map(c=>RMIN.codes.indexOf(c));
+  const K=filterKind();const kb=K?(1<<(((RMIN.kinds||{})[K.code]||{})[K.attr]||[]).indexOf(K.kind)):0;const KJ=K?(C[(RM.judge==='truth'?'ktruth_':'krule_')+K.attr]||null):null;
   const perMin=new Map(),ships=new Map();let n_rows=0;
   for(let i=lo;i<hi;i++){
     if(Math.floor((C.lon[i]-g.lon0)/g.dlon)!==ix||Math.floor((C.lat[i]-g.lat0)/g.dlat)!==iy)continue;
@@ -642,7 +669,10 @@ function cellDetailFromMinutes(ix,iy){
     let s=ships.get(mm);if(!s){s={mmsi:mm,rows:0,bits:0,snr:[],res:[],sres:[],unk:0};ships.set(mm,s);}
     s.rows+=C.n_rows[i];s.bits|=j;if(U)s.unk+=U[i];
     if(C.snr_med[i]!=null)s.snr.push(C.snr_med[i]);if(C.rssi_resid_med[i]!=null)s.res.push(C.rssi_resid_med[i]);if(C.snr_resid_med[i]!=null)s.sres.push(C.snr_resid_med[i]);
-    for(const ci of codesIdx)if((j>>ci)&1)P.viol.add(mm);
+    const kok=!K||(((KJ?KJ[i]:0)&kb)!==0);
+    if(K&&K.nonviol){if(kok){P.viol.add(mm);s.bits|=(1<<codesIdx[0]);}}
+    else if(kok)for(const ci of codesIdx)if((j>>ci)&1)P.viol.add(mm);
+    if(K&&!K.nonviol&&!kok)s.bits&=~(1<<codesIdx[0]);
   }
   if(!ships.size)return null;
   const t0=new Date(RMIN.t0);const lab=m=>{const t=new Date(t0.getTime()+m*60000);return String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');};
@@ -729,12 +759,12 @@ function exportCausePng(){
 
 
 // ── 📋 ML 결과 (위협 종별 집계, §f) ────────────────────────────────
-const RSM={dataset:RM.dataset,version:'G',model:'xgb'};let RSMD=null;
+const RSM={dataset:RM.dataset,version:'G',model:'xgb'};   // 2026-10-09: 기본 ds_015(평가) · 실해역let RSMD=null;
 async function showSummary(){
   try{ if(!RS)RS=await rget('/api/risk_state'); }catch(e){RQ('#detail').innerHTML=`<p class="hint">${e.message}</p>`;return;}
   const dsOpts=Object.entries(RS.datasets).map(([k,v])=>`<option value="${k}" ${k===RSM.dataset?'selected':''}>${v.label}</option>`).join('');
   RQ('#detail').innerHTML=`<h2>📋 ML 결과 — 위협 종별 집계</h2>
-    <p class="hint">위협 1~5 × 영향등급 H/M/L 로 탐지 건수(행)·배 수·배 비율을 모읍니다. 생성 벌(ds_011·ds_008)은 정답지로 위협별 정밀도·재현율·F1, 실해역은 <b>룰 일치율</b>(ML∧룰 ÷ ML∨룰)과 <b>수동 확인 대비</b>(지도 탭 표에서 맞음/틀림으로 표시한 것). 위협 배정이 "잠정"인 코드는 배지로 표시.</p>
+    <p class="hint">위협 1~5 × 영향등급 H/M/L 로 탐지 건수(행)·배 수·배 비율을 모읍니다. 생성 벌(ds_015)은 정답지로 위협별 정밀도·재현율·F1, 실해역은 <b>룰 일치율</b>(ML∧룰 ÷ ML∨룰)과 <b>수동 확인 대비</b>(지도 탭 표에서 맞음/틀림으로 표시한 것). 위협 배정이 "잠정"인 코드는 배지로 표시. 코드 15(2026-10-09 재정의) — 코드마다 속성(갈래) 행·배를 아래 코드별 표에 작은 글씨로. 환경성 유실·미상·대조 불가는 위반이 아닙니다.</p>
     <div class="rctl"><label>데이터 <select onchange="RSM.dataset=this.value;showSummary()">${dsOpts}</select></label>
       <label>버전 <select onchange="RSM.version=this.value;showSummary()"><option ${RSM.version==='G'?'selected':''}>G</option><option ${RSM.version==='R'?'selected':''}>R</option></select></label>
       <label>모델 <select onchange="RSM.model=this.value;showSummary()">${[['xgb','XGBoost'],['knn','kNN'],['rule','룰']].map(([k,l])=>`<option value="${k}" ${k===RSM.model?'selected':''}>${l}</option>`).join('')}</select></label>
@@ -744,7 +774,7 @@ async function showSummary(){
   if(!(ds&&ds.ready)){RQ('#rsBody').innerHTML=`<div class="band warn"><div class="w">${ds?ds.label:RSM.dataset} 지도용 표가 아직 없습니다</div><pre class="cmds">${(ds&&ds.commands||[]).join('\n')}</pre></div>`;return;}
   try{RSMD=await rget('/api/risk_summary?'+rq(RSM));}catch(e){RQ('#rsBody').innerHTML=`<p class="hint">${e.message}</p>`;return;}
   const S=RSMD,m=S.meta;
-  const band=`<div class="band">${S.has_truth?'':'<b>정답 없음 — 룰/ML 판정만.</b> '}데이터 <b>${S.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 행 ${rfmt(S.n_rows)} · 선박 ${rfmt(S.n_ships)}척 · 모델 ${ {xgb:'XGBoost',knn:'kNN',rule:'룰'}[S.model]} ${S.model==='rule'?'':S.version}${S.knn_unknown_rate!=null?' · kNN Unknown '+rpct(S.knn_unknown_rate)+'(위반 아님으로 셈)':''} · 표 ${m.created} · 커밋 ${m.commit||'?'}</div>`;
+  const band=`<div class="band">${S.has_truth?'':'<b>정답 없음 — 룰/ML 판정만.</b> '}<b>${m.code_scheme||''}</b> · 데이터 <b>${S.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 행 ${rfmt(S.n_rows)} · 선박 ${rfmt(S.n_ships)}척 · 모델 ${ {xgb:'XGBoost',knn:'kNN',rule:'룰'}[S.model]} ${S.model==='rule'?'':S.version}${S.knn_unknown_rate!=null?' · kNN Unknown '+rpct(S.knn_unknown_rate)+'(위반 아님으로 셈)':''} · 표 ${m.created} · 커밋 ${m.commit||'?'}</div>`;
   // 막대: 위협별 배 비율·배 수·행
   const items=S.threats.map(t=>({label:`위협 ${t.threat} (${t.impact})`,value:t.ship_rate,extra:`${t.title} · ${rfmt(t.ships)}척 · ${rfmt(t.rows)}행`}));
   const bars=_hbars(items,{unit:'%',fmtv:v=>v==null?'–':(v*100).toFixed(1),max:1});
@@ -753,7 +783,9 @@ async function showSummary(){
       ${S.has_truth?`<td>${rfmt(tr.n_true)}</td><td>${rpct(tr.precision)}</td><td>${rpct(tr.recall)}</td><td class="f1">${rpct(tr.f1)}</td><td class="hint">${rpct(t.truth_by_code_sum.f1)}</td>`:''}
       ${S.model!=='rule'?`<td>${rfmt(ra.both)}</td><td>${rpct(ra.jaccard)}</td><td>${rfmt(ra.ml_only)}</td><td>${rfmt(ra.rule_only)}</td>`:''}</tr>`;}).join('');
   const thead=`<tr><th style="text-align:left">위협</th><th>영향</th><th>탐지 행</th><th>배</th><th>배 비율</th>${S.has_truth?'<th>정답 행</th><th>정밀도</th><th>재현율</th><th>F1(위협 단위)</th><th title="위협 안 코드별 혼동표를 합산한 F1">F1(코드 합산)</th>':''}${S.model!=='rule'?'<th>ML∧룰</th><th>일치율(∧/∨)</th><th>ML 만</th><th>룰 만</th>':''}</tr>`;
-  const crows=S.by_code.map(c=>`<tr><td style="text-align:left">${c.code}${c.provisional?' <span class="pill pending">잠정</span>':''}</td><td>${c.threat??'–'}</td><td>${c.impact??'–'}</td><td>${rfmt(c.rows)}</td><td>${rfmt(c.ships)}</td>
+  const kindLine=c=>(c.kinds&&c.kinds.length)?`<br><span class="hint">${c.kinds.map(k=>`<span class="pill ${k.nonviolation?'pending':'viol'}" title="${k.attr}${k.nonviolation?' — 위반 아님':''}">${k.kind}</span> ${rfmt(k.rows)}행·${k.ships}척`).join(' · ')}</span>`:'';
+  const realBadge=c=>!m.real?'':(c.code==='SPOOF_BASE_STATION'?` <span class="pill pending" title="VDO 없음 — 정식 국 ${m.sbs_vdo_na?m.sbs_vdo_na.stations:'?'}곳 ${m.sbs_vdo_na?rfmt(m.sbs_vdo_na.rows):'?'}행">대조 불가</span>`:c.code==='SPOOF_POSITION_RSSI'&&m.pos_rssi_abs_path===false?' <span class="pill pending" title="(B) 국소 경로만 — 잠정">A 경로 미적용</span>':c.code==='UNAUTH_CONTROL_MSG'?' <span class="pill" title="VDO 없이 판정 가능 — 실해역도 판정">실해역 판정</span>':'');
+  const crows=S.by_code.map(c=>`<tr><td style="text-align:left">${c.code}${c.provisional?' <span class="pill pending">잠정</span>':''}${realBadge(c)}${kindLine(c)}</td><td>${c.threat??'–'}</td><td>${c.impact??'–'}</td><td>${rfmt(c.rows)}</td><td>${rfmt(c.ships)}</td>
     ${S.has_truth?`<td>${rfmt(c.truth.n_true)}</td><td>${rpct(c.truth.precision)}</td><td>${rpct(c.truth.recall)}</td><td class="f1">${rpct(c.truth.f1)}</td>`:''}
     ${S.model!=='rule'?`<td>${rfmt(c.rule_agree.rule_rows)}</td><td>${rfmt(c.rule_agree.both)}</td><td>${rpct(c.rule_agree.jaccard)}</td><td>${rfmt(c.rule_agree.ml_only)}</td><td>${rfmt(c.rule_agree.rule_only)}</td>`:''}</tr>`).join('');
   const rv=S.review;

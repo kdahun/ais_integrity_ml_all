@@ -989,7 +989,9 @@ def main_real19(a) -> int:
     t_load = time.time() - t0
 
     # 룰 판정 — 구간 전체(전 수신소)에. feature 는 수신소 site 의 VDM 행에만.
-    flags = threat_rules.detect_all(df, ctx=dict(ctx))
+    # 실해역은 SPOOF_POSITION_RSSI 의 (A) 절대 잔차 경로를 끈다(B 국소 경로만) — 배별 세기 편차가 A 를 집는다 (A2 (d-2) 12-1, 잠정)
+    thr_real = {"pos_rssi_abs_path": False}
+    flags = threat_rules.detect_all(df, thr=thr_real, ctx=dict(ctx))
     t_rules = time.time() - t0 - t_load
     F = MF.compute(df, ctx, load_whitelist(), site=site)
     V = df.loc[F.index]
@@ -1059,6 +1061,8 @@ def main_real19(a) -> int:
         "features": list(F.columns), "codes": THREAT_CODES,
         "positives_rule": pos_rule, "mmsi_rule": mmsi_rule, "rule_kinds": rule_kinds,
         "sbs_vdo_na_rows": n_vdo_na, "attr_cols": list(threat_rules.ATTR_COLS),
+        "threshold_overrides": thr_real, "pos_rssi_abs_path": False,
+        "pos_rssi_note": "실해역은 SPOOF_POSITION_RSSI (A) 24 h 절대 잔차 경로 미적용 — B(자기 중앙값 뺀 1 h 국소)만. 잠정(코디네이터 2026-10-09)",
         "truth_join_rate": 0.0, "truth_note": "실해역 — 정답지 없음. y_truth__* 열 없음",
         "whitelist": str(Path(wl_path).relative_to(ROOT)) if wl_path and Path(wl_path).is_relative_to(ROOT) else wl_path,
         "engine_msg_types": engine_types, "engine_tables_present": tables,

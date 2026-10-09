@@ -1,4 +1,4 @@
-// 📊 모델 성능 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08 ML 통합: 28코드 · 핵심 feature 표).
+// 📊 모델 성능 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08 ML 통합: 28코드 · 핵심 feature 표 · 2026-10-09 A2: 15코드 · 속성(kind) 참고 표).
 //
 //   node tests/datagen_view/compare_render_check.js [http://127.0.0.1:8799]
 //
@@ -66,9 +66,14 @@ function check(name, ok, info = '') { console.log((ok ? '  ✔ ' : '  ✘ ') + n
     const rowsInTable = codes.filter(c => out.includes(`<b>${c}</b>`)).length;
     check(`버전 ${v}: 코드 행 수 = API 코드 수`, rowsInTable === codes.length, `${rowsInTable}/${codes.length}`);
     const ruleCodes = (api[v].meta.rule_codes || []);
-    check(`버전 ${v}: 동결 룰베이스 코드 행`, ruleCodes.length > 0 && ruleCodes.every(c => out.includes(`<b>${c}</b>`)), `${ruleCodes.length}개: ${ruleCodes.slice(0, 3).join(', ')}…`);
+    // 2026-10-09: 15코드 체계 — 동결 룰베이스 코드는 학습 목표가 아니라 표에 없어도 된다(있으면 행이 있어야 한다)
+    check(`버전 ${v}: 동결 룰베이스 코드 행${ruleCodes.length ? '' : '(없음 — 15코드 체계, 참고 열)'}`, ruleCodes.every(c => out.includes(`<b>${c}</b>`)), `${ruleCodes.length}개`);
+    check(`버전 ${v}: 15코드`, codes.length === 15 && out.includes('15코드'), `${codes.length}`);
     check(`버전 ${v}: 머리글에 코드 수`, out.includes(`${codes.length}코드`));
     check(`버전 ${v}: hold 제외 안내`, out.includes('hold'));
+    check(`버전 ${v}: 띠 — 학습 ds_012·ds_013·ds_014 · 평가 ds_015 · 채점 횟수 · 코드 15`, out.includes('평가 ds_015') && out.includes('시험지 채점') && out.includes('코드 15(2026-10-09 재정의)'), (out.match(/학습 [^<]*/) || [''])[0].slice(0, 120));
+    const kr = api[v].kind_rows || [];
+    check(`버전 ${v}: 속성(kind)별 F1 참고 표`, kr.length > 0 && out.includes('속성(갈래)별 F1') && out.includes('위반 아님'), `kind 행 ${kr.length}`);
     const f1cells = (out.match(/class="f1/g) || []).length;
     check(`버전 ${v}: F1 칸`, f1cells > 0, `${f1cells}칸`);
     if (api[v].features && api[v].features.ready) {

@@ -52,11 +52,18 @@ from aisint.risk import threats as TH
 
 OUT = config.OUTPUT / "datagen"
 REVIEW_JSONL = OUT / "risk_review.jsonl"
-DATASETS = {"ds_011": {"key": "ds011", "label": "생성 데이터 ds_011 (평가 — 학습 ds_007~010)"},   # 2026-10-08 A2
-            "ds_008": {"key": "ds008", "label": "생성 데이터 ds_008 (ML 통합 1 평가, 학습 ds_007)"},
+# 2026-10-09 코드 재정의 2(A2): 데이터 선택은 ds_015(평가) · 실해역 뿐 — ds_011·ds_008 은 코드 체계(29코드)가 달라 목록에서 뺐다
+# (옛 결과 파일은 output/datagen/_backup_20261009/).
+DATASETS = {"ds_015": {"key": "ds015", "label": "생성 데이터 ds_015 (평가 — 학습 ds_012~014 · 코드 15)"},
             "real": {"key": "real", "label": "부산 실해역"}}
-TRUTH_DATASETS = ("ds_011", "ds_008")      # 정답지가 있는 벌
-CODES = TH.ml_codes()            # 위협 엔진 19 + 동결 룰베이스 EVENT9 (2026-10-08 ML 통합)
+TRUTH_DATASETS = ("ds_015",)      # 정답지가 있는 벌
+CODES = TH.ml_codes()            # 위협 엔진 15코드 (2026-10-09 코드 재정의 — 동결 룰베이스 EVENT9 는 참고 열)
+# 코드별 속성(kind) 열 — 룰 판정의 rule_<속성>, 정답의 truth_<속성>. 화면 필터는 "CODE:속성=값" (2026-10-09 A2 (d)-11)
+KIND_ATTRS = {c: tuple(a) for c, a in R.ATTR_OF_CODE.items()}
+# 위반이 아닌 갈래 — 지도·표에서 위반 색이 아니라 환경 지표 색으로(결정 문서 §2-1)
+NONVIOL_KINDS = {"REPORT_RATE_SLOW": frozenset({"ENV_LOSS", "UNKNOWN"}), "SPOOF_BASE_STATION": frozenset({"VDO_NA"})}
+KIND_LABELS = {"ENV_LOSS": "환경성 유실", "UNKNOWN": "미상", "CONFIRMED": "과소 보고 확정", "TX_WEAK": "송신기 약함",
+               "VDO_NA": "대조 불가(VDO 없음)"}
 VERSIONS = ("G", "R")
 JUDGES = {"rule": "룰(위협 엔진)", "xgb": "XGBoost", "knn": "kNN", "truth": "정답지(생성 벌)"}
 GRIDS = (0.5, 1.0, 2.0)
@@ -75,6 +82,7 @@ LAYERS_L = {
 }
 MINUTE_COLS = ("minute", "mmsi", "lat", "lon", "n_rows", "snr_med", "rssi_resid_med", "snr_resid_med", "dist_km",
                "rule", "xgb_G", "xgb_R", "knn_G", "knn_R", "truth", "knn_unk_G", "knn_unk_R")
+# + 속성(kind) 비트 열 krule_<속성>·ktruth_<속성> (비트 i = meta.kinds[code][속성][i]) — 2026-10-09 A2 (d)-11
 NEAR_KM = 3.0                       # 원인 나누기 보조 x — 같은 분, 그 배 반경 3 km 안 배 수
 CAUSE_BINS = 10                     # 배 수 구간(분위) 수
 CAUSE_POINTS = 4000                 # 원인 패널 산점도에 보내는 점 표본 수
@@ -209,6 +217,23 @@ def load(dataset: str) -> tuple[pd.DataFrame, dict]:
         meta = json.loads(mj.read_text(encoding="utf-8")) if mj.exists() else {}
         meta["file_mtime"] = datetime.datetime.fromtimestamp(pq.stat().st_mtime).isoformat(timespec="seconds")
         meta["absent_codes"] = absent
+        # 속성(kind) 열 — 표에 없으면(옛 표) 빈 열. kind 목록은 룰·정답 값의 합집합(코드별·속성별, 정렬)
+        kinds: dict = {}
+        for c, attrs in KIND_ATTRS.items():
+            for a in attrs:
+                for pfx in ("rule_", "truth_") if meta.get("has_truth") else ("rule_",):
+                    col = f"{pfx}{a}"
+                    if col not in df.columns:
+                        df[col] = pd.Series(pd.NA, index=df.index, dtype="string")
+                    df[col] = df[col].astype("string").str.replace(r"\.0$", "", regex=True)
+                vals = set(df[f"rule_{a}"].dropna().unique().tolist())
+                if meta.get("has_truth"):
+                    vals |= set(df[f"truth_{a}"].dropna().unique().tolist())
+                vals = sorted(v for v in vals if v != "")
+                if vals:
+                    kinds.setdefault(c, {})[a] = vals
+        meta["kinds"] = kinds
+        meta["nonviol_kinds"] = {c: sorted(v) for c, v in NONVIOL_KINDS.items()}
         _cache[key] = (df, meta)
         return df, meta
 
@@ -242,8 +267,21 @@ def threat_list() -> list[dict]:
              "codes": [c for c in CODES if c in t.codes]} for t in TH.THREATS]
 
 
+def kind_of(filt: str | None) -> dict | None:
+    """필터 "CODE:속성=값" → {code, attr, kind, nonviol}. 아니면 None (2026-10-09 A2 (d)-11 속성 필터)."""
+    if not filt or ":" not in filt:
+        return None
+    code, rest = filt.split(":", 1)
+    if code not in CODES or "=" not in rest:
+        raise HTTPException(422, f"속성 필터는 'CODE:속성=값' — 받은 값 '{filt}'")
+    attr, kind = rest.split("=", 1)
+    if attr not in KIND_ATTRS.get(code, ()):
+        raise HTTPException(422, f"{code} 에 속성 {attr} 이 없습니다 ({KIND_ATTRS.get(code, ())})")
+    return {"code": code, "attr": attr, "kind": kind, "nonviol": kind in NONVIOL_KINDS.get(code, ())}
+
+
 def resolve_filter(filt: str | None) -> list[str]:
-    """all | T1..T5 | <CODE>[,<CODE>…] → 코드 목록."""
+    """all | T1..T5 | <CODE>[,<CODE>…] | <CODE>:속성=값 → 코드 목록."""
     if not filt or filt == "all":
         return list(CODES)
     if filt.upper().startswith("T") and filt[1:].isdigit():
@@ -252,11 +290,35 @@ def resolve_filter(filt: str | None) -> list[str]:
         if not codes:
             raise HTTPException(422, f"위협 {rank} 에 배정된 코드가 없습니다")
         return codes
+    k = kind_of(filt)
+    if k:
+        return [k["code"]]
     codes = [c for c in filt.split(",") if c]
     bad = [c for c in codes if c not in CODES]
     if bad:
         raise HTTPException(422, f"없는 코드 {bad}")
     return codes
+
+
+def kind_mask(df: pd.DataFrame, judge: str, k: dict) -> np.ndarray:
+    """속성 필터의 행 마스크 — 정답 판정기는 truth_<속성>, 룰·XGB·kNN 은 룰의 rule_<속성>(ML 은 코드만 예측하므로 kind 는 룰 것을 빌린다)."""
+    col = f"{'truth' if judge == 'truth' else 'rule'}_{k['attr']}"
+    if col not in df.columns:
+        return np.zeros(len(df), bool)
+    return (df[col].astype("string") == k["kind"]).fillna(False).to_numpy(bool)
+
+
+def flags_matrix(df: pd.DataFrame, cols: dict[str, str], codes: list[str], judge: str, filt: str | None = None) -> np.ndarray:
+    """행 × 코드 0/1 — 판정기 열 그대로. 속성 필터가 있으면 그 코드 열을 kind 로 자른다
+    (위반 아닌 갈래 — ENV_LOSS·UNKNOWN·VDO_NA — 는 코드 플래그가 0 이므로 kind 열 자체가 마스크)."""
+    F = df[[cols[c] for c in codes]].to_numpy(np.int8) if len(codes) else np.zeros((len(df), 0), np.int8)
+    k = kind_of(filt)
+    if k and k["code"] in codes:
+        j = codes.index(k["code"])
+        m = kind_mask(df, judge, k)
+        F = F.copy()
+        F[:, j] = m.astype(np.int8) if k["nonviol"] else (F[:, j] & m.astype(np.int8))
+    return F
 
 
 def flag_cols(judge: str, version: str) -> dict[str, str]:
@@ -284,15 +346,18 @@ def _check(df: pd.DataFrame, judge: str, version: str, meta: dict) -> dict[str, 
 
 # ── 선박 단위 집계 ──────────────────────────────────────────────────────
 def _row_level(df: pd.DataFrame, cols: dict[str, str], codes: list[str], judge: str, version: str,
-               meta: dict) -> dict[str, np.ndarray]:
-    """행 단위 파생 — 위반 여부, 영향 가중치, 정답 위반 여부, Unknown."""
-    F = df[[cols[c] for c in codes]].to_numpy(np.int8)
+               meta: dict, filt: str | None = None) -> dict[str, np.ndarray]:
+    """행 단위 파생 — 위반 여부, 영향 가중치, 정답 위반 여부, Unknown. filt 에 속성(kind)이 있으면 그 갈래만."""
+    F = flags_matrix(df, cols, codes, judge, filt)
     any_v = F.max(axis=1) > 0 if len(codes) else np.zeros(len(df), bool)
     w = np.array([IMPACT_W.get((TH.threat_of(c) or TH.Threat("", 0, "", "L", "", "", "")).impact, 1) for c in codes], np.int8)
+    k = kind_of(filt)
+    if k and k["nonviol"]:
+        w = np.zeros(len(codes), np.int8)        # 위반 아닌 갈래 — 영향 점수 0
     imp = (F * w).max(axis=1) if len(codes) else np.zeros(len(df), np.int8)
     out = {"viol": any_v, "imp": imp}
     if meta.get("has_truth"):
-        T = df[[f"y_truth__{c}" for c in codes]].to_numpy(np.int8)
+        T = flags_matrix(df, {c: f"y_truth__{c}" for c in codes}, codes, "truth", filt)
         out["truth"] = T.max(axis=1) > 0
     if judge == "knn":
         out["unk"] = df[f"knn_unknown_{version}"].to_numpy(bool)
@@ -389,7 +454,7 @@ def risk_map(dataset: str, site: int | None, date: str | None, grid: float, hour
     codes = resolve_filter(filt)
     g = grid_spec(grid)
     mask = _subset(df, meta, site, date, hod)
-    rl = _row_level(df, cols, codes, judge, version, meta)
+    rl = _row_level(df, cols, codes, judge, version, meta, filt)
     S = ship_cells(df, meta, g, mask, rl)
     C = cell_level(S, ["ix", "iy"], st["snr_threshold_db"])
     fields = [c for c in C.columns if c not in ("ix", "iy")]
@@ -399,7 +464,7 @@ def risk_map(dataset: str, site: int | None, date: str | None, grid: float, hour
     pe = pos_effect(dataset, site, grid)
     res = {"dataset": dataset, "label": DATASETS[dataset]["label"], "site": site, "date": date or "all",
            "hour": "all" if hod is None else hod, "grid": g, "judge": judge, "version": version,
-           "filter": filt or "all", "codes": codes, "cells": cells,
+           "filter": filt or "all", "codes": codes, "kind": kind_of(filt), "cells": cells,
            "pos_cells": pe["cells"], "pos_effect_n_ships": pe["n_ships"],
            "n_cells": len(cells), "n_rows": int(mask.sum()), "n_ships": n_ships_total,
            "n_ships_thin_cells": int(C.loc[C["thin"], "n_ships"].sum()),
@@ -425,6 +490,10 @@ def band_meta(meta: dict) -> dict:
             "created": meta.get("created"), "commit": meta.get("commit"), "file_mtime": meta.get("file_mtime"),
             "has_truth": meta.get("has_truth"), "real": meta.get("real"), "site": meta.get("site"),
             "days": meta.get("days"), "hours": meta.get("hours"),
+            "n_codes": len(CODES), "code_scheme": "15코드(2026-10-09 재정의)",
+            # 실해역: SPOOF_POSITION_RSSI (A) 절대 잔차 경로 미적용 배지 · SPOOF_BASE_STATION 대조 불가(VDO 없음) 배지 (A2 (d)-11·12-1)
+            "pos_rssi_abs_path": meta.get("pos_rssi_abs_path", True),
+            "sbs_vdo_na": meta.get("sbs_vdo_na"),
             "snr_fit": _snr_fit_summary(meta.get("snr_fit")),
             "preds": {v: (p and {"created": p.get("created"), "commit": p.get("commit"),
                                  "knn_unknown_rate": p.get("knn_unknown_rate")})
@@ -447,7 +516,7 @@ def risk_scatter(dataset: str, site: int | None, date: str | None, grid: float, 
     codes = resolve_filter(filt)
     g = grid_spec(grid)
     mask = _subset(df, meta, site, date, None)
-    rl = _row_level(df, cols, codes, judge, version, meta)
+    rl = _row_level(df, cols, codes, judge, version, meta, filt)
     S = ship_cells(df, meta, g, mask, rl, by_hour=True)
     C = cell_level(S, ["ix", "iy", "hour"], st["snr_threshold_db"])
     if layer_l == "pos_effect":
@@ -483,7 +552,8 @@ def risk_cell(dataset: str, site: int | None, date: str | None, grid: float, ix:
     if not mask.any():
         raise HTTPException(404, "그 칸에 행이 없습니다")
     sub = df.loc[mask]
-    rl = _row_level(df, cols, codes, judge, version, meta)
+    rl = _row_level(df, cols, codes, judge, version, meta, filt)
+    FM = flags_matrix(df, cols, codes, judge, filt)[mask]
     # 시간별: 배별 SNR 중앙값 → 시간 중앙값, 배 수
     sh = sub.assign(viol=rl["viol"][mask]).groupby(["hour", "mmsi"]).agg(snr=("snr", "median"), viol=("viol", "max"), sr=("snr_resid", "median")).reset_index()
     hourly = sh.groupby("hour").agg(snr_med=("snr", "median"), n_ships=("mmsi", "size"), n_viol=("viol", "sum"), snr_resid_med=("sr", "median")).reset_index()
@@ -495,13 +565,21 @@ def risk_cell(dataset: str, site: int | None, date: str | None, grid: float, ix:
     hist, _ = np.histogram(np.clip(rs.to_numpy(), -30, 30), bins=edges)
     rs2 = sub.groupby("mmsi")["snr_resid"].median().dropna()
     hist2, _ = np.histogram(np.clip(rs2.to_numpy(), -30, 30), bins=edges)
-    # 코드별 위반 배 수
+    # 코드별 위반 배 수 (+ 속성별 갈래 — 룰 kind, 정답 판정기면 정답 kind)
     per_code = {}
-    for c in codes:
-        f = sub[cols[c]].to_numpy(np.int8) > 0
-        per_code[c] = {"ships": int(sub.loc[f, "mmsi"].nunique()), "rows": int(f.sum())}
+    kcol = "truth" if judge == "truth" else "rule"
+    for j, c in enumerate(codes):
+        f = FM[:, j] > 0
+        rec = {"ships": int(sub.loc[f, "mmsi"].nunique()), "rows": int(f.sum())}
+        for a in KIND_ATTRS.get(c, ()):
+            col = f"{kcol}_{a}"
+            if col in sub.columns and f.any():
+                vc = sub.loc[f, col].dropna()
+                if len(vc):
+                    rec.setdefault("kinds", {})[a] = {str(k_): int(v_) for k_, v_ in vc.value_counts().items()}
+        per_code[c] = rec
     # 배 목록
-    F = sub[[cols[c] for c in codes]].to_numpy(np.int8)
+    F = FM
     ships = []
     for m, idx in sub.groupby("mmsi").indices.items():
         fm = F[idx].max(axis=0)
@@ -543,6 +621,11 @@ def _table_frame(dataset: str) -> pd.DataFrame:
         for v in vers:
             base[f"unk_{v}"] = grp[f"knn_unknown_{v}"].mean().to_numpy()
         parts = []
+
+        def first_kind(s: pd.Series):
+            s = s.dropna()
+            return s.iloc[0] if len(s) else None
+
         for c in CODES:
             agg = {"rule_n": (f"y_rule__{c}", "sum")}
             if has_truth:
@@ -552,10 +635,32 @@ def _table_frame(dataset: str) -> pd.DataFrame:
                 agg[f"xgb_{v}_p"] = (f"xgb_p_{v}__{c}", "max")
                 agg[f"knn_{v}_n"] = (f"knn_{v}__{c}", "sum")
                 agg[f"knn_{v}_p"] = (f"knn_p_{v}__{c}", "max")
+            # 속성(kind): 그 (배, 시간대) 의 룰 kind(첫 값) — 정답 kind 도 같이. 위반 아닌 갈래(ENV_LOSS·UNKNOWN·VDO_NA)는 행 수를 따로 센다
+            attrs = KIND_ATTRS.get(c, ())
+            for a_ in attrs:
+                agg[f"k_{a_}"] = (f"rule_{a_}", first_kind)
+                if has_truth:
+                    agg[f"kt_{a_}"] = (f"truth_{a_}", first_kind)
+            nv = NONVIOL_KINDS.get(c)
+            if nv and attrs:
+                a0 = attrs[0]
+                df[f"_nv_{c}"] = df[f"rule_{a0}"].isin(list(nv)).astype(np.int8)
+                agg["nonviol_n"] = (f"_nv_{c}", "sum")
             a = grp.agg(**agg)
-            pos = a[[k for k in a.columns if k.endswith("_n")]].sum(axis=1) > 0
+            if nv and attrs:
+                del df[f"_nv_{c}"]
+            pos = a[[k for k in a.columns if k.endswith("_n") and k != "nonviol_n"]].sum(axis=1) > 0
+            if "nonviol_n" in a.columns:
+                pos |= a["nonviol_n"] > 0
             a = a[pos].reset_index()
             a.insert(2, "code", c)
+            # kind 표시 열 하나로(속성 여럿이면 "속성=값" 을 "·" 로)
+            a["kind"] = [" · ".join(f"{a_}={r[f'k_{a_}']}" for a_ in attrs if r.get(f"k_{a_}") is not None) or None
+                         for r in a.to_dict("records")]
+            a["truth_kind"] = ([" · ".join(f"{a_}={r[f'kt_{a_}']}" for a_ in attrs if r.get(f"kt_{a_}") is not None) or None
+                                for r in a.to_dict("records")] if has_truth else None)
+            a["nonviol"] = (a["nonviol_n"] > 0) & (a[[k for k in a.columns if k.endswith("_n") and k != "nonviol_n"]].sum(axis=1) == 0) if "nonviol_n" in a.columns else False
+            a = a.drop(columns=[k for k in a.columns if k.startswith("k_") or k.startswith("kt_")])
             parts.append(a)
         T = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         if len(T):
@@ -614,7 +719,7 @@ def risk_table(dataset: str, version: str, judge: str | None, threat: str | None
                p_min: float | None, p_max: float | None, date: str | None, hour: str | None,
                grid: float, cell: str | None, mmsi: int | None, diff_only: bool, unreviewed_only: bool,
                sort: str | None, desc: bool, page: int, size: int, fmt: str = "json",
-               hours: str | None = None):
+               hours: str | None = None, kind: str | None = None):
     """§e 표 — 행 = 배 × 코드 × 시간대. 필터·정렬·페이지·CSV.
 
     cell  "ix,iy" 하나 또는 ";" 로 이은 여럿(산점도 영역 선택) · hours  "YYYY-MM-DD HH" 를 "," 로 이은 목록."""
@@ -639,12 +744,19 @@ def risk_table(dataset: str, version: str, judge: str | None, threat: str | None
     m = np.ones(len(D), bool)
     if judge and judge != "any":
         if judge == "truth" and not has_truth:
-            raise HTTPException(422, "정답지는 ds_008 에만")
+            raise HTTPException(422, f"정답지는 생성 벌({'·'.join(TRUTH_DATASETS)})에만")
         m &= D[judge].fillna(False).to_numpy(bool)
     if threat and threat != "all":
         m &= D["threat"].to_numpy() == int(threat.lstrip("T"))
     if code and code != "all":
         m &= D["code"].to_numpy() == code
+    if kind and kind != "all":
+        # kind = "속성=값" — 룰 kind(ML 도 룰 것을 빌림). 정답 판정기면 정답 kind
+        kc = D["truth_kind"] if (judge == "truth" and "truth_kind" in D.columns) else D["kind"]
+        m &= kc.fillna("").astype(str).str.contains(kind, regex=False).to_numpy()
+    if "nonviol" in D.columns and not (kind and kind != "all"):
+        # 위반 아닌 갈래만 있는 행(ENV_LOSS·UNKNOWN·VDO_NA)은 갈래 필터를 걸었을 때만 — 기본 표는 위반·판정 양성만(옛 동작 그대로)
+        m &= ~D["nonviol"].fillna(False).to_numpy(bool)
     if p_min is not None:
         m &= D["xgb_p"].fillna(-1).to_numpy() >= p_min
     if p_max is not None:
@@ -672,16 +784,18 @@ def risk_table(dataset: str, version: str, judge: str | None, threat: str | None
     total = int(len(D))
     sort = sort if sort in D.columns else "hour_s"
     D = D.sort_values([sort, "mmsi", "code"], ascending=[not desc, True, True], kind="stable")
-    cols_out = ["hour_s", "mmsi", "code", "threat", "impact", "provisional", "rule", "xgb", "xgb_p", "knn", "knn_p", "unk",
+    if "nonviol" not in D.columns:
+        D = D.assign(nonviol=False, kind=None, truth_kind=None)
+    cols_out = ["hour_s", "mmsi", "code", "kind", "truth_kind", "nonviol", "threat", "impact", "provisional", "rule", "xgb", "xgb_p", "knn", "knn_p", "unk",
                 "truth", "site_id", "cell", "snr_med", "resid_med", "snr_resid_med", "n_rows", "rule_n", "review", "review_memo"]
     if fmt == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["시간대", "mmsi", "코드", "위협", "영향등급", "잠정", "룰", "XGB", "XGB확률", "kNN", "kNN투표", "Unknown비율",
+        w.writerow(["시간대", "mmsi", "코드", "갈래(룰)", "갈래(정답)", "위반아님", "위협", "영향등급", "잠정", "룰", "XGB", "XGB확률", "kNN", "kNN투표", "Unknown비율",
                     "정답", "수신소", "칸", "SNR중앙값", "RSSI잔차중앙값", "SNR잔차중앙값", "행", "룰양성행", "우선처리점수(2단계)", "확인", "메모"])
         for r in D[cols_out].itertuples(index=False):
             r = list(r)
-            w.writerow(r[:20] + [""] + r[20:])
+            w.writerow(r[:23] + [""] + r[23:])
         return buf.getvalue()
     rows = []
     for r in D[cols_out].head(size * page).tail(size).itertuples(index=False):
@@ -717,6 +831,18 @@ def risk_summary(dataset: str, version: str, model: str) -> dict:
         rec = {"code": c, "threat": t.rank if t else None, "impact": t.impact if t else None,
                "provisional": c in TH.PROVISIONAL_CODES,
                "rows": int(f.sum()), "ships": int(len(np.unique(mm[f]))) if f.any() else 0}
+        # 속성(kind)별 행·배 — 룰 kind(ML 도 빌림). 위반 아닌 갈래(ENV_LOSS·UNKNOWN·VDO_NA)는 코드 플래그와 무관하게 그 kind 행 전부
+        for a in KIND_ATTRS.get(c, ()):
+            col = f"rule_{a}"
+            if col not in df.columns:
+                continue
+            kv = df[col].to_numpy(object)
+            for kd in meta.get("kinds", {}).get(c, {}).get(a, []):
+                nonviol = kd in NONVIOL_KINDS.get(c, ())
+                mk = (kv == kd) if nonviol else ((kv == kd) & f)
+                if mk.any():
+                    rec.setdefault("kinds", []).append({"attr": a, "kind": kd, "nonviolation": nonviol,
+                                                        "rows": int(mk.sum()), "ships": int(len(np.unique(mm[mk])))})
         if has_truth:
             rec["truth"] = _metrics(f, df[f"y_truth__{c}"].to_numpy(np.int8) > 0)
             rec["truth"]["n_true"] = int((df[f"y_truth__{c}"].to_numpy(np.int8) > 0).sum())
@@ -772,7 +898,8 @@ def risk_summary(dataset: str, version: str, model: str) -> dict:
     return {"dataset": dataset, "label": DATASETS[dataset]["label"], "version": version, "model": model,
             "n_rows": n_rows, "n_ships": n_ships, "has_truth": has_truth, "knn_unknown_rate": unk,
             "threats": [groups[k] for k in sorted(groups)], "by_code": by_code, "review": rev,
-            "impact_weights": IMPACT_W, "meta": band_meta(meta)}
+            "impact_weights": IMPACT_W, "meta": band_meta(meta), "kind_labels": KIND_LABELS,
+            "nonviol_kinds": {c: sorted(v) for c, v in NONVIOL_KINDS.items()}}
 
 
 
@@ -860,6 +987,17 @@ def _minute_table(dataset: str, site: int | None, date: str | None) -> tuple[pd.
                           "rssi_resid": sub["rssi_resid"].to_numpy(float), "snr_resid": sub["snr_resid"].to_numpy(float),
                           "dist": sub["dist_site_km"].to_numpy(float)})
         masks = {k: _bitmask(sub, c) for k, c in jc.items()}
+        # 속성(kind) 비트 — 코드마다 속성마다 kind 목록 순서의 비트. 룰 것과(정답 있으면) 정답 것
+        for c, attrs in meta.get("kinds", {}).items():
+            for a, kl in attrs.items():
+                for pfx, kcol in (("krule_", f"rule_{a}"), ("ktruth_", f"truth_{a}")):
+                    if kcol not in sub.columns:
+                        continue
+                    v = sub[kcol].to_numpy(object)
+                    bits = np.zeros(len(sub), np.int32)
+                    for i, kd in enumerate(kl):
+                        bits |= ((v == kd).astype(np.int32) << i)
+                    masks[f"{pfx}{a}"] = bits
         unk = {v: sub[f"knn_unknown_{v}"].to_numpy(bool).astype(np.int32) for v in VERSIONS if f"knn_unknown_{v}" in sub.columns}
         order = np.lexsort((T["mmsi"].to_numpy(), T["minute"].to_numpy()))
         T = T.iloc[order].reset_index(drop=True)
@@ -903,7 +1041,7 @@ def risk_minutes_json(dataset: str, site: int | None, date: str | None) -> bytes
     A, info = _minute_table(dataset, site, date)
     t0_ = time.time()
     cols = {}
-    for c in MINUTE_COLS:
+    for c in list(MINUTE_COLS) + [k for k in A.columns if k.startswith("krule_") or k.startswith("ktruth_")]:
         if c not in A.columns:
             continue
         cols[c] = _nan_none(A[c].to_numpy()) if A[c].dtype.kind == "f" else A[c].astype("int64").tolist()
@@ -911,6 +1049,7 @@ def risk_minutes_json(dataset: str, site: int | None, date: str | None) -> bytes
     w = [IMPACT_W.get((TH.threat_of(c) or TH.Threat("", 0, "", "L", "", "", "")).impact, 1) for c in CODES]
     rk = [(TH.threat_of(c).rank if TH.threat_of(c) else None) for c in CODES]
     doc = {"dataset": dataset, "site": site, "date": date or "all", **info, "codes": CODES, "impact_w": w, "threat_rank": rk,
+           "kinds": meta.get("kinds", {}), "nonviol_kinds": meta.get("nonviol_kinds", {}),
            "columns": cols, "grid_origin": {"lat0": _mask()["lat0"], "lon0": _mask()["lon0"]},
            "settings": {"min_ships": MIN_SHIPS, "resid_x_db": RESID_X_DB, "snr_threshold_db": st["snr_threshold_db"]},
            "definition": "분 모드 = 배별 분 중앙값의 중앙값 → 칸 중앙값 (칸 정의는 시간 모드 cell_level 과 같음)",
@@ -950,12 +1089,28 @@ def risk_window(dataset: str, site: int | None, date: str | None, grid: float, m
     W = A[(A["minute"] >= m0) & (A["minute"] < m1)]
     bits = sum(1 << CODES.index(c) for c in codes)
     ix, iy = cell_index(W["lat"].to_numpy(float), W["lon"].to_numpy(float), g)
-    fl = W[jcol].to_numpy(np.int64) & bits
-    S = W.assign(ix=ix, iy=iy, viol=fl > 0, imp=_impact_of_bits(W[jcol].to_numpy(np.int64), codes))
+    k = kind_of(filt)
+    kb = None
+    kcol_r = kcol_t = None
+    if k:
+        kl = meta.get("kinds", {}).get(k["code"], {}).get(k["attr"], [])
+        kb = (1 << kl.index(k["kind"])) if k["kind"] in kl else 0
+        kcol_r, kcol_t = f"krule_{k['attr']}", f"ktruth_{k['attr']}"
+
+    def violf(jc_, kc_):
+        j = W[jc_].to_numpy(np.int64)
+        if not k:
+            return (j & bits) > 0
+        km_ = (W[kc_].to_numpy(np.int64) & kb) > 0 if kc_ in W.columns else np.zeros(len(W), bool)
+        return km_ if k["nonviol"] else (((j & bits) > 0) & km_)
+    fl = violf(jcol, kcol_t if (k and judge == "truth") else kcol_r)
+    imp0 = _impact_of_bits(W[jcol].to_numpy(np.int64), codes)
+    imp = imp0 if not k else (np.zeros(len(W), np.int8) if k["nonviol"] else (imp0 * fl).astype(np.int8))
+    S = W.assign(ix=ix, iy=iy, viol=fl, imp=imp)
     agg = {"n": ("n_rows", "sum"), "snr_med": ("snr_med", "median"), "resid_med": ("rssi_resid_med", "median"),
            "snr_resid_med": ("snr_resid_med", "median"), "viol": ("viol", "max"), "imp": ("imp", "max")}
     if "truth" in A.columns:
-        S = S.assign(truth=(W["truth"].to_numpy(np.int64) & bits) > 0)
+        S = S.assign(truth=violf("truth", kcol_t))
         agg["truth"] = ("truth", "max")
     if judge == "knn":
         S = S.assign(unk_n=W[f"knn_unk_{version}"].to_numpy())
@@ -1118,8 +1273,10 @@ def risk_ships(dataset: str, site: int | None, date: str | None, hour: str | Non
         return _agg_cache[key]
     t0_ = time.time()
     mask = _subset(df, meta, site, date, hod)
-    sub = df.loc[mask].sort_values("vsi_time", kind="stable")
-    F = sub[[cols[c] for c in codes]].to_numpy(np.int8)
+    FA = flags_matrix(df, cols, codes, judge, filt)
+    order = np.argsort(df.loc[mask, "vsi_time"].to_numpy(), kind="stable")
+    sub = df.loc[mask].iloc[order]
+    F = FA[mask][order]
     S = sub.assign(**{f"f{i}": F[:, i] for i in range(len(codes))})
     agg = {"lat": ("lat", "last"), "lon": ("lon", "last"), "t_last": ("vsi_time", "last"), "n_rows": ("lat", "size"),
            "snr_med": ("snr", "median"), "resid_med": ("rssi_resid", "median"), "snr_resid_med": ("snr_resid", "median")}
@@ -1164,13 +1321,15 @@ def risk_state() -> dict:
         if pq.exists():
             _, meta = load(name)
             ds[name] = {"ready": True, "label": DATASETS[name]["label"], **band_meta(meta),
-                        "sites": [int(meta.get("site", 1))]}
+                        "sites": [int(meta.get("site", 1))], "kinds": meta.get("kinds", {})}
         else:
             ds[name] = {"ready": False, "label": DATASETS[name]["label"], "commands": run_commands(name)}
     m = _mask()
     return {"datasets": ds, "settings": st, "tiles_ok": tiles_ok(st["tile_url"]),
             "tiles_ok_light": tiles_ok(st["tile_url_light"]) if st["tile_url_light"] else None,
             "codes": code_info(), "threats": threat_list(), "judges": JUDGES,
+            "kind_attrs": {c: list(a) for c, a in KIND_ATTRS.items()}, "nonviol_kinds": {c: sorted(v) for c, v in NONVIOL_KINDS.items()},
+            "kind_labels": KIND_LABELS, "code_scheme": "15코드(2026-10-09 재정의)",
             "layers_l": LAYERS_L, "layers_r": LAYERS_R, "near_km": NEAR_KM, "cause_bins": CAUSE_BINS,
             "sea_mask": {"cell_deg": m["cell_deg"], "lat0": m["lat0"], "lon0": m["lon0"], "cells": m["cells"]},
             "review_file": str(REVIEW_JSONL.relative_to(config.ROOT)).replace("\\", "/")}

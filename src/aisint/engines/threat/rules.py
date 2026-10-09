@@ -53,6 +53,8 @@ THRESHOLDS = {
     "sync_unit_tol": 4.0,            # 그 배수에서 이만큼 벗어나면 배수로 안 본다 (설계값 ≈ 0.1 s)
     "slot_flood_per_frame": 30,      # Rr = 2250 / 최단 주기 2 s = 30 (Table 1 최단 보고주기 → 프레임당 점유 상한)
     "flood_dt_s": 2.0,               # Table 1 의 가장 빠른 주기 — 이보다 짧으면 표에 없는 보고율(DOS)
+    "flood_dt_tol": 0.2,             # 홍수 경계 여유: 공칭 2 s 배도 SOTDMA 재선택 지터(SI ±10%·NI)로 1.6~2.4 s 를 오간다 → 홍수 증거는
+                                     #   2 s × (1 − 0.2) = 1.6 s 미만만 (설계값 = grid_dev 와 같은 비율, 2026-10-09 A2 (d-2) 12-4)
     "table1_periods": (180.0, 10.0, 6.0, 10.0 / 3, 2.0),   # Table 1 Class A 주기(s)
     "timeout_reinit_range": (3, 7),  # 새 슬롯의 time-out 초기값 범위 (§3.3.7.3.2 / Table 16)
     "timeout_window": 40,            # time-out ≥3 비율을 보는 SOTDMA 행 중심창(건, 설계값)
@@ -85,6 +87,8 @@ THRESHOLDS = {
     "rssi_resid_db": 4.0,            # 평균 잔차 이 dB 이상 (생성 데이터 ds_007 창 비교로 유지)
     "pos_rssi_window": "24h",        # 절대 잔차 창(배 단위 — 가짜 배는 생애 전체가 사칭)
     "pos_rssi_local_window": "1h",   # 자기 중앙값을 뺀 국소 창(진짜 배의 사칭 구간)
+    "pos_rssi_abs_path": True,       # (A) 절대 잔차 24 h 경로를 쓰나 — 생성 벌 True. 실해역은 배별 세기 편차(24 h 잔차 중앙값 p5 −13.5 /
+                                     #   p95 +11.9 dB)를 A 가 집어 False(B 국소 경로만) — 잠정(코디네이터 2026-10-09, A2 (d-2) 12-1)
     "pos_rssi_min_n": 25,            # 창 안 최소 행 수
     "txweak_slope_db": 5.0,          # 잠정 설계값(코디네이터 2026-10-09): 잔차~log10(거리) 기울기 |b| ≤ 이 값이면 "거리와 무관"
     "txweak_resid_std_db": 12.0,     # 잠정 설계값: 24 h 창 잔차 표준편차 ≤ 이 값이면 "일정" (행 σ≈10)
@@ -237,13 +241,21 @@ def _runs(flag: pd.Series, key: pd.Series) -> pd.Series:
 # ════════════════════════════════════════════════════════════════════
 # 위협 2 · DOS — 홍수 (가장 먼저 — 다른 규칙의 제외 집합)
 # ════════════════════════════════════════════════════════════════════
+def flood_dt_lo(thr: dict) -> float:
+    """홍수 간격 경계 = Table 1 최단 주기 2 s 에서 지터 여유(flood_dt_tol)를 뺀 값(1.6 s). 보고주기 가족도 같은 경계를 쓴다 —
+    [1.6, 2.0) s 는 홍수 증거가 아니라 '2 s 표 주기에 맞음'(공칭 2 s 배는 정상, 그 밖은 REPORT_RATE_FAST)."""
+    return float(thr["flood_dt_s"]) * (1.0 - float(thr["flood_dt_tol"]))
+
+
 def slot_flood(df: pd.DataFrame, thr: dict) -> pd.Series:
     """위치 보고 간격 < 2 s 지속 **또는** 프레임당 점유 > Rr 30 — SOG·상태 무관 (결정 문서 §2).
 
     ① 프레임당: 그 국이 그 프레임에서 낸 <b>위치 보고</b> 수가 Rr 30 을 넘으면 그 프레임의 행 전부(전 메시지).
        채널을 나눠 세지 않는다 — 규격의 Rr 은 한 국이 프레임 전체에서 쓸 수 있는 슬롯 수다. 질의·기지국 메시지는
        세지 않는다(질의 홍수·가짜 국은 각자 코드).
-    ② 지속: 위치 보고 간격 < 2 s 인 비율이 60건 중심창에서 0.5 이상이면 그 창의 위치 보고 행.
+    ② 지속: 위치 보고 간격 < 2 s × (1 − flood_dt_tol) = 1.6 s 인 비율이 60건 중심창에서 0.5 이상이면 그 창의 위치 보고 행.
+       공칭 2 s 배(SOG > 23 kn)도 SOTDMA 재선택 지터로 간격이 1.6~2.4 s 를 오가므로 2 s 를 글자대로 쓰면 정상 고속 배가 걸린다
+       (개발자 B 발견, 2026-10-09 A2 (d-2) 12-4). ±20% 는 격자 허용(grid_dev)과 같은 비율.
     25 kn 배의 2 s 는 정상, 1 s 는 홍수. 정박 배의 2 s 는 홍수가 아니라 과속(REPORT_RATE_FAST).
     """
     isp = df.msg_type.isin(POS_MSG).astype(int)
@@ -253,7 +265,7 @@ def slot_flood(df: pd.DataFrame, thr: dict) -> pd.Series:
     d = df[m].sort_values(["mmsi", "vsi_time"])
     if len(d):
         dt = d.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
-        fast = pd.Series(np.where(dt.notna(), (dt < thr["flood_dt_s"]).astype(float), np.nan), index=d.index)
+        fast = pd.Series(np.where(dt.notna(), (dt < flood_dt_lo(thr)).astype(float), np.nan), index=d.index)
         rate = _roll(fast, d.mmsi, thr["flood_window"])
         out.loc[d.index[rate.notna() & (rate >= thr["flood_rate"])]] = True
     return out
@@ -510,12 +522,12 @@ def rate_inputs(df: pd.DataFrame, thr: dict, exclude_mmsi: set | None = None) ->
     tol = np.where(d.nominal >= 180.0, thr["grid_dev_180_s"] / d.nominal, thr["grid_dev"])
     d["grid_dev"] = (d.ratio - d.k).abs()
     d["on_grid"] = (d.k >= 1) & (d.grid_dev <= tol)
-    # 자기 공칭보다 빠른 다른 표 주기에 맞음(±20%) — 2 s 미만은 홍수 영역
+    # 자기 공칭보다 빠른 다른 표 주기에 맞음(±20%) — 1.6 s(= 2 s − 지터 여유) 미만은 홍수 영역
     alt = pd.Series(False, index=d.index)
     step = pd.Series(0, index=d.index, dtype="int64")
     periods = sorted(thr["table1_periods"], reverse=True)
     for p in periods:
-        hitp = (d.dt >= thr["flood_dt_s"]) & ((d.dt - p).abs() <= thr["grid_dev"] * p) & (p < d.nominal * (1 - thr["grid_dev"]))
+        hitp = (d.dt >= flood_dt_lo(thr)) & ((d.dt - p).abs() <= thr["grid_dev"] * p) & (p < d.nominal * (1 - thr["grid_dev"]))
         alt |= hitp
         # 몇 단계 빠른가 — 공칭에서 p 까지 표 주기 수
         nstep = pd.Series([sum(1 for q in periods if p < q <= n) for n in d.nominal.to_numpy()], index=d.index)
@@ -534,7 +546,7 @@ def _offgrid_window(d: pd.DataFrame, thr: dict) -> pd.Series:
     FAST 와 OFFGRID 는 같은 창을 나눠 갖는다 — 창 안에서 행마다 다른 표 주기에 맞으면 FAST, 아니면 OFFGRID
     (옛 벌의 0.2~0.4배 주입은 절반이 표 주기 밖이라 둘로 갈려 떨어진다 — 2026-10-09 코디네이터 ⑧).
     """
-    bad = ~d.on_grid & (d.dt >= thr["flood_dt_s"])
+    bad = ~d.on_grid & (d.dt >= flood_dt_lo(thr))
     x = pd.Series(np.where(d.exempt, np.nan, bad.astype(float)), index=d.index)
     rate = _roll(x, d._key, thr["ri_window"])
     return rate.notna() & (rate >= thr["ri_rate"]) & bad & ~d.exempt
@@ -962,6 +974,7 @@ def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: se
         (A) 절대 잔차 24 h 중심창 평균 |m| ≥ 4 dB · ≥ 2.5 SE · n ≥ 25   — 가짜 배(생애 전체가 사칭)
         (B) 그 배의 평소 잔차 중앙값을 뺀 1 h 국소창 — 같은 문턱             — 진짜 배의 사칭 구간
         A ∪ B 가 위반(코디네이터 확인 2026-10-09). pos_kind ABSENT(공칭 3배 동안 위치 보고 0건인데 다른 메시지)는 확정.
+        thr["pos_rssi_abs_path"]=False 면 (B) 만 — 실해역(배별 세기 편차가 커서 A 가 정상 배 418척을 집는다, A2 (d-2) 12-1).
         송신기 약함 후보(24 h 잔차 평균 < 0 · 거리 기울기 |b| ≤ 5 dB/decade · 표준편차 ≤ 12 dB — 잠정 설계값)는 여기서 빼고
         REPORT_RATE_SLOW(TX_WEAK) 쪽으로 넘긴다. group_kind(같은 칸·시간 여러 MMSI 잔차 동일)는 feature 로만.
     """
@@ -991,10 +1004,11 @@ def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: se
         keep = ~Q._key.isin(txweak)
         r2, k2, t2 = r[keep], Q._key[keep], t[keep]
         if len(r2):
-            a = _window_offset(r2, k2, t2, thr["pos_rssi_window"], thr["pos_rssi_min_n"], thr, NOISE_STD_DB)
+            if thr.get("pos_rssi_abs_path", True):
+                a = _window_offset(r2, k2, t2, thr["pos_rssi_window"], thr["pos_rssi_min_n"], thr, NOISE_STD_DB)
+                hit.loc[a.index[a]] = True
             rc = r2 - r2.groupby(k2).transform("median")
             b = _window_offset(rc, k2, t2, thr["pos_rssi_local_window"], thr["pos_rssi_min_n"], thr, NOISE_STD_DB)
-            hit.loc[a.index[a]] = True
             hit.loc[b.index[b]] = True
     tw_mmsi = {int(k.split("/")[-1]) for k in txweak}
     return hit, {"pos_kind": kind, "group_kind": _attr(df), "txweak_candidates": tw_mmsi}

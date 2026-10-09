@@ -142,11 +142,17 @@ def knn_fold(T: pd.DataFrame, pool: np.ndarray, test: np.ndarray, target: str, c
     gate = float(np.percentile(sv[normal_v], a.gate_pct)) if normal_v.any() else float("inf")
     pt, st_ = TK._probs(pre, nn, Y[ref_i], T[test])
     unk = st_ > gate
+    # 코드별 관문(2026-10-09 A2 (b)-5): 코드 c 의 양성은 그 코드의 관문(≥ 공통 관문)으로 자른다 — train_knn.apply_code_gate 와 같은 식
+    pc = TK.code_gates(sv, Y[va], codes, gate, a.gate_pct) if getattr(a, "code_gate", False) else None
     preds = {}
+    any_pos = np.zeros(len(st_), bool)
     for j, c in enumerate(codes):
         t = th[c]
-        preds[c] = None if not t["trained"] else ((pt[:, j] >= t["threshold"]) & ~unk)
-    preds["_unknown_rate"] = float(unk.mean())
+        cut = (st_ > pc[c]) if pc else unk
+        preds[c] = None if not t["trained"] else ((pt[:, j] >= t["threshold"]) & ~cut)
+        if preds[c] is not None:
+            any_pos |= preds[c]
+    preds["_unknown_rate"] = float((unk & ~any_pos).mean()) if pc else float(unk.mean())
     return preds
 
 
@@ -172,6 +178,7 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=TK.K)
     ap.add_argument("--metric", default="euclidean")
     ap.add_argument("--gate-pct", type=float, default=TK.GATE_PCT)
+    ap.add_argument("--code-gate", action="store_true", help="kNN 코드별 Unknown 관문(train_knn --code-gate 와 같은 식)")
     a = ap.parse_args()
     t0 = time.time()
 
@@ -245,7 +252,7 @@ def main() -> int:
 
     doc = {"what": a.what, "tag": a.tag, "table": a.table.name, "folds": a.folds, "min_pos": a.min_pos,
            "params": {k: getattr(a, k) for k in ("no_selection", "rounds", "max_depth", "eta", "min_child_weight", "subsample",
-                                                 "colsample", "spw", "k", "metric", "gate_pct")},
+                                                 "colsample", "spw", "k", "metric", "gate_pct", "code_gate")},
            "feature_selection": (cfg.get("selection") or {}).get("meta"),
            "created": datetime.datetime.now().isoformat(timespec="seconds"), "seconds": round(time.time() - t0, 1),
            "results": results}

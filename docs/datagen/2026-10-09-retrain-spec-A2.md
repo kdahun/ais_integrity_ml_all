@@ -36,6 +36,14 @@
 11. 코드 옆에 속성(kind) 필터. `REPORT_RATE_SLOW` 는 갈래별 색(환경성 유실·미상은 위반 색이 아님). 실해역 `SPOOF_BASE_STATION` 은 "대조 불가" 배지. `UNAUTH_CONTROL_MSG` 는 실해역에서도 표시.
 12. 캡처 4장 `output/datagen/screenshots/console_r2_*.png`.
 
+### (d-2) A1 이 남긴 열린 것 (A1 CHANGES §5·§8)
+12-1. **실해역 `SPOOF_POSITION_RSSI` 418척 문제**: 절대 잔차(A 경로)가 배별 세기 편차(24 h 잔차 중앙값 p5 −13.5 / p95 +11.9 dB, 61% 의 배가 |m| ≥ 4)를 집는다. 실해역에는 **B 경로(자기 중앙값 뺀 1 h 국소)만** 적용하고 A 경로는 생성 벌에만 — 잠정(코디네이터), 콘솔 실해역 표시에 "A 경로 미적용" 배지. 적용 전후 배 수를 CHANGES 에. 사용자 확정 항목으로 NEXT_SESSION 에.
+12-2. `export_ml_inputs_xlsx.py`·`export_ml_inputs_plan_xlsx.py` 를 15코드·속성 체계로 고쳐 **최종 모델의 입력 검토표**(`output/datagen/ml_inputs_review_<날짜>.xlsx`: 코드별 설명·룰 판정 방식·코드별 입력 상세(SHAP·gain)·매트릭스)를 다시 뽑는다 — 사용자가 코드별 입력을 다시 리뷰할 자료.
+12-4. **SLOT_FLOOD 2 s 경계(개발자 B 발견)**: 공칭 2 s 인 정상 배(SOG > 23 kn)도 SOTDMA 재선택 지터(SI ±10%·NI)로 간격이 1.6~2.4 s 를 오가 "간격 < 2 s 비율 ≥ 0.5" 에 걸린다.
+      룰의 간격 경계를 2 s 의 −20%(1.6 s)로 두거나 "공칭 2 s 배는 ±20% 안이면 정상" 으로 — A1 룰(`engines/threat/rules.py` SLOT_FLOOD)을 고치고 ds_012~015 정상 고속 배 오탐 전후를 CHANGES 에. 프레임당 > Rr 30 조건은 그대로.
+12-5. ds_012~015 는 **v2 유실 모델**(수신 확률 = 신호 여유 로지스틱, 음영은 RSSI 를 깎는 그늘)로 만들어졌다 — ENV_LOSS 정답 창·REPORT_RATE_SLOW 의 M ≥ 10 dB 관문과 맞는지 ds_012 로 먼저 확인(룰 CONFIRMED 행 중 'WEAK 유실이 낀 간격' 비율이 A1 의 87.6% 에서 얼마로 내려가나).
+12-3. 콘솔·지도 예측 parquet 을 15코드로 재예측(`predict_ml.py` ds_015·실해역) — A1 은 29코드 산출을 0 채움으로 두었다.
+
 ### (e) 문서
 13. `2026-10-09-retrain-CHANGES.md`·`RUN.md`(배 수·회차·최종 ds_015 표·kind 표·90 미만 이유·거리 공식·콘솔·불변). `docs/datagen/NEXT_SESSION.md` 갱신. 어제 결과와의 대조(평균·90 이상 수)는 참고 표로.
 

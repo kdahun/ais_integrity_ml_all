@@ -99,6 +99,59 @@ def predict_knn(home: Path, E: pd.DataFrame, detail: dict | None = None) -> tupl
     return preds, info, float(out["is_unknown"].mean())
 
 
+def degenerate_check(preds: dict, info: dict, n_rows: int, label: str, allow: bool = False) -> list[str]:
+    """XGB 결함 검사(2026-10-09 A2 (c)-7, 어제 1회차 결함) — 학습된 코드의 예측이 전 행 양성 또는 전 행 음성이면 멈춘다.
+    (전 행 양성 = 재학습 트리 수 결함과 같은 증상. '모든 행이 같은 판정'은 모델이 깨진 것.)"""
+    bad = []
+    for c, p in preds.items():
+        if p is None or not info.get(c, {}).get("trained"):
+            continue
+        n = int(np.asarray(p).sum())
+        if n in (0, n_rows):
+            bad.append(f"{c}: 예측 {n}/{n_rows} ({'전 행 양성' if n else '전 행 음성'})")
+    if bad:
+        msg = f"✗ {label} 결함 검사 — 코드마다 n_pred ∈ {{0, 전체}} 인 코드 {len(bad)}개:\n  " + "\n  ".join(bad)
+        if allow:
+            print(msg + "\n  (--allow-degenerate 로 계속)")
+        else:
+            raise SystemExit(msg + "\n  모델을 확인할 것(채점 원장에는 기록하지 않았다). 의도된 결과면 --allow-degenerate.")
+    return bad
+
+
+def kind_rows(E: pd.DataFrame, codes: list[str], preds_by: dict, sel: np.ndarray) -> list[dict]:
+    """속성(kind)별 F1 — 참고 표 (2026-10-09 A2 §0 둘째). 정답 kind = truth_<속성>, 판정 kind = 룰의 rule_<속성>.
+    XGB·kNN 은 코드만 예측하므로 kind 는 룰의 속성을 빌린다(양성 행 ∧ rule_<속성>==kind). REPORT_RATE_SLOW 의 ENV_LOSS·UNKNOWN 은
+    위반이 아니라 kind 열끼리만(score_threat.score_frame 과 같은 규칙). preds_by: {(version, model): {code: pred}} — 룰은 ("-", "rule")."""
+    from aisint.engines.threat.rules import ATTR_OF_CODE
+    rows = []
+
+    def norm(col):
+        return E[col].astype("string").fillna("").astype(str).str.replace(r"\.0$", "", regex=True).to_numpy()
+
+    for c in codes:
+        attrs = ATTR_OF_CODE.get(c, ())
+        if not attrs:
+            continue
+        act = (E[f"y_truth__{c}"].to_numpy() > 0)
+        for attr in attrs:
+            if f"truth_{attr}" not in E.columns or f"rule_{attr}" not in E.columns:
+                continue
+            ta, ra = norm(f"truth_{attr}"), norm(f"rule_{attr}")
+            kinds = sorted((set(ta[sel]) | set(ra[sel])) - {""})
+            for (ver, model), preds in preds_by.items():
+                p = preds.get(c)
+                if p is None:
+                    continue
+                p = np.asarray(p, bool)
+                for kd in kinds:
+                    nonviol = (c == "REPORT_RATE_SLOW" and kd not in ("CONFIRMED", "TX_WEAK"))
+                    pk, ak = ((ra == kd), (ta == kd)) if nonviol else (((ra == kd) & p), ((ta == kd) & act))
+                    m = metrics(pk[sel], ak[sel])
+                    rows.append({"version": ver, "model": model, "code": c, "attr": attr, "kind": kd,
+                                 "nonviolation": nonviol, "pos_ships": int(E.loc[sel & ak, "mmsi"].nunique()), **m})
+    return rows
+
+
 def known_bad_mask(E: pd.DataFrame, run: str) -> np.ndarray | None:
     """생성기 known_bad_labels.json 의 행(수신분)을 평가표에서 찾는다 — (mmsi, vsi_time ±1 s, msg_type)."""
     f = GEN_OUT / f"{run}.known_bad_labels.json"
@@ -129,6 +182,7 @@ def main() -> int:
                          "주면 전체 배 집계(all_ships)를 나란히 낸다")
     ap.add_argument("--out", type=Path, default=OUT / "model_compare.json")
     ap.add_argument("--note", default=None, help="채점 원장(eval_scoring_log.jsonl)에 남길 사유 — 재채점일 때 반드시 적는다")
+    ap.add_argument("--allow-degenerate", action="store_true", help="XGB/kNN 결함 검사(전 행 양성/음성)에 걸려도 계속")
     a = ap.parse_args()
 
     E_full = pd.read_parquet(a.eval_table)
@@ -177,6 +231,7 @@ def main() -> int:
             out["all_ships"] = {k: m_all[k] for k in ("n_true", "n_pred", "tp", "fp", "fn", "precision", "recall", "f1")}
         return out
     rule_rows = {c: both(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy(), c, "exclude") for c in codes}
+    preds_by: dict = {("-", "rule"): {c: E[f"y_rule__{c}"].to_numpy() > 0 for c in codes}}
     for v, target in VERSIONS.items():
         models = Path(a.models.format(v=v))
         home = train_knn.home_dir(a.homes.format(v=v))
@@ -185,13 +240,21 @@ def main() -> int:
         xp, xi = (predict_xgb(models, E) if (models / "report.json").exists() else ({}, {}))
         if not xi:
             vm["xgb_missing"] = True
+        else:
+            # 결함 검사(채점 직후·원장 기록 전): 코드마다 n_pred ∈ {0, 전체} 이면 멈춘다 — 어제 1회차 XGB 결함(전 행 양성)의 재발 방지
+            vm["degenerate_xgb"] = degenerate_check(xp, xi, len(E), f"버전 {v} XGB", a.allow_degenerate)
         if (home / "artifacts" / "reference.joblib").exists():
             kp, ki, unk = predict_knn(home, E)
             vm["knn_unknown_rate"] = unk
+            vm["degenerate_knn"] = degenerate_check(kp, {c: {"trained": t.get("trained", True)} for c, t in ki.items()},
+                                                    len(E), f"버전 {v} kNN", a.allow_degenerate)
+            vm["knn_code_gate"] = bool((train_knn.load_engine(home).gate or {}).get("per_code"))
         else:
             kp, ki = {}, {}
             vm["knn_missing"] = True
         versions_meta[v] = vm
+        preds_by[(v, "xgb")] = xp
+        preds_by[(v, "knn")] = kp
         for model, preds in (("xgb", xp), ("knn", kp)):
             if preds.get("SPOOF_TELEPORT") is not None:
                 tele[(model, v)] = preds["SPOOF_TELEPORT"]
@@ -276,6 +339,8 @@ def main() -> int:
             "versions": versions_meta,
         },
         "rows": rows, "fidelity": fidelity, "known_bad": known_bad,
+        # 속성(kind)별 F1 — 참고 표(정식은 코드별). 정식 무리(PRIMARY)에서 집계
+        "kind_rows": kind_rows(E, codes, preds_by, PRIMARY),
     }
     # 시험지 채점 횟수 — 평가 벌마다 append-only 원장(ds_011 은 한 번만 채점한다는 규칙의 증거, 2026-10-08 A2 §0)
     log = OUT / "eval_scoring_log.jsonl"
@@ -309,6 +374,18 @@ def main() -> int:
             if f["n_rule"]:
                 print(f"  {f['model']:4s} {f['code']:28s} 룰 {f['n_rule']:>7,} 예측 {f['n_pred']:>7,} "
                       f"F1 {pct(f['f1_vs_rule'])}")
+    if doc["kind_rows"]:
+        print("\n속성(kind)별 F1 — 참고 (룰 / G xgb / G knn / R xgb / R knn)")
+        kb = {}
+        for r in doc["kind_rows"]:
+            kb.setdefault((r["code"], r["attr"], r["kind"]), {})[(r["version"], r["model"])] = r
+        for (c, at, kd), d in kb.items():
+            first = next(iter(d.values()))
+
+            def g(k):
+                return pct(d[k]["f1"]) if k in d else "    —"
+            print(f"  {c:26s} {at + '=' + kd:34s} 정답 {first['n_true']:>7,} │ {g(('-', 'rule'))} │ {g(('G', 'xgb'))} {g(('G', 'knn'))} │ {g(('R', 'xgb'))} {g(('R', 'knn'))}"
+                  + ("  (위반 아님 — kind 열끼리)" if first["nonviolation"] else ""))
     if known_bad:
         print(f"\n알려진 라벨 결함 {known_bad['rows_in_eval']}행 뺀 SPOOF_TELEPORT (참고)")
         for s in known_bad["scores"]:

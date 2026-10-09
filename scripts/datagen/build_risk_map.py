@@ -43,13 +43,13 @@ from aisint.engines.threat import rssi as RS  # noqa: E402  — 호출만, 수�
 from aisint.engines.threat import rules as R  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
-DATASETS = {"ds_008": {"key": "ds008", "db": dbenv.DATAGEN},
-            "ds_011": {"key": "ds011", "db": dbenv.DATAGEN},          # 2026-10-08 A2 평가 벌 (학습 ds_007~010)
+DATASETS = {"ds_015": {"key": "ds015", "db": dbenv.DATAGEN},          # 2026-10-09 A2 평가 벌 (학습 ds_012~014 · 15코드)
             "real": {"key": "real", "db": dbenv.REAL}}
 KEY = ["site_id", "mmsi", "msg_type", "vsi_time", "vsi_slot", "channel"]
 POS_MSG = (1, 2, 3, 4, 11, 18, 19)          # 좌표가 있는 메시지 종류(엔진 조회 기준 1·2·3·4·11)
 from aisint.risk import threats as TH  # noqa: E402
-CODES = TH.ml_codes()            # 위협 엔진 19 + 동결 룰베이스 EVENT9 — 표에 없는 코드는 아래서 뺀다
+CODES = TH.ml_codes()            # 위협 엔진 15코드 (2026-10-09) — 표에 없는 코드는 아래서 뺀다
+ATTR_COLS = list(R.ATTR_COLS)   # 속성(kind) 열 — rule_<속성>·truth_<속성>·code_primary 를 지도용 표에 같이 싣는다(화면 kind 필터·배지)
 VERSIONS = ("G", "R")
 
 
@@ -173,6 +173,14 @@ def main() -> int:
     if has_truth:
         for c in CODES:
             M[f"y_truth__{c}"] = T[f"y_truth__{c}"].astype("int8").to_numpy()
+    # 속성(kind) 열 — 룰(rule_<속성>) · 정답(truth_<속성>) · code_primary (2026-10-09 A2 (d)-11)
+    for a_ in ATTR_COLS:
+        if f"rule_{a_}" in T.columns:
+            M[f"rule_{a_}"] = T[f"rule_{a_}"].astype("string").to_numpy()
+        if has_truth and f"truth_{a_}" in T.columns:
+            M[f"truth_{a_}"] = T[f"truth_{a_}"].astype("string").to_numpy()
+    if "code_primary" in T.columns:
+        M["code_primary"] = T["code_primary"].astype("string").to_numpy()
 
     # ── 예측 두 버전
     preds_meta = {}
@@ -279,6 +287,12 @@ def main() -> int:
             "rule_positives": {c: int(M[f"y_rule__{c}"].sum()) for c in CODES},
             "rule_mmsi": {c: int(M.loc[M[f"y_rule__{c}"] > 0, "mmsi"].nunique()) for c in CODES},
             "rssi_resid_threshold_db": R.THRESHOLDS["rssi_resid_db"],
+            "n_codes": len(CODES), "attr_cols": ATTR_COLS,
+            # 실해역 배지(A2 (d)-11·12-1): SPOOF_POSITION_RSSI (A) 절대 잔차 경로 적용 여부 · SPOOF_BASE_STATION 대조 불가(VDO 없음) 행·국
+            "pos_rssi_abs_path": bool(meta_t.get("pos_rssi_abs_path", True)),
+            "sbs_vdo_na": ({"rows": int((M["rule_sbs_basis"] == "VDO_NA").sum()),
+                            "stations": int(M.loc[M["rule_sbs_basis"] == "VDO_NA", "mmsi"].nunique())}
+                           if "rule_sbs_basis" in M.columns else None),
             "snr_fit": snr_fit,
             "table_meta_created": meta_t.get("created"), "table_mtime": datetime.datetime.fromtimestamp(table.stat().st_mtime).isoformat(timespec="seconds"),
             "commit": commit, "created": datetime.datetime.now().isoformat(timespec="seconds"),
