@@ -154,7 +154,28 @@
 
 ## 5. 실해역 (부산 site 1, DB 전 기간 2026-06-09 ~ 07-31) — 15코드 룰, 코드별 배·행
 
-@@REAL@@
+`build_ml_table.py --real --name real --rules-dir output/datagen/rules_real` — 조회 1,036,455행(site 1 VDM 808,487행 · 650척), 316초. VDO 없음(`sentence_type` 전부 VDM), ais_msg_16·22 없음.
+
+| 코드 | 행 | 배 | kind(행) | 읽는 법 |
+|---|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 0 | 0 | — | 실측 국 9곳이 전부 목록(adjacent=1)에 있고 선박 형식 MMSI 의 기지국 메시지 없음 |
+| `SPOOF_BASE_STATION` | 0 | 0 | **대조 불가(VDO_NA) 7,045행 · 정식 국 6** | VDO 가 없어 ①은 불가, ②좌표·③배치 불일치 0. 실해역 사칭 판정엔 운영국 송신 로그 적재 필요(결정 §1) |
+| `SLOT_FLOOD` | 31,231 | 12 | — | 옛 50 → 규격 30 으로 되돌려 12척(옛 11척·36,255행과 비슷) |
+| `INTERROGATION_FLOOD` | 297 | 3 | — | 질의 행만 |
+| `REPORT_RATE_FAST` | 12,103 | 87 | — | 옛 RI_DIST_BAD 129,756행·52척 → 표를 안 지키는 창 안에서 '다른 표 주기' 행만 |
+| `REPORT_INTERVAL_OFFGRID` | 8,002 | 104 | — | 옛 동결 RI_INTERVAL_BAD 19,322행·399척 |
+| `REPORT_RATE_SLOW` | 10,164 | 79 | CONFIRMED 9,565 · TX_WEAK 599 | 옛 RI_DIST_SLOW 4,278행·14척. ENV_LOSS 0·UNKNOWN 은 플래그 밖 |
+| `NAV_INPUT_INVALID` | **466,937** | **256** | STATUS_STUCK 301,140 · STATUS_UNDEFINED 136,777 · POS_DEFAULT 28,989 · SOG_NA 31 | 결정 §3 예상대로 가장 흔하다(행의 58%, 배의 39%) |
+| `SPOOF_POSITION_RSSI` | **487,756** | **418** | REPORT 439,548 · ABSENT 30,483 · INTERP 17,725 | ⚠ 옛 룰의 "정상 선박 396척" 문제 그대로 — 배별 세기 편차(배별 24 h 잔차 중앙값 p5 −13.5 / p95 +11.9 dB, 61% 의 배가 \|m\| ≥ 4) 를 절대 잔차(A 경로, 걸린 행의 72%)가 집는다. 생성 벌 가짜 배는 잔차가 거리에 강하게 따라가고(\|기울기\| 중앙 34 dB/decade) 실해역 배는 상수 편차가 아니라(상수 프로필 7%) 기울기·표준편차로도 못 가른다 → 실해역은 **B 경로(자기 중앙값 뺀 국소)만** 쓰거나 배별 기준선 보정이 필요(열린 결정, A2·사용자) |
+| `SPOOF_POSITION_JUMP` | 275 | 19 | CLONE 180 · TELEPORT 95 | 옛 CLONE 0·TELEPORT 0(룰) |
+| `SPOOF_STATIC_DATA` | 5,048 | 1 | — | 옛 2,052행·1척 → 가짓수 3·목적지 제외 뒤 같은 1척 |
+| `ON_LAND` | 0 | 0 | — | 스푸핑 판정 배 제외(418척) 뒤 0 — 옛 0 |
+| `CH_ALTERNATION_FAIL` | 0 | 0 | — | 유실 없는 쌍 ≥ 20 중 같은 채널 ≥ 0.3 인 배 없음 (옛 6 프레임 방식 9,492행·46척은 실해역 유실이 만든 것) |
+| `SLOT_MAP_VIOLATION` | 213,446 | 453 | UTC_SYNC_OFFSET 184,576(110척) · NUM_MISMATCH 21,515(85척) · INTRUSION_VESSEL 3,087 · OFFSET_NOT_KEPT 2,005 · RESELECT 1,855 · INTRUSION_FATDMA 408 | UTC 110척 ≈ 옛 SLOT_SYNC_OFFSET_DIST 114척(배 단위). 실해역 2·4·6 행의 34% 가 37.5 배수 어긋남(k −2·−1 이 많음) — 수신기 시각축 문제 가능성, 기록 |
+| `SLOT_TIMEOUT_BAD` | 1,013 | 159 | NOT_DECREMENTED 651 · REINIT 362 (direct 853 · window 160) | 옛 TIMEOUT_DIST_BAD 557행·3척 |
+
+`code_primary` 분포: SPOOF_POSITION_RSSI 487,756 · NAV_INPUT_INVALID 78,478 · SLOT_MAP_VIOLATION 51,999 · SLOT_FLOOD 31,231 · SPOOF_STATIC_DATA 3,340 · OFFGRID 2,156 · SLOW 988 · FAST 761 · INTERROGATION 297 · JUMP 275 · TIMEOUT 63.
+동결 룰베이스 참고: 이벤트 619,557 · hold R1-1 103,552 · R1-2 94,703 · R1-3 6,787행(빼지 않음). 표 `output/datagen/ml_table_real.parquet`(808,487 × 204), meta `ml_table_real.meta.json`.
 
 (옛 29코드 결과는 어젯밤 CHANGES §7 표 — `RI_TOO_FAST`/`RI_DIST_BAD` 237·52척 → REPORT_RATE_FAST/OFFGRID, `RI_DIST_SLOW` 14척 → REPORT_RATE_SLOW 등으로 읽는다.)
 
@@ -261,4 +282,10 @@
 
 ## 9. 커밋
 
-@@COMMITS@@
+| 커밋 | 내용 |
+|---|---|
+| 34325aa | (a)(b) 위협 엔진 15코드 룰·속성·code_primary · 별칭 표 · threats.py |
+| fd13f2d | (c)(d) feature 148·손 목록·kNN · 학습표 15코드+속성+ENV_LOSS · 채점기·문턱 감사 · 문서 |
+| (이 커밋) | CHANGES §5 실해역 표·§9 · 속성 문자열 통일 |
+
+`output/`·`data_cache`·`.claude/` 는 커밋하지 않았다. 생성 벌 표 `ml_table_ds008|ds011.parquet`(B+F)·실해역 표·채점 json·문턱 감사는 `output/datagen/`.
