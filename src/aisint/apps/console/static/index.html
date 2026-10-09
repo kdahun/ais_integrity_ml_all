@@ -545,12 +545,13 @@ function compareTable(C){
     +MODELS.map(([k,l])=>`<th colspan="4">${l}</th>`).join('')+`</tr><tr>`
     +MODELS.map(()=>`<th title="참고용 — 위반이 드물어 늘 높다">정확도*</th><th>정밀도</th><th>재현율</th><th>F1</th>`).join('')+`</tr>`;
   const body=codes.map(c=>{
-    const row=by[c], f1s=MODELS.map(([k])=>row[k]&&row[k].trained&&row[k].f1!=null?row[k].f1:-1);
+    const row=by[c], f1s=MODELS.map(([k])=>row[k]&&row[k].trained&&!row[k].structural_untrained&&row[k].f1!=null?row[k].f1:-1);
     const best=Math.max(...f1s);
     const n=(row.rule||{}).n_true;
     return `<tr><td style="text-align:left"><b>${c}</b></td><td>${n!=null?fmt(n):'–'}</td>`+MODELS.map(([k],i)=>{
       const r=row[k];
       if(!r||!r.trained)return `<td colspan="4" class="untrained" title="${(r&&r.reason)||''}">학습 불가${r&&r.reason?' — '+r.reason:''}</td>`;
+      if(r.structural_untrained)return `<td colspan="4" class="untrained" title="${r.structural_note||''}">학습 불가(구조적) <span class="hint">참고 F1 ${pct(r.f1)} — 외운 것 · 평균에서 제외</span></td>`;
       const hl=best>0&&f1s[i]===best?' hl':'';
       const other=r.hold_included||r.hold_excluded, otherLabel=r.hold_included?'hold 포함':'hold 제외';
       let sub=other?`<br><span class="hint" title="${otherLabel} 시 F1 (TP ${other.tp} · FP ${other.fp} · FN ${other.fn})">${otherLabel} ${pct(other.f1)}</span>`:'';

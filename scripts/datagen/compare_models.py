@@ -41,6 +41,8 @@ import train_knn  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 VERSIONS = {"G": "truth", "R": "rule"}
+# 학습 양성 배가 구조적 상한이라 ML 결과를 정식으로 치지 않는 코드(코디네이터 2026-10-09 저녁) — 값은 남기고 평균·90 이상 집계에서 뺀다
+STRUCTURAL_UNTRAINED = {"SPOOF_BASE_STATION": "학습 불가(구조적) — 학습 벌의 정식 국 사칭 대상이 1곳(배 1척, 화이트리스트 3국)이라 ML 은 외운 것. 룰(100)만 정식"}
 from aisint.paths import generator_out  # noqa: E402
 GEN_OUT = generator_out()          # .env.local AISINT_GENERATOR_OUT, 없으면 형제 저장소 out/
 
@@ -285,7 +287,12 @@ def main() -> int:
                                      "precision", "recall", "f1")}})
                     continue
                 # 버전 G 는 hold 포함이 기본, 버전 R 은 hold 제외가 기본 — 다른 쪽 값을 나란히 둔다
-                rows.append({**base, "trained": True, **both(np.asarray(p), act_all, c, "exclude" if v == "R" else "include")})
+                rec = {**base, "trained": True, **both(np.asarray(p), act_all, c, "exclude" if v == "R" else "include")}
+                if c in STRUCTURAL_UNTRAINED:
+                    # 코디네이터 2026-10-09 저녁: 학습 양성 배가 구조적 상한(정식 국 1곳 = 배 1척)이라 ML 은 '학습 불가(구조적)' —
+                    # 값은 참고('외운 것')로 남기되 평균·90 이상 집계에서 뺀다. 룰만 정식.
+                    rec.update(structural_untrained=True, structural_note=STRUCTURAL_UNTRAINED[c])
+                rows.append(rec)
                 if v == "R":
                     fm = metrics(np.asarray(p)[km], E[f"y_rule__{c}"].to_numpy()[km])
                     fidelity.append({"version": v, "model": model, "code": c,
@@ -364,6 +371,14 @@ def main() -> int:
         return f"{x * 100:5.1f}" if x is not None else "    —"
     print(f"\n{'코드':28s} {'정답':>7s} │ {'룰 F1':>6s} │ {'G xgb':>6s} {'G knn':>6s} │ {'R xgb':>6s} {'R knn':>6s}")
     by = {(r["version"], r["model"], r["code"]): r for r in rows}
+    doc["meta"]["structural_untrained"] = {c: n for c, n in STRUCTURAL_UNTRAINED.items() if c in codes}
+    avg = {}
+    for key in (("-", "rule"), ("G", "xgb"), ("G", "knn"), ("R", "xgb"), ("R", "knn")):
+        vals = [(rule_rows[c] if key[1] == "rule" else by[(key[0], key[1], c)]) for c in codes]
+        vals = [r["f1"] for r in vals if r.get("f1") is not None and r.get("trained", True) and not (key[1] != "rule" and r.get("structural_untrained"))]
+        avg[f"{key[0]}_{key[1]}" if key[0] != "-" else "rule"] = {"mean_f1": float(np.mean(vals)) if vals else None, "n": len(vals), "n_ge90": int(sum(1 for x in vals if x >= 0.9))}
+    doc["meta"]["averages"] = avg
+    a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
     for c in codes:
         extra = ""
         if eval_groups is not None:
@@ -372,6 +387,9 @@ def main() -> int:
         print(f"{c:28s} {rule_rows[c]['n_true']:>7,} │ {pct(rule_rows[c]['f1']):>6s} │ "
               f"{pct(by[('G', 'xgb', c)]['f1']):>6s} {pct(by[('G', 'knn', c)]['f1']):>6s} │ "
               f"{pct(by[('R', 'xgb', c)]['f1']):>6s} {pct(by[('R', 'knn', c)]['f1']):>6s}{extra}")
+    print("평균 F1(학습 불가·구조적 제외) · 90 이상 수: " + " · ".join(f"{k} {pct(v['mean_f1'])} ({v['n_ge90']}/{v['n']})" for k, v in avg.items()))
+    if B_ONLY is not None:
+        print(f"가짜 주체 배(F) 제외 집계(b_only, 참고) = 평가 가족 B 만 {int((PRIMARY & B_ONLY).sum()):,}행")
     if eval_groups is not None:
         print(f"\n정식 채점 = 평가 무리 {sorted(eval_groups)} {int(PRIMARY.sum()):,}행 · 전체배 = 같은 예측을 표 전체 {len(E):,}행으로 집계(참고, 룰/Gx/Gk/Rx/Rk)")
     if fidelity:
