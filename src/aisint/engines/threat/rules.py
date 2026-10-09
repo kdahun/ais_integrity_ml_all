@@ -588,6 +588,8 @@ def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict) ->
         ENV_LOSS    창 평균 M < 10 dB 이고 같은 칸·시간 다른 배들의 M 중앙값도 < 10 dB      — 위반 아님(지도 환경 지표)
         TX_WEAK     이 배의 칸·시간 평균 잔차가 같은 칸·시간 다른 배 분포(배별 평균의 중앙값)보다 2.5 SE 이상 낮고(n ≥ 25),
                     서로 다른 칸 2곳 이상에서 그렇다(위치를 바꿔도 지속)                     — 위협 5 ㉠ (통계 기준, 절대 dB 문턱 없음)
+                    <b>배의 속성</b>이라 조건을 만족한 배의 위치 보고 행 전부에 붙인다(창 안 행만이 아니라 — 코디네이터 2026-10-09 저녁,
+                    UTC_SYNC_OFFSET 과 같은 배 단위. 정답(생성기 TX_WEAK = 그 배 전 행)과 입도가 같다)
         CONFIRMED   창 평균 M ≥ 10 dB 이고 p10 ≥ 1.5                                            — 위협 5 ㉡ 설정
         UNKNOWN     그 밖(M ≥ 10 인데 p10 < 1.5, 잡음층·표본 없음)                              — 보류
     지배 배수 몫·창 SNR 15 는 생성 데이터 분포라 룰 조건에서 뺐다(ML 입력으로만).
@@ -602,8 +604,7 @@ def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict) ->
     ratio = d.ratio.where(~d.exempt & d.dt.notna())
     p10 = _roll(ratio, d._key, thr["ri_window"], "quantile", min_periods=10, q=0.10)
     win = rate.notna() & (rate >= thr["ri_rate"])
-    if not win.any():
-        return hit, kind
+    # (win 이 비어도 TX_WEAK 는 배 단위라 계속 — 아래 txweak_ships)
     # 신호 여유 M — 잡음층은 수신소 전체 행(전 배)에서
     nf = _noise_floor(df, thr).reindex(d.index)
     M = d.vsi_rssi.astype(float) - nf
@@ -640,8 +641,8 @@ def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict) ->
             txweak_ships = set(cells.index[cells >= thr["txweak_min_cells"]])
     m_lo = Mw < thr["sig_margin_db"]
     env_lo = env_M < thr["sig_margin_db"]
-    k_env = win & m_lo & env_lo
-    k_tx = win & d.mmsi.isin(txweak_ships) & ~k_env
+    k_tx = d.mmsi.isin(txweak_ships)                      # 배 단위 — 그 배의 위치 보고 행 전부(창 무관)
+    k_env = win & m_lo & env_lo & ~k_tx
     k_conf = win & (Mw >= thr["sig_margin_db"]) & (p10 >= thr["ri_slow_p10"]) & ~k_tx
     k_unk = win & ~k_env & ~k_tx & ~k_conf
     kind[k_env] = "ENV_LOSS"

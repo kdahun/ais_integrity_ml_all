@@ -598,7 +598,43 @@ def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
     tf["truth_exclude"] = V.mmsi.isin(ex_mmsi).to_numpy()
     _strip_first_not_decremented(V, tf)
     _strip_interrogation_responses(V, tf)
+    _add_absent_for_pos_default(V, tf)
     return pd.concat([out, tf], axis=1)
+
+
+def _add_absent_for_pos_default(V: pd.DataFrame, tf: pd.DataFrame) -> None:
+    """정답 보정 3(코디네이터 2026-10-09 저녁): NAV_INPUT_INVALID:POS_DEFAULT 라벨이 공칭 3배(정박 9 분) 넘게 이어진 구간은 사용자 결정
+    (결정 문서 §5-2·§5-4 '좌표 기본값 지속 = 위치 미확인 = 스푸핑 확정')대로 정답에도 SPOOF_POSITION_RSSI(pos_kind=ABSENT) 를 함께 단다.
+    생성기 정답지는 NAV 만 달아 두었으므로 ml_all 이 더한다(가족이 다른 코드는 공존). 구간·공칭은 룰 interp_positions 와 같은 식 —
+    같은 (수신소, 배)에서 POS_DEFAULT 라벨 위치 보고가 이어진 구간의 길이(끝 − 처음) > pos_absent_factor × 공칭(table1_nominal 의 구간 중앙값)."""
+    m = (tf["truth_nav_input_kind"] == "POS_DEFAULT").fillna(False).to_numpy() & V.msg_type.isin((1, 2, 3)).to_numpy()
+    if not m.any():
+        return
+    thr = threat_rules.THRESHOLDS
+    cols = ["mmsi", "msg_type", "vsi_time", "speed", "heading", "course"] + [c for c in ("status", "site_id") if c in V.columns]
+    P = V.loc[m, cols].copy()
+    site = P.site_id.astype(int) if "site_id" in P.columns else pd.Series(1, index=P.index)
+    P = P.assign(_site=site.to_numpy()).sort_values(["_site", "mmsi", "vsi_time"], kind="stable")
+    key = P._site.astype(str) + "/" + P.mmsi.astype(str)
+    gap = P.groupby(key)["vsi_time"].diff().dt.total_seconds()
+    # 구간 = 같은 배에서 POS_DEFAULT 행이 30 분(segment 경계) 안으로 이어진 것
+    brk = (key != key.shift()) | gap.isna() | (gap > thr["segment_gap_s"])
+    rid = brk.cumsum()
+    nom = pd.Series(threat_rules.table1_nominal(P, thr) if "status" in P.columns else 10.0, index=P.index)
+    tsec = P.vsi_time.to_numpy("datetime64[ns]").astype("int64") / 1e9
+    span = pd.Series(tsec, index=P.index).groupby(rid).transform(lambda x: x.max() - x.min())
+    nom_run = nom.groupby(rid).transform("median")
+    hit = span > thr["pos_absent_factor"] * nom_run
+    idx = P.index[hit.to_numpy()]
+    if len(idx):
+        tf.loc[idx, "y_truth__SPOOF_POSITION_RSSI"] = 1
+        kd = tf.loc[idx, "truth_pos_kind"]
+        tf.loc[idx[kd.isna().to_numpy()], "truth_pos_kind"] = "ABSENT"
+        n_runs = rid[hit].nunique()
+        print(f"  정답 보정: POS_DEFAULT 지속 구간(> 공칭 {thr['pos_absent_factor']:g}배) {len(idx):,}/{int(m.sum()):,}행 · {n_runs}구간 · "
+              f"{V.loc[idx, 'mmsi'].nunique()}척 에 SPOOF_POSITION_RSSI(ABSENT) 정답 추가 (코디네이터 2026-10-09 저녁)")
+    else:
+        print(f"  정답 보정: POS_DEFAULT 라벨 {int(m.sum()):,}행 중 공칭 3배 넘는 지속 구간 없음")
 
 
 def _strip_first_not_decremented(V: pd.DataFrame, tf: pd.DataFrame) -> None:

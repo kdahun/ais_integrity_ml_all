@@ -198,6 +198,7 @@ def main() -> int:
         elif present - {"B", "F"}:
             eval_groups = {"B", "F"}
     PRIMARY = E_full.grp.isin(eval_groups).to_numpy() if eval_groups else np.ones(len(E_full), dtype=bool)
+    B_ONLY = (E_full.grp == "B").to_numpy() if ("grp" in E_full.columns and (E_full.grp == "F").any()) else None
     E = E_full                     # 예측은 전체 행에 한 번 — 채점만 PRIMARY(정식)·전체(참고)로 두 번 집계
     cfg = MF.load_config()
     codes = [c for c in cfg["codes"] if f"y_truth__{c}" in E.columns and f"y_rule__{c}" in E.columns]
@@ -229,6 +230,11 @@ def main() -> int:
             km_all = KEEP[c]
             m_all = metrics(pred[km_all], act[km_all]) if primary == "exclude" else metrics(pred, act)
             out["all_ships"] = {k: m_all[k] for k in ("n_true", "n_pred", "tp", "fp", "fn", "precision", "recall", "f1")}
+        if B_ONLY is not None:
+            # 가짜 주체 배(F = 그 벌 고유 주체: 사칭 송신기·가짜 국·정적 정보 사칭 배) 제외 — 평가 가족 B 만(코디네이터 2026-10-09 저녁 ③, 참고 열)
+            kb = km & B_ONLY
+            m_b = metrics(pred[kb], act[kb])
+            out["b_only"] = {k: m_b[k] for k in ("n_true", "n_pred", "tp", "fp", "fn", "precision", "recall", "f1")}
         return out
     rule_rows = {c: both(E[f"y_rule__{c}"].to_numpy(), E[f"y_truth__{c}"].to_numpy(), c, "exclude") for c in codes}
     preds_by: dict = {("-", "rule"): {c: E[f"y_rule__{c}"].to_numpy() > 0 for c in codes}}
