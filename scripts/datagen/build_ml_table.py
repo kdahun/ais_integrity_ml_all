@@ -391,6 +391,14 @@ def load_window(since: str, until: str) -> tuple[pd.DataFrame, dict]:
     if m20 is not None:
         m20["frame"] = pd.to_datetime(m20["frame"])
     ctx = {"sites": data.load_sites(), "msg5": m5, "msg20": m20}
+    # 2026-10-09 코드 재정의 — 채널 관리(Msg 22: 단일 채널 지정 면제)·Msg 4 내용·Msg 16 대상. 실해역 DB 엔 16·22 가 없다 → None
+    with get_engine().connect() as conn:
+        ctx["msg22"] = (pd.read_sql(text(f"SELECT * FROM ({_msg22_sql()}) q {win}"), conn, params=p) if has("ais_msg_22") else None)
+        ctx["msg4"] = (pd.read_sql(text(f"SELECT * FROM ({_msg4_sql()}) q {win}"), conn, params=p) if has("ais_msg_4") else None)
+        ctx["msg16"] = (pd.read_sql(text(f"SELECT * FROM ({_msg16_sql()}) q {win}"), conn, params=p) if has("ais_msg_16") else None)
+    for k_ in ("msg22", "msg4", "msg16"):
+        if ctx[k_] is not None:
+            ctx[k_]["vsi_time"] = pd.to_datetime(ctx[k_]["vsi_time"])
     # 2026-10-08 ML 통합 — 엔진 조회에 없는 두 가지를 스크립트 쪽 부가 조회로 붙인다(엔진 data.py 무변경).
     #   · 항해 상태(status): Table 1 의 정박·계류 180 s 분기. 위치 보고 행에 (mmsi, msg_type, vsi_time,
     #     vsi_slot, site_id, channel) 키로 붙인다 — 룰 ri_dist_bad 는 이 열이 있을 때만 쓴다.
@@ -409,8 +417,9 @@ def load_window(since: str, until: str) -> tuple[pd.DataFrame, dict]:
     st["vsi_slot"] = st["vsi_slot"].astype("Int64")
     st["channel"] = st["channel"].astype(str)
     st = st.drop_duplicates(subset=key)
-    j = a.reset_index().merge(st[key + ["status"]], on=key, how="left").set_index("index")
+    j = a.reset_index().merge(st[key + ["status", "accuracy"]], on=key, how="left").set_index("index")
     df["status"] = j["status"].reindex(df.index).astype(float)
+    df["accuracy"] = j["accuracy"].reindex(df.index).astype(float)      # 2026-10-09 — 점프 허용 거리의 ε_pos
     n_pos = int(df.msg_type.isin((1, 2, 3)).sum())
     n_st = int(df.status.notna().sum())
     print(f"  항해 상태 붙임 {n_st:,}/{n_pos:,} 위치 보고 행 ({n_st / max(n_pos, 1) * 100:.1f}%)")
@@ -431,12 +440,12 @@ def _status_sql() -> str:
     from aisint.engines.threat import data
     from aisint.engines.rulebase.db import get_engine
     branch = ("SELECT source_id, mmsi, {n} AS msg_type, recv_time, vsi_hour, vsi_minute, vsi_second, "
-              "vsi_slot, status FROM ais_msg_{n}")
+              "vsi_slot, status, accuracy FROM ais_msg_{n}")
     with get_engine().connect() as conn:          # 실해역 DB 에는 ais_msg_2 가 없다
         have = data._existing(conn, [f"ais_msg_{n}" for n in (1, 2, 3)])
     return f"""
 SELECT t.mmsi, t.msg_type, {data._VSI_TIME} AS vsi_time, t.vsi_slot, m.site_id,
-       split_part(m.ais_raw, ',', 5) AS channel, t.status
+       split_part(m.ais_raw, ',', 5) AS channel, t.status, t.accuracy
 FROM ({' UNION ALL '.join(branch.format(n=n) for n in (1, 2, 3) if f'ais_msg_{n}' in have)}) t
 JOIN ais_messages m ON m.id = t.source_id
 """
@@ -453,22 +462,61 @@ JOIN ais_messages m ON m.id = t.source_id
 """
 
 
+def _msg22_sql() -> str:
+    from aisint.engines.threat import data
+    return f"""
+SELECT t.mmsi, {data._VSI_TIME} AS vsi_time, t.vsi_slot, split_part(m.ais_raw, ',', 5) AS channel, m.site_id,
+       t.channel_a, t.channel_b, t.txrx, t.power, t.ne_lon, t.ne_lat, t.sw_lon, t.sw_lat, t.dest1, t.dest2, t.addressed
+FROM (SELECT source_id, mmsi, recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, channel_a, channel_b, txrx, power,
+             ne_lon, ne_lat, sw_lon, sw_lat, dest1, dest2, addressed FROM ais_msg_22) t
+JOIN ais_messages m ON m.id = t.source_id
+"""
+
+
+def _msg4_sql() -> str:
+    """Msg 4 내용(UTC 필드·정확도·EPFD·RAIM·통신상태) — VDM·VDO 둘 다(내용 일치 대조)."""
+    from aisint.engines.threat import data
+    from aisint.engines.rulebase.db import get_engine
+    with get_engine().connect() as conn:
+        stype = ("m.sentence_type" if data._has_column(conn, "ais_messages", "sentence_type")
+                 else "CASE WHEN m.ais_raw LIKE '!AIVDO%' THEN 'VDO' ELSE 'VDM' END")
+    return f"""
+SELECT t.mmsi, {data._VSI_TIME} AS vsi_time, t.vsi_slot, split_part(m.ais_raw, ',', 5) AS channel, m.site_id,
+       {stype} AS sentence_type, m.recv_time,
+       t.year, t.month, t.day, t.hour, t.minute, t.second, t.accuracy, t.lon, t.lat, t.epfd, t.raim, t.radio, t.sync_state
+FROM (SELECT source_id, mmsi, recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, year, month, day, hour, minute, second,
+             accuracy, lon, lat, epfd, raim, radio, sync_state FROM ais_msg_4) t
+JOIN ais_messages m ON m.id = t.source_id
+"""
+
+
+def _msg16_sql() -> str:
+    from aisint.engines.threat import data
+    from aisint.engines.rulebase.db import get_engine
+    with get_engine().connect() as conn:
+        stype = ("m.sentence_type" if data._has_column(conn, "ais_messages", "sentence_type")
+                 else "CASE WHEN m.ais_raw LIKE '!AIVDO%' THEN 'VDO' ELSE 'VDM' END")
+    return f"""
+SELECT t.mmsi, {data._VSI_TIME} AS vsi_time, t.vsi_slot, split_part(m.ais_raw, ',', 5) AS channel, m.site_id,
+       {stype} AS sentence_type, t.mmsi1, t.offset1, t.increment1, t.mmsi2, t.offset2, t.increment2
+FROM (SELECT source_id, mmsi, recv_time, vsi_hour, vsi_minute, vsi_second, vsi_slot, mmsi1, offset1, increment1,
+             mmsi2, offset2, increment2 FROM ais_msg_16) t
+JOIN ais_messages m ON m.id = t.source_id
+"""
+
+
 _STATUS_SQL = None
 _M20_TIMEOUT_SQL = None
 
 
 def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
-    """생성기 정답 → `y_truth__<CODE>` (score_threat 와 같은 기준 — 정확 일치, 별칭 적용)."""
-    import re
-    import ml_features as MF
-    from label_alias import canon_str
-    from score_threat import CODE_TO_CRITERION
+    """생성기 정답 → `y_truth__<15코드>` + `truth_<속성>` + `truth_exclude` (별칭 표 label_alias 한 곳, 2026-10-09).
 
-    # 두 표(score_threat 의 19코드 ↔ ml_features 의 28코드)가 어긋나면 채점 기준이 둘이 된다 — 멈춘다
-    bad = {c: (CODE_TO_CRITERION[c], MF.TRUTH_CRITERION.get(c)) for c in CODE_TO_CRITERION
-           if MF.TRUTH_CRITERION.get(c) != CODE_TO_CRITERION[c]}
-    if bad:
-        raise SystemExit(f"정답 기준 표가 어긋난다(score_threat ↔ ml_features): {bad}")
+    정답지 라벨 문자열(anomaly_types)을 키 (mmsi, frame, vsi_slot, channel) 로 붙이고 `label_alias.truth_frame` 으로
+    15코드·속성으로 옮긴다. truth_exclude = 옛 벌의 GHOST_FLEET 배 행(학습·채점 제외 집합).
+    """
+    from label_alias import canon_str, truth_frame
+
     f = TRUTH_DIR / f"{run}.parquet"
     if not f.exists():
         raise SystemExit(f"정답지가 없다: {f} — to_txt.py {run} 로 만든다")
@@ -484,10 +532,47 @@ def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
     out["truth_matched"] = m["anomaly_types"].notna()
     lab = m["anomaly_types"].fillna("").map(canon_str)
     out["truth_msg"] = lab
-    for code, crit in MF.TRUTH_CRITERION.items():
-        out[f"y_truth__{code}"] = lab.str.contains(
-            rf"(?:^|\|){re.escape(crit)}(?:\||$)", regex=True).astype("int8")
-    return out
+    tf = truth_frame(lab)
+    # 제외 집합은 배 단위 — 그 배의 모든 행
+    ex_mmsi = set(V.loc[tf.index[tf.truth_exclude], "mmsi"])
+    tf["truth_exclude"] = V.mmsi.isin(ex_mmsi).to_numpy()
+    _strip_first_not_decremented(V, tf)
+    _strip_interrogation_responses(V, tf)
+    return pd.concat([out, tf], axis=1)
+
+
+def _strip_first_not_decremented(V: pd.DataFrame, tf: pd.DataFrame) -> None:
+    """옛 벌 정답지는 time-out 이 안 줄어든 <b>쌍의 앞 행</b>(참값)도 TIMEOUT_NOT_DECREMENTED 로 라벨한다 — 새 정의(코디네이터
+    2026-10-09 ⑨, B 가 ds_012~ 를 그렇게 바꿈)는 틀린 값을 실은 둘째 행부터다. 틀린 값 행 = 같은 (수신소, 배, 채널, 슬롯)의 직전
+    관측이 1 프레임 전이고 time-out 이 −1 이 아닌 행. 그 밖의 라벨 행(앞 행·체인 첫 행)의 라벨을 뗀다(제자리)."""
+    m = (tf["truth_slot_timeout_kind"] == "NOT_DECREMENTED").fillna(False).to_numpy()
+    if not m.any() or "slot_timeout" not in V.columns:
+        return
+    S = V[V.msg_type.isin((1, 2)) & V.slot_timeout.notna() & V.vsi_slot.notna()]
+    site = S.site_id.astype(int) if "site_id" in S.columns else pd.Series(1, index=S.index)
+    Ss = S.assign(_site=site.to_numpy(), _slot=S.vsi_slot.astype(int).to_numpy(), _ch=S.channel.astype(str).to_numpy())
+    Ss = Ss.sort_values(["_site", "mmsi", "_ch", "_slot", "frame"], kind="stable")
+    g = Ss.groupby(["_site", "mmsi", "_ch", "_slot"], sort=False)
+    gap = (Ss.frame - g["frame"].shift()).dt.total_seconds() / 60.0
+    to_prev = g["slot_timeout"].shift()
+    wrong = (gap == 1) & (to_prev >= 1) & (Ss.slot_timeout != to_prev - 1) & (Ss.slot_timeout <= to_prev)
+    keep_idx = set(Ss.index[wrong.fillna(False)])
+    labeled = tf.index[m]
+    drop = [i for i in labeled if i not in keep_idx]
+    if drop:
+        tf.loc[drop, "y_truth__SLOT_TIMEOUT_BAD"] = 0
+        tf.loc[drop, "truth_slot_timeout_kind"] = pd.NA
+        print(f"  정답 보정: TIMEOUT_NOT_DECREMENTED 앞 행(참값) 라벨 {len(drop):,}/{len(labeled):,}행 뗌 (새 정의 — 둘째 행부터)")
+
+
+def _strip_interrogation_responses(V: pd.DataFrame, tf: pd.DataFrame) -> None:
+    """옛 벌 정답지는 질의 홍수의 <b>응답 행</b>(피해자 국의 Msg 7/11/13)도 INTERROGATION_FLOOD 로 라벨한다 — 새 정의
+    (결정 문서 §2)는 질의 행만. 응답 행의 라벨을 뗀다(제자리). ds_012~ 는 B 가 생성기에서 뺀다."""
+    from aisint.engines.threat.rules import RESPONSE_MSG
+    m = (tf["y_truth__INTERROGATION_FLOOD"] > 0).to_numpy() & V.msg_type.isin(RESPONSE_MSG).to_numpy()
+    if m.any():
+        tf.loc[tf.index[m], "y_truth__INTERROGATION_FLOOD"] = 0
+        print(f"  정답 보정: INTERROGATION_FLOOD 응답 행 라벨 {int(m.sum()):,}행 뗌 (새 정의 — 질의 행만)")
 
 
 # ── 동결 룰베이스 판정 열 (2026-10-08 ML 통합 §1-2) ─────────────────────────────────
