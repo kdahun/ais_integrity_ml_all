@@ -125,7 +125,7 @@ def _report_commit(models: Path) -> str | None:
 
 
 def verify(P: pd.DataFrame, E: pd.DataFrame, version: str, compare_json: Path) -> dict:
-    """ds_008 재현 확인 — 정답(y_truth__)으로 채점한 tp/fp/fn/tn 이 model_compare.json 과 같은가."""
+    """재현 확인 — 정답(y_truth__)으로 채점한 tp/fp/fn/tn 이 model_compare.json 과 같은가(정식 무리 행만, 2026-10-09)."""
     codes = [c for c in MF.load_config()["codes"] if f"y_truth__{c}" in E.columns]
     if not codes:
         return {"skipped": "정답 열(y_truth__) 없음 — 실해역 표"}
@@ -135,6 +135,10 @@ def verify(P: pd.DataFrame, E: pd.DataFrame, version: str, compare_json: Path) -
     ref = {(r["model"], r["code"]): r for r in doc["rows"] if r["version"] == version}
     res = {"compare": compare_json.name, "compare_commit": doc.get("meta", {}).get("commit"),
            "rows_checked": 0, "mismatch": [], "f1_match": 0}
+    # 2026-10-09 A2: compare_models 는 정식 무리(meta.eval.groups, 예 B+F)만 채점한다 — 같은 행으로 대조해야 한다
+    groups = (doc.get("meta", {}).get("eval") or {}).get("groups")
+    primary = E["grp"].isin(groups).to_numpy() if (groups and "grp" in E.columns) else np.ones(len(E), dtype=bool)
+    res["primary_rows"] = int(primary.sum())
     for model in ("knn", "xgb"):
         for c in codes:
             r = ref.get((model, c))
@@ -147,10 +151,10 @@ def verify(P: pd.DataFrame, E: pd.DataFrame, version: str, compare_json: Path) -
                     res["mismatch"].append({"model": model, "code": c, "why": "기준은 학습 불가인데 판정 양성이 있음"})
                 continue
             # 비교 행이 hold 제외(룰베이스 코드·버전 R)로 채점됐으면 같은 행만 — compare_models 와 같은 정책
-            keep = np.ones(len(E), dtype=bool)
+            keep = primary.copy()
             hc = f"hold_{MF.HOLD_GROUP[c]}" if c in MF.HOLD_GROUP else None
             if r.get("hold_policy") == "exclude" and hc and hc in E.columns:
-                keep = ~E[hc].astype(bool).to_numpy()
+                keep &= ~E[hc].astype(bool).to_numpy()
             m = CM.metrics(P[f"{model}__{c}"].to_numpy()[keep], E[f"y_truth__{c}"].to_numpy()[keep])
             diff = {k: (m[k], r[k]) for k in ("tp", "fp", "fn", "tn") if m[k] != r[k]}
             if diff:

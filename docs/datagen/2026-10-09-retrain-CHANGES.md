@@ -390,7 +390,44 @@ kNN Unknown: G 0.8% · R 1.1%(코드별 관문).
 | `SLOT_TIMEOUT_BAD` | slot_timeout_basis=window | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
 
 
-## 5. 90 미만 코드마다 이유와 필요한 것 — (채움)
+## 5. 90 미만 코드마다 이유와 필요한 것 (§0) — 오답 배·행을 직접 본 것
+
+어떻게 봤나: 예측 parquet(`pred_ds015_G|R.parquet`, §4 와 tp/fp/fn 완전 일치 확인)과 ds_015 표를 **정식 행(B+F)** 에서 코드·판정기별로 배 단위 tp/fp/fn 으로 세고
+(순수 FP 배 = 정답 0 인데 양성, 정답 배 안 FP = 라벨 안 붙은 행에 양성, FN 배 · 완전 놓침), 오답 배의 라벨·메시지 종류·속성(kind)을 봤다(`output/datagen/_wrong_ships_ds015.txt`).
+ds_015 를 보고 **아무것도 고치지 않았다** — 아래는 설명과 다음 할 일. "학습 배 n척" 은 §1-4.
+
+**먼저 알아야 할 사실 세 가지**
+1. **라벨 입도가 다른 코드**: 생성기 `TX_WEAK`(배 속성)는 그 배의 **모든 메시지**(Msg 5·12·10·6 포함)에 붙지만 `REPORT_RATE_SLOW` 룰·feature 는 위치 보고 행만 본다 → 비위치 행은 어떤 판정기도 못 집는다(G XGB FN 6,143 중 Msg 5/12/10 1,660행).
+2. **가짜 주체 배(F)의 부수 효과**: 가짜 송신기(SPOOF_STATIC_DATA·SPOOF_POSITION_RSSI 배)의 위치열·통신상태가 SOTDMA 처럼 움직이지 않아 룰 `SPOOF_POSITION_JUMP`(FP 7,754행 전부 F 배)·`SLOT_TIMEOUT_BAD`(FP 10,548행 중 F 배 다수)가 걸린다 — 코디네이터 ③, "가짜 주체 제외(B 만)" 열(§4)이 그 몫. 생성기 과제.
+3. **버전 R 은 룰 한계를 물려받는다**(R XGB 가 룰과 거의 같은 값: SLOW 7.6 ≈ 10.1, JUMP 41.9 ≈ 41.3, TIMEOUT 54.5 ≈ 58.0).
+
+### 5-1. 라벨 입도·정의 차이가 원인
+
+| 코드 | 90 미만 | 데이터로 본 이유 | 필요한 것 |
+|---|---|---|---|
+| `REPORT_RATE_SLOW` | 룰 **10.1** · G XGB **76.4** · G kNN **63.1** · R 7.6/17.2 | 정답 18,888행 중 **TX_WEAK 16,876**(CONFIRMED 2,012). 룰 TX_WEAK 는 "칸·시간 안 그 배 ≥ 25 행 · 칸 2곳" 통계 조건 — 송신기 약한 배는 수신 자체가 드물어(47척 중 30척 완전 놓침, 배당 7~300행) 조건을 못 채운다. 배 단위로 바꾼 뒤(§1-2 ①)에도 룰 TX_WEAK F1 2.6. G XGB 는 배 단위 feature(`ship_resid_z`·`rssi_resid_mean_24h`)로 TX_WEAK 배를 집지만 FN 6,143 중 **비위치 메시지 1,660행**(Msg 5·12·10 — SLOW 는 위치 보고 행에만 정의)·SOG_NA 배 1,594행(공칭 10 s 가정이 어긋남)·CONFIRMED 656. FP 1,736 은 홍수·OFFGRID·NAV 배의 느린 창. kNN 은 순수 FP 489척(느린 정상 배가 이웃). 룰 CONFIRMED 는 kind F1 60.6(정답 CONFIRMED 2,012 중 룰이 "창 비율 < 0.5" 로 안 보는 행 절반) | ① TX_WEAK 라벨을 위치 보고 행으로 좁히거나 코드를 "배 속성" 코드로 분리(채점 단위 = 배) — 사용자 결정 ② 룰 TX_WEAK 의 최소 행 25·칸 2곳은 약한 배가 못 채우는 조건 — 배 전체 잔차 평균(24 h)의 2.5 SE 로 바꾸는 안(설계값, OOF 로 확인) ③ SOG_NA 배의 공칭 가정 |
+| `SPOOF_POSITION_RSSI` | 룰 **40.7** · R XGB 55.7 · R kNN 52.7 (G 99.3/97.5) | 룰 FP 18,967행 = **TX_WEAK 배**(440234532 2,972 · 441487167 2,321 · 440200113 2,221 …) — 생성 벌은 (A) 절대 잔차 경로가 켜져 있고 송신기 약함 후보 제외(기울기 ≤ 5·표준편차 ≤ 12·n ≥ 25)가 이 배들을 못 거른다(행이 적거나 기울기가 큼). 룰 FN 9,280 = ABSENT 4,497(POS_DEFAULT 지속 정답 보정분 — 룰 ABSENT 가 그 구간을 다 못 덮음) + REPORT 4,783(사칭 송신기 2척 441587110·440139439 완전 놓침 — 잔차가 4 dB 안). G 모델은 넘는다 | 룰: TX_WEAK 배를 먼저 떼고(§1-2 ① 배 단위 결과를 세기 사칭 제외 집합으로) 재판정 — 순서만 바꾸는 것이라 다음 회차 룰 변경 후보. 실해역은 이미 B 경로만(§7-1) |
+| `SPOOF_POSITION_JUMP` | 룰 **41.3** · G kNN **78.7** · R 41.9/39.4 (G XGB 95.3) | 룰 FP 7,754행 전부 **가짜 주체(F) 배 132척**(SPOOF_STATIC_DATA·SPOOF_POSITION_RSSI 송신기 — 위치열이 허용 거리식을 넘게 튄다, 사실 2). 룰 FN 6,313 = **FROZEN 4,668**(룰 FROZEN kind F1 2.5 — "SOG ≥ 2 kn 인데 이동 < 0.3×" 10건 연속 조건을 정답(창 전체 라벨)이 안 채움) + CLONE 1,119(복제본·원본이 같은 프레임에 함께 안 들려 TELEPORT 로 감 — kind F1 CLONE 14.0) + TELEPORT 526. kNN FN 3,674 은 FROZEN·CLONE 배 50척 | 생성기: 가짜 송신기 위치열 연속성(F 배 제외 시 룰 F1 §4 열) · FROZEN 라벨 정의(연속 조건) 맞추기 · CLONE 은 수신소 2곳 |
+| `UNAUTH_CONTROL_MSG` | G/R XGB **78.2** (룰·kNN 100) | FP 8,605행 = **정식 국 2곳(4400103 7,420 · 4403102 1,185)의 전 행**. 화이트리스트 국 3곳 중 가족 분할로 **2곳이 평가쪽(B)** 에 가 학습에는 "등록 국의 정당한 Msg 4/20/22/23"(음성)이 1국뿐 → XGB 가 `wl_listed`=1 음성을 거의 못 배웠다(§3-1 CV 인공물과 같은 구조). kNN 은 같은 feature 공간에서 1국의 음성 이웃만으로 100 | 정식 국은 가족 분할 대상에서 빼고 학습·평가 양쪽에 두는 규칙(국은 "항적 가족"이 아니다) — 다음 분할 규칙 후보(사용자 확정) |
+| `NAV_INPUT_INVALID` | 룰 **82.8** · G kNN **80.5** · R XGB 88.1 · R kNN 67.3 (G XGB 97.0) | 룰 FN 17,542 = SOG_NA 9,725(kind F1 53.5 — 룰은 "SOG 102.3 연속 ≥ 10 분·10 건" 인데 정답은 끊겨도 라벨) + POS_DEFAULT 4,497(58.2) + STATUS_STUCK 2,458. kNN 은 STATUS_STUCK kind 39.1 — 공유 공간에서 "상태 0 & SOG < 0.5 지속" 이 정박 배(상태 1)와 안 갈린다. XGB 는 `status_stuck_run` 류 창 feature 로 97 | 룰 "지속" 창(10 분·10 건)과 정답의 지속 정의를 맞추기(설계값 — B 와 합의) · kNN 은 XGB 로 대체 |
+| `SLOT_TIMEOUT_BAD` | 룰 **58.0** · G kNN **83.6** · R 54.5/36.8 (G XGB 98.4) | 룰 FP 10,548행(순수 FP 배 215) 중 F 배(SPOOF_STATIC/RSSI 송신기, 통신상태가 안 줄어듦 — 사실 2)와 정상 배(440888464 469행 …)의 NOT_DECREMENTED. FN 73행뿐(재현율 99). kNN FN 792·FP 1,799(순수 31척) | 생성기 과제(가짜 송신기 SOTDMA 카운트다운) — 코디네이터 ③. "가짜 주체 제외" 열 §4 |
+| `REPORT_INTERVAL_OFFGRID` | 룰 **30.5** · G XGB **68.6** · G kNN 31.3 · R 25.5/27.2 | 정답 1,129행 16척(가장 적다). 룰 FP 2,130 = **RI_TOO_FAST 배**(440425232·441683828 …: 한 단계 빠른 주기 ±20% 밖으로 흔들리는 행이 OFFGRID 로)와 TX_WEAK/ON_LAND 배 — FAST ∪ OFFGRID 를 하나로 보면 룰은 90(FAST). FN 542(4척 완전 놓침). G XGB FP 250 은 RESELECT·UNDER_REPORT 배의 격자 밖 행. 학습 배 21척 | FAST 와 OFFGRID 의 경계(±20%)가 생성기 지터와 안 맞음 — 사용자가 둘을 한 코드의 kind 로 둘지 결정. 학습 배 21척 |
+| `CH_ALTERNATION_FAIL` | 룰 **63.9** · G XGB **75.9** · G kNN 68.2 · R 67.3/59.4 | FN 4,858 중 **TX_WEAK 겹친 배 3,445행**(440234532 2,915 — 약한 배는 수신이 끊겨 "유실 없는 쌍"이 거의 없다) → 룰 6척 완전 놓침. G XGB FN 3,363 도 같은 배(TX_WEAK 3,343). FP 는 CH 배 자신의 라벨 밖 행(440204299 263~287행)과 OFFGRID 배 | 쌍 방식의 구조적 한계(유실이 많으면 증거가 없다) — 정의상 수용(A1 §4-2) · 학습 배 32척 |
+| `ON_LAND` | 룰 **55.9** · R kNN 74.5 (G XGB 99.4 · G kNN 94.2 · R XGB 96.7) | 룰 FN 5,913 = **9척 완전 놓침** — 전부 TX_WEAK·STATUS_STUCK 를 겹친 배(440200113 2,137 · 440623937 2,123 …): 룰이 "스푸핑 판정 배 제외" 를 하는데 그 배들이 (A) 절대 잔차 경로에서 SPOOF_POSITION_RSSI 로 찍혀(위 RSSI 행) 육지 판정에서 빠졌다 | RSSI 룰의 TX_WEAK 선제외(위)가 되면 같이 풀린다 · 학습 배 25척 |
+| `SLOT_MAP_VIOLATION` | 룰 **85.6** · G kNN **79.3** · R 88.1/79.4 (G XGB 91.5) | 룰 FN 1,783 = INTRUSION_FATDMA 643(kind 19.3) + INTRUSION_VESSEL 547(2.8, 단일 수신소) + UTC_SYNC 582(배 단위 비율 < 0.3 인 배). FP 1,973 중 1척(441813252 680행, SLOT_SYNC 배의 전 행 — 배 단위 라벨 vs 정답 2·4·6 행). kNN FN 4,093(NUM_MISMATCH kind 27.6 — 공유 공간) | 침범 둘은 수신소 2곳·예약 원장(어제 그대로). kNN 은 XGB 로 대체 |
+| `REPORT_RATE_FAST` | G kNN **87.1** · R XGB 89.0 · R kNN 85.0 (룰 90.0 · G XGB 92.8) | kNN 순수 FP 268척 5,209행(이웃이 과속 배인 정상 행) · FN 1,986(TX_WEAK 겹친 배). 룰 FN 4,304 = TX_WEAK·ENV_LOSS 겹친 간격(유실로 격자가 깨짐) | kNN 공유 공간 한계 · 학습 배 29척 |
+
+### 5-2. 90 넘은 코드 (참고)
+
+다섯 열 모두 90 이상: `SPOOF_BASE_STATION`(룰 100 정식, ML 구조적) · `SLOT_FLOOD`(99.1/99.6/98.7/99.4/98.5) · `INTERROGATION_FLOOD`(99.9~) · `SPOOF_STATIC_DATA`(100). G 셋 기준: + `UNAUTH_CONTROL_MSG`(G XGB 만 78.2) 와 `SPOOF_POSITION_RSSI`·`SPOOF_POSITION_JUMP`·`ON_LAND`·`SLOT_TIMEOUT_BAD`·`NAV_INPUT_INVALID`·`SLOT_MAP_VIOLATION` 은 **G XGB 는 넘고 룰 또는 kNN 이 미달**.
+
+### 5-3. 룰 수정 후보 (ds_015 를 본 뒤 생긴 것 — 이번 회차에 적용하지 않음, 사용자·코디네이터 결정)
+
+1. `SPOOF_POSITION_RSSI`: TX_WEAK 배(§1-2 ① 배 단위 판정)를 세기 사칭의 제외 집합으로(지금은 기울기·표준편차 후보 제외만) → RSSI 룰 FP 1.9만 행·ON_LAND 룰 FN 9척이 같이 풀린다.
+2. `REPORT_RATE_SLOW` TX_WEAK: 칸·시간 n ≥ 25 → 배 전체 24 h 잔차 평균 기준(2.5 SE)으로 — 약한 배가 조건을 채울 수 있게(설계값 교체, OOF 로).
+3. `NAV_INPUT_INVALID` "지속" 창(10 분·10 건)을 생성기 라벨 창과 맞추기.
+4. 가족 분할에서 정식 국은 제외(학습·평가 양쪽).
+
 
 ## 6. 거리 공식 비교 (지시서 (c)-8) — `compare_knn_metrics.py --fresh --eval-table ml_table_ds015`
 
