@@ -207,9 +207,56 @@ eval 정식 20척 미만(거칠게 읽힘, 배 1척 ≈ 3~6%p): INTERROGATION_FL
 - `SPOOF_BASE_STATION` 0.0 = 양성 배 1척(한 겹에만) — 구조적, §0.
 - 낮은 코드(OOF): `REPORT_INTERVAL_OFFGRID` 31 · `REPORT_RATE_SLOW` 44~45 · R `SPOOF_POSITION_JUMP` 43 · R `SLOT_TIMEOUT_BAD` 43 · R `REPORT_RATE_SLOW` 12 — R 은 룰 OOF(§3-3)를 물려받는다.
 
-### 3-2. kNN — cos(k7·코사인·p99) · cos_cg(+ 코드별 관문)
+### 3-2. kNN — cos(k7·코사인·p99, 어제 채택값) · cos_cg(+ 코드별 관문, 지시서 (b)-5)
 
-(채움)
+**[G] knn — 코드별 OOF F1 (겹 표준편차)**
+
+| 코드 | 배 | cos | cos_cg |
+|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 387 |  72.8 (±26.2) |  72.8 (±26.2) |
+| `SPOOF_BASE_STATION` | 1 |   0.0 (±0.0) |   0.0 (±0.0) |
+| `SLOT_FLOOD` | 42 |  77.4 (±22.7) |  89.4 (±11.0) |
+| `INTERROGATION_FLOOD` | 50 |  99.9 (±0.0) |  99.9 (±0.0) |
+| `REPORT_RATE_FAST` | 41 |  87.1 (±7.6) |  86.8 (±7.7) |
+| `REPORT_INTERVAL_OFFGRID` | 31 |  19.3 (±8.6) |  19.5 (±8.1) |
+| `REPORT_RATE_SLOW` | 90 |  27.8 (±8.4) |  31.9 (±10.0) |
+| `NAV_INPUT_INVALID` | 161 |  64.3 (±7.2) |  69.1 (±5.5) |
+| `SPOOF_POSITION_RSSI` | 172 |  98.3 (±0.4) |  98.3 (±0.4) |
+| `SPOOF_POSITION_JUMP` | 107 |  78.9 (±9.6) |  77.7 (±9.1) |
+| `SPOOF_STATIC_DATA` | 96 |  99.9 (±0.2) |  99.9 (±0.2) |
+| `ON_LAND` | 33 |  95.3 (±4.2) |  95.9 (±3.3) |
+| `CH_ALTERNATION_FAIL` | 41 |  81.4 (±10.4) |  81.4 (±10.4) |
+| `SLOT_MAP_VIOLATION` | 156 |  58.5 (±5.8) |  68.1 (±6.8) |
+| `SLOT_TIMEOUT_BAD` | 56 |  69.4 (±4.8) |  68.9 (±7.1) |
+| **평균** | | ** 68.7** (1056s) | ** 70.6** (862s) |
+  Unknown(겹 평균): cos 6.8% · cos_cg 3.2%
+
+**[R] knn — 코드별 OOF F1 (겹 표준편차)**
+
+| 코드 | 배 | cos | cos_cg |
+|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 387 |  72.8 (±26.2) |  72.8 (±26.2) |
+| `SPOOF_BASE_STATION` | 1 |   0.0 (±0.0) |   0.0 (±0.0) |
+| `SLOT_FLOOD` | 42 |  77.6 (±22.2) |  90.8 (±9.2) |
+| `INTERROGATION_FLOOD` | 50 |  99.9 (±0.0) |  99.9 (±0.0) |
+| `REPORT_RATE_FAST` | 41 |  87.0 (±3.4) |  86.7 (±3.8) |
+| `REPORT_INTERVAL_OFFGRID` | 31 |  30.4 (±7.3) |  30.8 (±6.8) |
+| `REPORT_RATE_SLOW` | 90 |   5.7 (±8.1) |   6.9 (±8.8) |
+| `NAV_INPUT_INVALID` | 161 |  58.9 (±10.0) |  60.4 (±8.4) |
+| `SPOOF_POSITION_RSSI` | 172 |  64.6 (±8.2) |  64.5 (±8.2) |
+| `SPOOF_POSITION_JUMP` | 107 |  36.7 (±7.2) |  36.5 (±7.1) |
+| `SPOOF_STATIC_DATA` | 96 |  99.8 (±0.2) |  99.8 (±0.2) |
+| `ON_LAND` | 33 |  80.3 (±14.8) |  81.1 (±13.4) |
+| `CH_ALTERNATION_FAIL` | 41 |  74.9 (±12.8) |  74.9 (±12.8) |
+| `SLOT_MAP_VIOLATION` | 156 |  54.1 (±7.1) |  63.3 (±10.3) |
+| `SLOT_TIMEOUT_BAD` | 56 |  23.9 (±3.2) |  24.5 (±3.8) |
+| **평균** | | ** 57.8** (839s) | ** 59.5** (837s) |
+  Unknown(겹 평균): cos 6.6% · cos_cg 3.1%
+
+- **채택: 코사인 k7 p99 + 코드별 관문(`--code-gate`)** — G 68.7 → **70.6**, R 57.8 → **59.5**, Unknown 6.8 → 3.2% / 6.6 → 3.1%. 오른 코드: `SLOT_FLOOD` 77 → 89/91(어제 ds_011 의 "홍수 배 2척 99% Unknown" 처방 그대로 — 홍수 행은 정상 참조 구름에서 멀어 공통 관문이 버렸다),
+  `SLOT_MAP_VIOLATION` 58 → 68, `NAV_INPUT_INVALID` 64 → 69, `REPORT_RATE_SLOW` 28 → 32. 내린 코드는 없다(차이 전부 겹 표준편차 안). 코드별 관문 = max(공통 p99, valid 그 코드 양성 행 평균 거리 p99); 양성 판정 뒤 남는 Unknown 만 Unknown.
+- kNN 이 XGB 보다 크게 낮은 코드(공유 공간 67차원의 한계): `REPORT_INTERVAL_OFFGRID` 19 · `REPORT_RATE_SLOW` 32 · `NAV_INPUT_INVALID` 69 · `SLOT_MAP_VIOLATION` 68 · `SLOT_TIMEOUT_BAD` 69 — 코드별 feature 를 쓰는 XGB(§3-1)와 대조.
+- k=11·p99.5 는 어제처럼 비용(코사인 brute 한 조합 15~18 분)으로 뺐다.
 
 ### 3-4. 최종 XGB 의 valid 표 (참고 — 전 가족 재학습이라 valid 도 학습에 들어감 · "모델이 깨지지 않았다" 확인용, `valid_report.py --round 1 --no-knn`)
 
