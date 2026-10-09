@@ -150,7 +150,103 @@ eval 정식 20척 미만(거칠게 읽힘, 배 1척 ≈ 3~6%p): INTERROGATION_FL
 - R(--no-write, 참고): 8/15 채택 · kNN 지금 67개 gated 76.4 / Unknown 0.9% · +추가 80개 gated 77.6 → 채택. 학습은 두 버전 다 G 의 selection(설정 파일)을 쓴다(어제와 같은 원칙 — 같은 feature 목록).
 - 교차표에서 손 목록으로도 낮은 코드: `REPORT_INTERVAL_OFFGRID`(G 36.8), `REPORT_RATE_SLOW`(39.8), `REPORT_RATE_FAST`(68.8), `SLOT_MAP_VIOLATION`(80.4) — §5 의 1순위 후보.
 
-## 3. 조정 회차 — 가족 4겹 OOF — (채움)
+## 3. 조정 회차 (지시서 (b)-5·6) — 가족 4겹 OOF (`cv_eval.py` → `cv_compare.py`)
+
+겹 배정: 학습표 가족 758 을 희귀 라벨부터 md5 순서로 4겹에 균등 배정(`output/datagen/cv/folds.json`). 겹마다 나머지 3겹(그 안의 train/valid 로 조기 종료·문턱·게이트)으로
+학습 → 그 겹 채점. OOF F1 = 네 겹 예측을 모아 한 번. 괄호 = 겹별 F1 표준편차. 학습 불가(양성 < 30 행) 코드는 "—". ds_015 는 전혀 보지 않았다.
+
+### 3-1. XGB — base(depth 6·mcw 1·spw auto) · d4m5(depth 4·mcw 5) · spw50(spw cap 50)
+
+**[G] xgb — 코드별 OOF F1 (겹 표준편차)**
+
+| 코드 | 배 | base | d4m5 | spw50 |
+|---|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 387 |  72.8 (±26.2) |  72.8 (±26.2) |  72.8 (±26.2) |
+| `SPOOF_BASE_STATION` | 1 |   0.0 (±0.0) |   0.0 (±0.0) |   0.0 (±0.0) |
+| `SLOT_FLOOD` | 42 |  99.6 (±0.3) |  99.5 (±0.3) |  99.6 (±0.3) |
+| `INTERROGATION_FLOOD` | 50 |  99.9 (±0.1) |  99.9 (±0.0) |  99.9 (±0.1) |
+| `REPORT_RATE_FAST` | 41 |  88.2 (±3.1) |  89.5 (±4.4) |  88.2 (±3.1) |
+| `REPORT_INTERVAL_OFFGRID` | 31 |  31.2 (±14.5) |  28.6 (±19.2) |  31.1 (±12.7) |
+| `REPORT_RATE_SLOW` | 90 |  43.6 (±22.1) |  45.4 (±21.1) |  43.6 (±22.1) |
+| `NAV_INPUT_INVALID` | 161 |  93.2 (±6.6) |  94.8 (±3.6) |  93.2 (±6.6) |
+| `SPOOF_POSITION_RSSI` | 172 |  98.9 (±0.3) |  98.8 (±0.5) |  98.9 (±0.3) |
+| `SPOOF_POSITION_JUMP` | 107 |  91.8 (±3.9) |  92.1 (±3.3) |  91.7 (±3.9) |
+| `SPOOF_STATIC_DATA` | 96 | 100.0 (±0.0) | 100.0 (±0.0) | 100.0 (±0.0) |
+| `ON_LAND` | 33 |  93.1 (±14.6) |  93.1 (±14.6) |  93.1 (±14.6) |
+| `CH_ALTERNATION_FAIL` | 41 |  98.2 (±5.3) |  97.3 (±3.9) |  98.6 (±2.5) |
+| `SLOT_MAP_VIOLATION` | 156 |  86.9 (±8.4) |  89.9 (±6.6) |  86.9 (±8.4) |
+| `SLOT_TIMEOUT_BAD` | 56 |  96.6 (±2.0) |  97.0 (±1.5) |  96.5 (±2.0) |
+| **평균** | | ** 79.6** (116s) | ** 79.9** (120s) | ** 79.6** (110s) |
+
+**[R] xgb — 코드별 OOF F1 (겹 표준편차)**
+
+| 코드 | 배 | base | d4m5 | spw50 |
+|---|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 387 |  72.8 (±26.2) |  72.8 (±26.2) |  72.8 (±26.2) |
+| `SPOOF_BASE_STATION` | 1 |   0.0 (±0.0) |   0.0 (±0.0) |   0.0 (±0.0) |
+| `SLOT_FLOOD` | 42 |  99.3 (±0.3) |  99.3 (±0.3) |  99.3 (±0.3) |
+| `INTERROGATION_FLOOD` | 50 |  99.9 (±0.0) |  99.9 (±0.0) |  99.9 (±0.0) |
+| `REPORT_RATE_FAST` | 41 |  80.6 (±7.9) |  83.8 (±2.9) |  80.6 (±7.9) |
+| `REPORT_INTERVAL_OFFGRID` | 31 |  36.2 (±11.7) |  35.0 (±10.6) |  36.3 (±10.9) |
+| `REPORT_RATE_SLOW` | 90 |  12.1 (±12.9) |  12.7 (±13.0) |  12.6 (±14.4) |
+| `NAV_INPUT_INVALID` | 161 |  87.6 (±7.3) |  88.2 (±10.3) |  87.6 (±7.3) |
+| `SPOOF_POSITION_RSSI` | 172 |  66.5 (±3.5) |  66.6 (±5.3) |  66.5 (±3.5) |
+| `SPOOF_POSITION_JUMP` | 107 |  43.0 (±8.5) |  42.4 (±9.0) |  43.0 (±8.5) |
+| `SPOOF_STATIC_DATA` | 96 | 100.0 (±0.0) | 100.0 (±0.0) | 100.0 (±0.0) |
+| `ON_LAND` | 33 |  80.6 (±16.5) |  87.3 (±15.1) |  88.3 (±14.2) |
+| `CH_ALTERNATION_FAIL` | 41 |  87.8 (±7.5) |  81.2 (±15.0) |  84.7 (±12.2) |
+| `SLOT_MAP_VIOLATION` | 156 |  73.2 (±8.0) |  78.2 (±9.2) |  73.2 (±8.0) |
+| `SLOT_TIMEOUT_BAD` | 56 |  42.9 (±6.7) |  43.2 (±6.3) |  42.9 (±6.7) |
+| **평균** | | ** 65.5** (109s) | ** 66.0** (97s) | ** 65.8** (109s) |
+
+- **채택**: G·R 모두 **depth 4·mcw 5 전역**(G 79.9 / R 66.0 — 평균 최고, FAST·NAV·SLOT_MAP·SLOW(G), FAST·SLOT_MAP·ON_LAND(R) 이득) + `CH_ALTERNATION_FAIL` 만 기본
+  depth 6·mcw 1(G 는 spw cap50 98.6 > d4m5 97.3, R 은 base 87.8 > 81.2) — `output/datagen/xgb_params_G|R.json`. 조합 간 평균 차이는 겹 표준편차 안이다(어제와 같은 결론).
+- `UNAUTH_CONTROL_MSG` G/R 72.8(±26.2)은 **교차검증 인공물**: 화이트리스트 정식 국 3곳이 희귀 라벨(SPOOF_BASE_STATION 대상) 때문에 같은 겹(0)에 몰려,
+  그 겹을 시험할 때 학습 풀에 "등록 국의 정당한 Msg 4/20/22/23"(음성)이 하나도 없어 모델이 정식 국 행 33,604행을 양성으로 찍었다(겹 1~3 은 100). 최종 모델은
+  정식 국이 학습에 들어가므로 해당 없음 — ds_015 §4 로 확인.
+- `SPOOF_BASE_STATION` 0.0 = 양성 배 1척(한 겹에만) — 구조적, §0.
+- 낮은 코드(OOF): `REPORT_INTERVAL_OFFGRID` 31 · `REPORT_RATE_SLOW` 44~45 · R `SPOOF_POSITION_JUMP` 43 · R `SLOT_TIMEOUT_BAD` 43 · R `REPORT_RATE_SLOW` 12 — R 은 룰 OOF(§3-3)를 물려받는다.
+
+### 3-2. kNN — cos(k7·코사인·p99) · cos_cg(+ 코드별 관문)
+
+(채움)
+
+### 3-4. 최종 XGB 의 valid 표 (참고 — 전 가족 재학습이라 valid 도 학습에 들어감 · "모델이 깨지지 않았다" 확인용, `valid_report.py --round 1 --no-knn`)
+
+| 코드 | valid 배 | 룰 | G xgb | R xgb |
+|---|---|---|---|---|
+| UNAUTH_CONTROL_MSG | 97 | 100.0 | 100.0 | 100.0 |
+| SPOOF_BASE_STATION | 0 | — | — | — |
+| SLOT_FLOOD | 7 | 98.9 | 99.1 | 99.0 |
+| INTERROGATION_FLOOD | 15 | 99.9 | 99.9 | 99.9 |
+| REPORT_RATE_FAST | 12 | 88.0 | 89.3 | 87.1 |
+| REPORT_INTERVAL_OFFGRID | 10 | 62.2 | 86.9 | 55.0 |
+| REPORT_RATE_SLOW | 18 | 10.6 | 77.1 | 11.6 |
+| NAV_INPUT_INVALID | 40 | 95.8 | 95.8 | 95.6 |
+| SPOOF_POSITION_RSSI | 40 | 62.7 | 99.3 | 69.5 |
+| SPOOF_POSITION_JUMP | 29 | 47.4 | 98.7 | 47.2 |
+| SPOOF_STATIC_DATA | 25 | 100.0 | 100.0 | 100.0 |
+| ON_LAND | 8 | 66.1 | 94.7 | 66.7 |
+| CH_ALTERNATION_FAIL | 9 | 72.5 | 98.9 | 76.0 |
+| SLOT_MAP_VIOLATION | 40 | 83.4 | 90.2 | 86.0 |
+| SLOT_TIMEOUT_BAD | 14 | 47.5 | 97.2 | 45.4 |
+| **평균** | | 73.9 | 94.8 | 74.2 |
+
+재학습 라운드 = 1차 모델 트리 수(best_iteration + 20, 어제 결함 수정 그대로) — 트리 21~200개, 전 행 양성/음성 코드 0(`compare_models` 결함 검사도 ds_015 채점 때 자동). R 열이 룰과 비슷한 것은 R 이 룰을 목표로 배우기 때문(정상).
+
+### 3-3. 룰 OOF (참고 — 학습이 없어 학습표 전체 룰 F1 과 같다)
+
+| 코드 | 배 | OOF | 코드 | 배 | OOF |
+|---|---|---|---|---|---|
+| UNAUTH_CONTROL_MSG | 387 | 100.0 | SPOOF_POSITION_RSSI | 172 | 56.7 |
+| SPOOF_BASE_STATION | 1 | 100.0 | SPOOF_POSITION_JUMP | 107 | 43.6 |
+| SLOT_FLOOD | 42 | 99.3 | SPOOF_STATIC_DATA | 96 | 100.0 |
+| INTERROGATION_FLOOD | 50 | 99.9 | ON_LAND | 33 | 83.7 |
+| REPORT_RATE_FAST | 41 | 85.3 | CH_ALTERNATION_FAIL | 41 | 74.3 |
+| REPORT_INTERVAL_OFFGRID | 31 | 39.7 | SLOT_MAP_VIOLATION | 156 | 79.1 |
+| REPORT_RATE_SLOW | 90 | 11.5 | SLOT_TIMEOUT_BAD | 56 | 46.5 |
+| NAV_INPUT_INVALID | 161 | 83.3 | **평균** | | **73.5** |
+
 
 ## 4. 최종 채점 ds_015 (한 번) — (채움)
 
@@ -158,7 +254,33 @@ eval 정식 20척 미만(거칠게 읽힘, 배 1척 ≈ 3~6%p): INTERROGATION_FL
 
 ## 6. 거리 공식 비교 — (채움)
 
-## 7. 콘솔 (지시서 (d)) · 실해역 — (채움)
+## 7. 콘솔 (지시서 (d)) · 실해역
+
+### 7-1. 실해역 (부산 site 1, DB 전 기간) — 15코드 룰, (d-2) 12-1 적용 전후
+
+`build_ml_table.py --real --name real --site 1 --rules-dir output/datagen/rules_real` (808,487행 · 650척 · 620초). A1 과 다른 점: `SPOOF_POSITION_RSSI` 는 (A) 절대 잔차 경로를 끄고 (B) 자기 중앙값 뺀 1 h 국소 경로만(12-1, 잠정) · `TX_WEAK` 배 단위(§1-2 ①) · `SLOT_FLOOD` 1.6 s(12-4).
+
+| 코드 | A1(10-09 오후) 행 / 배 | **A2(지금) 행 / 배** | kind(행) | 읽는 법 |
+|---|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 0 / 0 | 0 / 0 | — | 실측 국 전부 목록 안, 선박 형식 기지국 메시지 없음 — 실해역에서도 판정·표시(배지) |
+| `SPOOF_BASE_STATION` | 0 / 0 | 0 / 0 | **대조 불가(VDO_NA) 7,045행 · 정식 국 6** | VDO 없음 → 배지 "대조 불가" |
+| `SLOT_FLOOD` | 31,231 / 12 | **2,341 / 9** | — | 1.6 s 경계: 실해역 2 s 안팎 간격 배 3척이 빠짐(정상 고속 배 또는 2.0 s 경계 과속 배) |
+| `INTERROGATION_FLOOD` | 297 / 3 | 297 / 3 | — | 그대로 |
+| `REPORT_RATE_FAST` | 12,103 / 87 | 14,433 / 89 | — | 1.6~2.0 s 간격이 "2 s 표 주기에 맞음"(FAST)으로 들어옴 |
+| `REPORT_INTERVAL_OFFGRID` | 8,002 / 104 | 8,483 / 106 | — | 〃 |
+| `REPORT_RATE_SLOW` | 10,164 / 79 (CONFIRMED 9,565 · TX_WEAK 599) | **73,532 / 87** (CONFIRMED 9,565 · **TX_WEAK 63,967**) | slow_kind | TX_WEAK 배 단위 → 해당 배(§1-2 ①)의 위치 보고 전부. 실해역 배별 세기 편차(24 h 잔차 중앙값 p5 −13.5 dB)가 그대로 "송신기 약함"으로 — 통계 기준(2.5 SE·칸 2곳)이라 실해역에선 저출력 배가 많이 걸린다(지도 환경 지표와 함께 볼 것) |
+| `NAV_INPUT_INVALID` | 466,937 / 256 | 467,100 / 257 | STATUS_STUCK 301,303 · UNDEFINED 136,777 · POS_DEFAULT 28,989 · SOG_NA 31 | 가장 흔하다(그대로) |
+| `SPOOF_POSITION_RSSI` | **487,756 / 418** | **214,873 / 280** | REPORT 177,640 · ABSENT 30,483 · INTERP 6,750 | **A 경로 미적용(배지)**: 절대 잔차가 집던 138척·27만 행이 빠졌다. 남은 280척은 (B) 국소 1 h 창이 자기 중앙값에서 4 dB·2.5 SE 넘게 벗어난 구간 — 실해역 배의 세기가 시간에 따라 흔들리는 몫(가림·안테나 방향·덕팅)이 여전히 걸린다 → 배별 기준선 보정은 사용자 확정 항목(NEXT_SESSION) |
+| `SPOOF_POSITION_JUMP` | 275 / 19 | 275 / 19 | CLONE 180 · TELEPORT 95 | 그대로 |
+| `SPOOF_STATIC_DATA` | 5,048 / 1 | 5,048 / 1 | — | 〃 |
+| `ON_LAND` | 0 / 0 | 0 / 0 | — | 스푸핑 판정 배 제외 뒤 0 |
+| `CH_ALTERNATION_FAIL` | 0 / 0 | 72 / 1 | — | 홍수 배 3척이 풀리면서 1척(72행)이 쌍 조건에 들어옴 |
+| `SLOT_MAP_VIOLATION` | 213,446 / 453 | 213,558 / 455 | UTC_SYNC_OFFSET 184,576 · NUM_MISMATCH 21,516 · INTRUSION_VESSEL 3,128 · OFFSET_NOT_KEPT 2,043 · RESELECT 1,887 · FATDMA 408 | 그대로 |
+| `SLOT_TIMEOUT_BAD` | 1,013 / 159 | 1,035 / 160 | NOT_DEC 670 · REINIT 365 (direct 872 · window 163) | 〃 |
+
+`code_primary`: SPOOF_POSITION_RSSI 214,873 · NAV_INPUT_INVALID 187,281 · SLOT_MAP 146,941 · SLOW 22,679 · OFFGRID 3,707 · FAST 3,693 · STATIC 3,340 · FLOOD 2,341 · INTERR 297 · JUMP 275 · TIMEOUT 161 · CH 72.
+표 `output/datagen/ml_table_real.parquet`(808,487 × 204), meta `pos_rssi_abs_path=false`. ML 예측·지도용 표는 §7-2.
+
 
 ## 8. 불변·회귀 · 못 한 것 — (채움)
 
