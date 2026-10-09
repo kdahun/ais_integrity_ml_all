@@ -225,10 +225,11 @@ def load(dataset: str) -> tuple[pd.DataFrame, dict]:
                     col = f"{pfx}{a}"
                     if col not in df.columns:
                         df[col] = pd.Series(pd.NA, index=df.index, dtype="string")
-                    df[col] = df[col].astype("string").str.replace(r"\.0$", "", regex=True)
-                vals = set(df[f"rule_{a}"].dropna().unique().tolist())
+                    # 결측은 "" 로 — object 배열 비교(==)에서 pd.NA 가 TypeError 를 내지 않게(분 요약표·집계)
+                    df[col] = df[col].astype("string").str.replace(r"\.0$", "", regex=True).fillna("").astype(str)
+                vals = set(df[f"rule_{a}"].unique().tolist())
                 if meta.get("has_truth"):
-                    vals |= set(df[f"truth_{a}"].dropna().unique().tolist())
+                    vals |= set(df[f"truth_{a}"].unique().tolist())
                 vals = sorted(v for v in vals if v != "")
                 if vals:
                     kinds.setdefault(c, {})[a] = vals
@@ -305,7 +306,7 @@ def kind_mask(df: pd.DataFrame, judge: str, k: dict) -> np.ndarray:
     col = f"{'truth' if judge == 'truth' else 'rule'}_{k['attr']}"
     if col not in df.columns:
         return np.zeros(len(df), bool)
-    return (df[col].astype("string") == k["kind"]).fillna(False).to_numpy(bool)
+    return (df[col].astype(str) == k["kind"]).to_numpy(bool)
 
 
 def flags_matrix(df: pd.DataFrame, cols: dict[str, str], codes: list[str], judge: str, filt: str | None = None) -> np.ndarray:
@@ -623,7 +624,7 @@ def _table_frame(dataset: str) -> pd.DataFrame:
         parts = []
 
         def first_kind(s: pd.Series):
-            s = s.dropna()
+            s = s[(s != "") & s.notna()]
             return s.iloc[0] if len(s) else None
 
         for c in CODES:

@@ -759,7 +759,8 @@ function exportCausePng(){
 
 
 // ── 📋 ML 결과 (위협 종별 집계, §f) ────────────────────────────────
-const RSM={dataset:RM.dataset,version:'G',model:'xgb'};   // 2026-10-09: 기본 ds_015(평가) · 실해역let RSMD=null;
+// 2026-10-09: 기본 ds_015(평가) · 실해역
+const RSM={dataset:RM.dataset,version:'G',model:'xgb'};let RSMD=null;
 async function showSummary(){
   try{ if(!RS)RS=await rget('/api/risk_state'); }catch(e){RQ('#detail').innerHTML=`<p class="hint">${e.message}</p>`;return;}
   const dsOpts=Object.entries(RS.datasets).map(([k,v])=>`<option value="${k}" ${k===RSM.dataset?'selected':''}>${v.label}</option>`).join('');
