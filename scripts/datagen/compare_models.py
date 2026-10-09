@@ -217,7 +217,9 @@ def main() -> int:
     KEEP = {c: keep_mask(c) for c in codes}
 
     rows, fidelity, versions_meta = [], [], {}
-    tele = {}                       # (model, version) → SPOOF_TELEPORT 예측 — 알려진 결함 참고 점수에 재사용
+    # 알려진 라벨 결함(순간이동 복귀 뒤 Msg 5 의 묵은 SPOOF_TELEPORT 라벨)은 15코드에서 SPOOF_POSITION_JUMP 로 옮겨졌다(별칭) — 그 코드로 참고 점수
+    KB_CODE = "SPOOF_POSITION_JUMP" if "y_truth__SPOOF_POSITION_JUMP" in E.columns else "SPOOF_TELEPORT"
+    tele = {}                       # (model, version) → KB_CODE 예측 — 알려진 결함 참고 점수에 재사용
     # 룰 채점은 hold 제외가 기본(primary), hold 포함 값은 `hold_included` 에 나란히(코디네이터 잠정 2026-10-08 — CHANGES §6)
     def both(pred: np.ndarray, act: np.ndarray, c: str, primary: str, sel: np.ndarray = PRIMARY) -> dict:
         km = KEEP[c] & sel
@@ -264,8 +266,8 @@ def main() -> int:
         preds_by[(v, "xgb")] = xp
         preds_by[(v, "knn")] = kp
         for model, preds in (("xgb", xp), ("knn", kp)):
-            if preds.get("SPOOF_TELEPORT") is not None:
-                tele[(model, v)] = preds["SPOOF_TELEPORT"]
+            if preds.get(KB_CODE) is not None:
+                tele[(model, v)] = preds[KB_CODE]
         for c in codes:
             km = KEEP[c] & PRIMARY
             act_all = E[f"y_truth__{c}"].to_numpy()
@@ -305,7 +307,7 @@ def main() -> int:
     kb = known_bad_mask(E, a.known_bad_run)
     if kb is not None:
         keep = ~kb & PRIMARY
-        c = "SPOOF_TELEPORT"
+        c = KB_CODE
         act = E.loc[keep, f"y_truth__{c}"].to_numpy()
         kbr = {"run": a.known_bad_run, "rows_in_eval": int(kb.sum()), "code": c, "scores": []}
         kbr["scores"].append({"model": "rule", "version": "-",
