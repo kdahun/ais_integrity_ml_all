@@ -318,7 +318,77 @@ kNN 최종: G 참조 131,736행(양성 71,736·정상 60,000) · 공통 관문 p
 | NAV_INPUT_INVALID | 161 | 83.3 | **평균** | | **73.5** |
 
 
-## 4. 최종 채점 ds_015 (한 번) — (채움)
+## 4. 최종 채점 ds_015 (지시서 (c)) — 1회
+
+`compare_models.py --train-table ml_table_train --eval-table ml_table_ds015 --note "코드 재정의 2026-10-09 리뷰"` · 채점 기준 생성기 정답(별칭·보정 포함) · 메시지(수신 행) 단위 · 수신소 1 VDM.
+**정식 = 평가쪽 가족(B) + 가짜 주체(F) 1,001척 397,609행**(표 전체 1,537척 620,490행). 굵은 글씨 = 90 미만. ᵃ = `SPOOF_BASE_STATION` ML 은 '학습 불가(구조적)'(§0) — 값은 외운 것(참고), 평균·90 이상 집계에서 제외.
+**채점 횟수: 1회**(원장 `eval_scoring_log.jsonl` 3행째, `eval_truth=ds_015`, 22:40, 커밋 ab771cf). 그 전 22:09 의 첫 실행은 예측·채점까지 끝낸 뒤 **원장 기록 전** `known_bad` 블록(옛 코드 이름 `SPOOF_TELEPORT`)의 KeyError 로 멈춰 결과 파일·원장에 아무것도 남기지 않았다 — 코드 이름만 고치고(커밋 ab771cf) 다시 돌린 것이라 모델·임계·feature·관문은 같다. XGB·kNN 결함 검사(전 행 양성/음성) 통과(해당 코드 0).
+kNN Unknown: G 0.8% · R 1.1%(코드별 관문).
+
+| 코드 | 정답 행(배) | 룰 | G XGB | G kNN | R XGB | R kNN | 90 미만 | 가짜 주체 제외(B 만) 룰/G XGB/G kNN | 전체배 룰/G XGB/G kNN |
+|---|---|---|---|---|---|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | 15,455 (133) | 100.0 | **78.2** | 100.0 | **78.2** | 100.0 | XGBG, XGBR | 100.0/21.7/100.0 | 100.0/79.6/100.0 |
+| `SPOOF_BASE_STATION` | 1,733 (2) | 100.0 | (100.0)ᵃ | (100.0)ᵃ | (100.0)ᵃ | (100.0)ᵃ | — | 100.0/100.0/100.0 | 100.0/100.0/100.0 |
+| `SLOT_FLOOD` | 46,822 (27) | 99.1 | 99.6 | 98.7 | 99.4 | 98.5 | — | 99.1/99.6/98.7 | 99.2/99.6/98.6 |
+| `INTERROGATION_FLOOD` | 12,348 (19) | 99.9 | 99.8 | 99.9 | 99.9 | 99.9 | — | 99.9/99.8/99.9 | 99.9/99.7/99.9 |
+| `REPORT_RATE_FAST` | 26,372 (20) | 90.0 | 92.8 | **87.1** | **89.0** | **85.0** | kNNG, XGBR, kNNR | 90.0/92.8/87.1 | 86.6/89.4/87.2 |
+| `REPORT_INTERVAL_OFFGRID` | 1,129 (16) | **30.5** | **68.6** | **31.3** | **25.5** | **27.2** | 룰, XGBG, kNNG, XGBR, kNNR | 30.5/68.6/31.3 | 29.4/45.3/44.8 |
+| `REPORT_RATE_SLOW` | 18,888 (47) | **10.1** | **76.4** | **63.1** | **7.6** | **17.2** | 룰, XGBG, kNNG, XGBR, kNNR | 11.2/76.4/63.1 | 9.4/74.0/59.8 |
+| `NAV_INPUT_INVALID` | 63,634 (91) | **82.8** | 97.0 | **80.5** | **88.1** | **67.3** | 룰, kNNG, XGBR, kNNR | 82.8/97.0/80.5 | 78.8/96.2/78.0 |
+| `SPOOF_POSITION_RSSI` | 18,977 (73) | **40.7** | 99.3 | 97.5 | **55.7** | **52.7** | 룰, XGBR, kNNR | 23.2/98.3/94.2 | 38.8/97.2/95.2 |
+| `SPOOF_POSITION_JUMP` | 11,253 (60) | **41.3** | 95.3 | **78.7** | **41.9** | **39.4** | 룰, kNNG, XGBR, kNNR | 57.3/95.3/78.7 | 47.4/96.2/81.4 |
+| `SPOOF_STATIC_DATA` | 10,437 (32) | 100.0 | 100.0 | 99.9 | 100.0 | 100.0 | — | —/—/0.0 | 100.0/100.0/99.9 |
+| `ON_LAND` | 9,663 (23) | **55.9** | 99.4 | 94.2 | 96.7 | **74.5** | 룰, kNNR | 55.9/99.5/94.3 | 72.2/99.4/93.5 |
+| `CH_ALTERNATION_FAIL` | 9,483 (18) | **63.9** | **75.9** | **68.2** | **67.3** | **59.4** | 룰, XGBG, kNNG, XGBR, kNNR | 63.9/75.9/68.2 | 66.7/79.5/70.6 |
+| `SLOT_MAP_VIOLATION` | 12,927 (102) | **85.6** | 91.5 | **79.3** | **88.1** | **79.4** | 룰, kNNG, XGBR, kNNR | 85.7/91.5/79.3 | 83.0/89.0/72.4 |
+| `SLOT_TIMEOUT_BAD` | 7,409 (32) | **58.0** | 98.4 | **83.6** | **54.5** | **36.8** | 룰, kNNG, XGBR, kNNR | 79.6/98.5/83.6 | 62.4/98.4/80.1 |
+| **평균**(학습 불가·구조적 제외) | | **70.5** (6/15 ≥ 90) | **90.9** (10/14 ≥ 90) | **83.0** (6/14 ≥ 90) | **70.8** (4/14 ≥ 90) | **67.0** (4/14 ≥ 90) | | | |
+
+- 15코드 × 5열 = 75칸(구조적 제외 71칸) 중 90 이상 **30칸**. 다섯 열 모두 90 이상 4코드: `SPOOF_BASE_STATION`(룰 100 정식) · `SLOT_FLOOD` · `INTERROGATION_FLOOD` · `SPOOF_STATIC_DATA`. G(룰·G XGB·G kNN) 기준 전부 90 이상: 위 넷(+ `UNAUTH_CONTROL_MSG` 는 G XGB 78.2 만 미달).
+- 어제 ds_011(29코드)과 대조(참고): 평균 룰 66.7 → **70.5**, G XGB 76.6 → **90.9**, G kNN 75.4 → **83.0**, R XGB 70.0 → 70.8, R kNN 71.5 → 67.0. 90 이상 수 G XGB 15/29 → 10/14.
+- "가짜 주체 제외(B 만)" 열은 코디네이터 ③(§1-2) — 가짜 송신기(SPOOF_STATIC/RSSI 배·가짜 국)의 행을 뺀 값. "전체배" 는 학습쪽 가족(A)까지 넣은 참고값(외운 몫 대조).
+- 알려진 라벨 결함(`ds_015` known_bad_labels.json, 평가 행 63건) 뺀 `SPOOF_POSITION_JUMP`: rule 41.3 · knn G 78.8 · xgb G 95.5 · knn R 39.4 · xgb R 42.0.
+
+### 4-1. 속성(kind)별 F1 — 참고 (정식은 코드별). 판정 kind = 룰의 속성(ML 은 룰 것을 빌림), 정답 kind = 생성기 라벨(+보정)
+
+| 코드 | 갈래 | 정답 행(배) | 룰 | G XGB | G kNN | R XGB | R kNN |
+|---|---|---|---|---|---|---|---|
+| `UNAUTH_CONTROL_MSG` | sender_kind=SHIP_MMSI | 14,265 (128) | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 |
+| `UNAUTH_CONTROL_MSG` | sender_kind=UNLISTED_STATION | 1,190 (5) | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 |
+| `UNAUTH_CONTROL_MSG` | ctrl_msg_type=16 | 817 (32) | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 |
+| `UNAUTH_CONTROL_MSG` | ctrl_msg_type=20 | 6,125 (32) | **85.9** | **85.9** | **85.9** | **85.9** | **85.9** |
+| `UNAUTH_CONTROL_MSG` | ctrl_msg_type=22 | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `UNAUTH_CONTROL_MSG` | ctrl_msg_type=23 | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `UNAUTH_CONTROL_MSG` | ctrl_msg_type=4 | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `UNAUTH_CONTROL_MSG` | ctrl_pattern=RESERVATION_SQUAT | 6,125 (32) | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 |
+| `SPOOF_BASE_STATION` | sbs_basis=VDO | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `SPOOF_BASE_STATION` | sbs_basis=VDO+M20 | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `SPOOF_BASE_STATION` | sbs_basis=VDO+POS | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `REPORT_RATE_SLOW` | slow_kind=CONFIRMED | 2,012 (25) | **60.6** | **43.8** | **59.4** | **49.0** | **25.3** |
+| `REPORT_RATE_SLOW` | slow_kind=ENV_LOSS (위반 아님) | 28,703 (640) | **0.1** | **0.1** | **0.1** | **0.1** | **0.1** |
+| `REPORT_RATE_SLOW` | slow_kind=TX_WEAK | 16,876 (24) | **2.6** | **3.4** | **1.9** | **0.0** | **0.0** |
+| `REPORT_RATE_SLOW` | slow_kind=UNKNOWN (위반 아님) | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `NAV_INPUT_INVALID` | nav_input_kind=POS_DEFAULT | 7,633 (24) | **58.2** | **58.2** | **58.1** | **58.2** | **57.7** |
+| `NAV_INPUT_INVALID` | nav_input_kind=SOG_NA | 15,332 (19) | **53.5** | **53.5** | **47.7** | **53.5** | **46.3** |
+| `NAV_INPUT_INVALID` | nav_input_kind=STATUS_STUCK | 23,214 (24) | 91.2 | 91.3 | **39.1** | 91.2 | **38.3** |
+| `NAV_INPUT_INVALID` | nav_input_kind=STATUS_UNDEFINED | 17,455 (24) | 97.5 | 97.5 | 97.4 | 97.5 | 96.7 |
+| `SPOOF_POSITION_RSSI` | pos_kind=ABSENT | 8,044 (41) | **50.6** | **60.2** | **56.0** | **50.3** | **50.8** |
+| `SPOOF_POSITION_RSSI` | pos_kind=INTERP | 0 (0) | **0.0** | — | — | **0.0** | **0.0** |
+| `SPOOF_POSITION_RSSI` | pos_kind=REPORT | 10,933 (32) | **38.0** | 99.7 | 99.0 | **55.3** | **49.6** |
+| `SPOOF_POSITION_JUMP` | jump_kind=CLONE | 5,312 (21) | **14.0** | **29.3** | **28.2** | **13.8** | **16.9** |
+| `SPOOF_POSITION_JUMP` | jump_kind=FROZEN | 4,728 (12) | **2.5** | **2.5** | **1.7** | **2.5** | **0.0** |
+| `SPOOF_POSITION_JUMP` | jump_kind=TELEPORT | 1,213 (27) | **22.5** | **29.4** | **25.7** | **23.0** | **25.4** |
+| `SLOT_MAP_VIOLATION` | slot_map_kind=INTRUSION_FATDMA | 774 (35) | **19.3** | **16.3** | **0.0** | **18.0** | **0.0** |
+| `SLOT_MAP_VIOLATION` | slot_map_kind=INTRUSION_VESSEL | 565 (17) | **2.8** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `SLOT_MAP_VIOLATION` | slot_map_kind=NUM_MISMATCH | 2,252 (16) | 98.8 | 93.4 | **27.6** | 91.9 | **28.5** |
+| `SLOT_MAP_VIOLATION` | slot_map_kind=OFFSET_NOT_KEPT | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `SLOT_MAP_VIOLATION` | slot_map_kind=RESELECT_OUT_OF_SI | 1,009 (14) | 93.0 | 93.8 | 91.4 | 92.5 | 92.5 |
+| `SLOT_MAP_VIOLATION` | slot_map_kind=UTC_SYNC_OFFSET | 8,327 (24) | 92.0 | 94.2 | 92.8 | 93.3 | 92.6 |
+| `SLOT_TIMEOUT_BAD` | slot_timeout_kind=NOT_DECREMENTED | 4,684 (17) | **52.0** | 99.2 | 96.4 | **52.0** | **55.5** |
+| `SLOT_TIMEOUT_BAD` | slot_timeout_kind=REINIT_OUT_OF_RANGE | 2,725 (15) | **73.0** | 98.4 | **89.9** | **72.4** | **63.6** |
+| `SLOT_TIMEOUT_BAD` | slot_timeout_basis=direct | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+| `SLOT_TIMEOUT_BAD` | slot_timeout_basis=window | 0 (0) | **0.0** | **0.0** | **0.0** | **0.0** | **0.0** |
+
 
 ## 5. 90 미만 코드마다 이유와 필요한 것 — (채움)
 
