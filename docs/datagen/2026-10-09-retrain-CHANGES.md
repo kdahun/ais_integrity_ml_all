@@ -475,11 +475,66 @@ ds_015 를 보고 **아무것도 고치지 않았다** — 아래는 설명과 �
 `code_primary`: SPOOF_POSITION_RSSI 214,873 · NAV_INPUT_INVALID 187,281 · SLOT_MAP 146,941 · SLOW 22,679 · OFFGRID 3,707 · FAST 3,693 · STATIC 3,340 · FLOOD 2,341 · INTERR 297 · JUMP 275 · TIMEOUT 161 · CH 72.
 표 `output/datagen/ml_table_real.parquet`(808,487 × 204), meta `pos_rssi_abs_path=false`. ML 예측·지도용 표는 §7-2.
 
+### 7-2. 콘솔 — "표출은 이전과 그대로" + 15코드·속성 (지시서 (d) 10~12 · 12-3)
 
-## 8. 불변·회귀 · 못 한 것 — (채움)
+바뀐 것(커밋 bd69c1a·f1159a1·63145ea): `risk.py` DATASETS = **ds_015(평가) · 실해역**(ds_011·ds_008 은 코드 체계가 달라 목록에서 뺌, 옛 결과 파일은 `output/datagen/_backup_20261009/`) ·
+속성(kind) 필터 `CODE:속성=값`(`kind_of`·`flags_matrix` — 지도·산점도·칸 상세·배 점·분 모드 요약표의 kind 비트 열 `krule_/ktruth_`·`risk_window`) · 표에 갈래 열·갈래 필터·위반 아닌 갈래 행 ·
+📋 코드별 갈래 행·배 · 실해역 배지(`band_meta` 의 `pos_rssi_abs_path`·`sbs_vdo_na`) · `app.py` 띠 "코드 15(2026-10-09 재정의)"·`/api/compare` 에 `kind_rows` · `index.html` 📊 kind 참고 표·"학습 불가(구조적)" ·
+`build_risk_map.py` 에 속성 열·`code_primary`·배지 meta · 예측 parquet 15코드 재예측(12-3: ds_015·실해역 G/R).
 
-## 9. 커밋
+**기능별 전/후 동작 확인** (임시 :8799, 데이터 ds_015·실해역):
+
+| 탭 | 기능 | 전(ds_011·29코드) | 후(ds_015·15코드) | 확인 |
+|---|---|---|---|---|
+| 📊 | 띠·G/R 버튼·코드별 F1 표·전체배 소칸·hold 표시·핵심 feature 표(SHAP)·룰 따라 하기·알려진 결함 참고 | 29코드 | **15코드** + 속성(kind)별 참고 표 105행 + `SPOOF_BASE_STATION` "학습 불가(구조적)" | `compare_render_check.js` **전부 통과**(G·R 각 13항목) · 캡처 `console_r2_compare.png` |
+| 📏 | 거리 공식 6종 × G/R × gated/ungated · macro F1 · 1등 횟수 · 코드별 표 · 띠 | ds_011 | **ds_015** 로 갱신(§6) | `/api/knn_metrics` 6공식 · 캡처 `console_r2_metrics.png` |
+| 🌊 | 층 전부(위반 비율·영향 점수·Unknown·FP/FN · SNR 중앙·문턱 미만·RSSI 잔차·환경 지수·SNR 잔차·위치 효과) · 룰/XGB/kNN/정답 전환 · 칸 진하기 · 배 점·항적 · 시간/분 모드·창·재생 · 원인 나누기 · PNG/CSV | 29코드 | 15코드 + **필터에 `↳ 속성 = 값` 항목**(위반 아닌 갈래는 "위반 아님" 문구·영향 0) + 실해역 배지 | `risk_render_check.js`(ds_015·real, kind 필터 브라우저=서버 오차 0 포함) — 결과 아래 · `cause_share_check.py` **전부 통과** · `minute_vs_hour_check.py --dataset ds_015` 실행(표 아래) · 캡처 `console_r2_risk.png` |
+| 📋 | 위협×등급 표·코드별 표·막대·CSV/PNG·수동 확인 대비·룰 일치율 | 29코드 | 15코드 + 코드별 **갈래 행·배**(알약: 위반 갈래 붉은 테두리, 환경성 유실·미상·대조 불가 회색) + 실해역 배지 | 캡처 `console_r2_summary.png` · `/api/risk_summary` ds_015·real |
+| 📄 표 | 필터(판정기·위협·코드·확률·날짜·시간·차이·미확인)·정렬·페이지·CSV·확인 표시 | | + **갈래 필터·갈래 열**(룰 kind, 정답 kind 가 다르면 작은 글씨) · 위반 아닌 갈래 행은 갈래 필터일 때만 | 위 검사에 포함 |
+
+(채점 뒤 고친 콘솔 결함 2건 — 속성 열 결측 `pd.NA` 비교로 분 요약표·📋 집계 500 · `let RSMD` 선언이 주석에 묻힘 → 커밋 63145ea.)
+
+`minute_vs_hour_check.py --dataset ds_015`(시간 모드 vs 분 창 60분, 격자 1 km): 칸 짝 9,663 · 배 집합이 다른 칸 짝 65.9% · 분 안에 칸 경계를 넘는 배×분 6.5%. (가) 모든 칸 짝 |차이| 중앙값 SNR 0.50 / RSSI 잔차 0.54 / SNR 잔차 0.57 dB, 90분위 2.4~2.5 dB · (나) 배 집합이 같은 칸 짝 0.38 / 0.25 / 0.26 dB, 90분위 1.7~2.0 dB — 어제 실해역과 같은 수준("중앙값의 중앙값" 효과).
+
+(risk_render_check·실해역 결과: 채움)
+
+
+
+## 8. 불변·회귀 · 못 한 것
+
+**불변 확인 (HEAD vs 출발점 afd60cf)**
+
+| 항목 | 확인 방법 | 결과 |
+|---|---|---|
+| 엔진 본체 `engines/knn·rulebase·xgb` · `core/` · `contract.py` · `run_test_eval.py` | `git diff --stat afd60cf HEAD -- …` | **변경 0** |
+| 위협 엔진 `engines/threat/rules.py` | 〃 | 37줄(+26/−11) — 12-4 `flood_dt_tol`/`flood_dt_lo` · 12-1 `pos_rssi_abs_path` · 코디네이터 ① TX_WEAK 배 단위. 그 밖 0 |
+| `output/knn/homes/realsea` · `output/knn/test_eval_log.jsonl` | mtime · git status | 손대지 않음(원장 9/2 그대로) |
+| 동결본 3개 · 생성기 저장소 | 읽기만(`out/ds_012~015` manifest·known_bad) | 변경 0 |
+| 코드에 호스트·절대경로·비밀번호 | 변경 diff grep(`192.168`·`password`·홈 경로) | 없음(기존 `AIS_DB_PASSWORD=_dsn["password"]` 전달 방식 그대로) |
+| `output/` · `src/aisint/data_cache` · `.claude/` 커밋 | `git diff --name-only` | 없음 |
+| `src/aisint/data_cache` | 룰엔진이 지운 뒤 `data/datagen_old/data_cache_backup_20261009/`(32개)로 복원, 내 작업 창 캐시(ds_015 창 8개) 삭제 | 32개 그대로 |
+| 임시 콘솔 :8799 · 백그라운드 | 확인 뒤 내림 | 남긴 것 없음 |
+| 문턱 | `audit_thresholds.py`: 실해역 분포로 정한 값 0(규격 9 · 설계값 50 · 논리 4 · 통계 3 · 생성측정 9) | 통과 |
+
+**못 한 것 · 다음으로 넘기는 것**
+- 골든 테스트 본체(`tests/golden/golden_check.py`)는 mac 동결본 venv 가 필요해 못 돌렸다(엔진 본체 diff 0 이 근거).
+- 15코드 × 5열 중 90 미만 칸(§4·§5) — 라벨 입도(TX_WEAK)·가짜 주체 배 부수 효과·정식 국 분할·kNN 공유 공간. 룰 수정 후보 §5-3 은 사용자·코디네이터 결정 뒤 다음 회차.
+- 브라우저 확장이 localhost 를 못 열어 캡처는 **헤드리스 Edge**(`msedge --headless --screenshot`)로 찍었다(`output/datagen/screenshots/console_r2_*.png`) — 클릭 조작 장면(칸 상세·분 모드)은 node 검사로 대신.
+- 12-5 는 ds_012 표로 확인(§1-5). 12-4 전후는 ds_012~015 에 정상 고속 배가 벌당 1척이라 ds_011 캐시 수치가 근거(§1-6).
+
+## 9. 커밋 (feat/datagen-viewer, 출발점 afd60cf)
 
 | 커밋 | 내용 |
 |---|---|
-| bd69c1a | A2 준비 — SLOT_FLOOD 1.6 s 경계(12-4) · 실해역 B 경로만(12-1) · kNN 코드별 관문 · XGB 결함 검사 · kind 채점 · 콘솔 ds_015/15코드/속성 필터 · 검사 갱신 |
+| bd69c1a | A2 준비 — SLOT_FLOOD 1.6 s(12-4) · 실해역 B 경로만(12-1) · kNN 코드별 관문 · XGB 결함 검사 · kind 채점 · 콘솔 ds_015/15코드/속성 필터 · 검사 갱신 |
+| 0eddb53 | 코디네이터 지시 3건 — TX_WEAK 배 단위 룰 · POS_DEFAULT 지속 → 정답 ABSENT · b_only · 입력 검토표 15코드 · RUN/CHANGES 초안 |
+| f1159a1 | (a)(b) 가족 분할·4벌 표·학습표·feature 더하기(kNN 상한 80) · SPOOF_BASE_STATION 구조적 표기 · CHANGES §0~§2 |
+| 5280479 · 063c2b1 | CHANGES §3 XGB/kNN OOF 채택 · valid r1 · §7-1 실해역 |
+| ab771cf | compare_models known_bad 15코드 이름(1회차 채점 KeyError 수정) · valid r2 |
+| f14fe72 · 7b20fce · 2e1d144 | CHANGES §4 ds_015 표 · §6 거리 공식 · §5 90 미만 이유 · predict_ml verify 정식 무리 |
+| b1ad8ce | NEXT_SESSION ⓪-7 · RUN 최종 · attach_rules.py |
+| 63145ea | 콘솔 결함 2건(pd.NA 비교 · RSMD) |
+| (마지막) | CHANGES §7-2 검사 결과·§8·§9 마무리 |
+
+`output/`·`data_cache`·`.claude/` 는 커밋하지 않았다. 표·모델·예측·지도·채점·OOF·검토표는 전부 `output/datagen/`(옛 것은 `_backup_20261009/`).
+
