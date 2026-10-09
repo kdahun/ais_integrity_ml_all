@@ -491,7 +491,7 @@ def band_meta(meta: dict) -> dict:
             "created": meta.get("created"), "commit": meta.get("commit"), "file_mtime": meta.get("file_mtime"),
             "has_truth": meta.get("has_truth"), "real": meta.get("real"), "site": meta.get("site"),
             "days": meta.get("days"), "hours": meta.get("hours"),
-            "n_codes": len(CODES), "code_scheme": "15코드(2026-10-09 재정의)",
+            "n_codes": len(CODES), "code_scheme": "코드 15(2026-10-09 재정의)",
             # 실해역: SPOOF_POSITION_RSSI (A) 절대 잔차 경로 미적용 배지 · SPOOF_BASE_STATION 대조 불가(VDO 없음) 배지 (A2 (d)-11·12-1)
             "pos_rssi_abs_path": meta.get("pos_rssi_abs_path", True),
             "sbs_vdo_na": meta.get("sbs_vdo_na"),

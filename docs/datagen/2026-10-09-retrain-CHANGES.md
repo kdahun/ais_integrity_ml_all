@@ -3,7 +3,7 @@
 - 날짜: 2026-10-09 저녁 · 브랜치 `feat/datagen-viewer`(출발점 afd60cf = A1 끝) · 지시서 `2026-10-09-retrain-spec-A2.md`((d-2) 포함)
 - 실행 안내 `2026-10-09-retrain-RUN.md` · 앞 단계 A1 `2026-10-09-code-redesign-CHANGES.md` · 어제 규약 `2026-10-08-retrain-CHANGES.md` · 커밋: §9
 
-한 줄 요약 — (채점 뒤 채움)
+한 줄 요약 — ds_012~014 로 15코드를 재학습(항적 가족 분할 · 가족 4겹 OOF 로 XGB depth4·mcw5 · kNN 코사인 k7 + 코드별 관문 채택)하고 ds_015 를 **1회** 채점한 결과, 평균 F1 은 룰 70.5 · **G XGB 90.9(10/14 ≥ 90)** · G kNN 83.0 · R XGB 70.8 · R kNN 67.0 — 다섯 열 모두 90 은 SLOT_FLOOD·INTERROGATION_FLOOD·SPOOF_STATIC_DATA(+SPOOF_BASE_STATION 룰) 셋이고, 90 미만의 주원인은 ① TX_WEAK 라벨 입도 ② 가짜 주체 배의 부수 효과(생성기 과제) ③ 정식 국 가족 분할·kNN 공유 공간(§5). 콘솔은 ds_015·실해역 15코드(속성 필터·배지)로 바꿔 검사 4종 전부 통과(§7-2).
 
 ---
 
@@ -33,7 +33,7 @@
 
 | # | 지시 | 구현 | 전후 |
 |---|---|---|---|
-| ① | `TX_WEAK` 는 **배의 속성** — 조건(칸 2곳·2.5 SE·지속)을 만족한 배의 위치 보고 행 전부에 `slow_kind=TX_WEAK` | `rules.report_rate_slow`: `k_tx = d.mmsi.isin(txweak_ships)`(창 무관) · ENV_LOSS/CONFIRMED/UNKNOWN 은 `~k_tx` | ds_012: 룰 TX_WEAK 53행(창 안) → (재표 뒤 채움) · 정답 TX_WEAK 12,270행(A+F 14척) |
+| ① | `TX_WEAK` 는 **배의 속성** — 조건(칸 2곳·2.5 SE·지속)을 만족한 배의 위치 보고 행 전부에 `slow_kind=TX_WEAK` | `rules.report_rate_slow`: `k_tx = d.mmsi.isin(txweak_ships)`(창 무관) · ENV_LOSS/CONFIRMED/UNKNOWN 은 `~k_tx` | ds_012: 룰 TX_WEAK 53행(창 안) → **3,949행(8척, 배 단위)** · 정답 TX_WEAK 12,270행(A+F 14척) — 룰은 여전히 정답의 1/3(§5 ① 라벨 입도) |
 | ② | 정답 보정 — `POS_DEFAULT` 라벨이 공칭 3배 넘게 이어진 구간은 정답에도 `SPOOF_POSITION_RSSI(ABSENT)` 를 함께(가족 다른 코드 공존) | `build_ml_table._add_absent_for_pos_default`(별칭 단계, 룰 출력 아님): 같은 (수신소, 배) POS_DEFAULT 위치 보고 연속 구간(30 분 안) 길이 > 3 × 공칭(table1_nominal 구간 중앙값) | 행 수 §1-3 표 |
 | ③ | 가짜 송신기(SPOOF_STATIC/RSSI 배)의 통신상태가 안 줄어 `NOT_DECREMENTED` 오탐 8,236행 — 룰은 그대로, **생성기 과제**(가짜 송신기도 SOTDMA 카운트다운 정상처럼) | `compare_models` 에 `b_only`(평가 가족 B 만 = 가짜 주체 F 제외) 집계 추가 → §5 참고 열 | §4·§5 |
 
@@ -57,7 +57,7 @@
 |---|---|---|---|---|
 | ml_table_ds012 | 281,486 | 745 | 366 | A+F · 정답지 조인 100% · 정답 보정: NOT_DEC 앞 행 936행 뗌 · **POS_DEFAULT 지속 → ABSENT 10,889행(36척)** |
 | ml_table_ds013 | 236,609 | 711 | 358 | 〃 · 1,103행 · 13,085행(33척) |
-| ml_table_ds014 | 280,127 | 757 | 368 | 〃 · (채움) · 8,637행(34척) |
+| ml_table_ds014 | 280,127 | 757 | 368 | 〃 · 1,270행 · 8,637행(34척) |
 | **ml_table_train** (012~014 합침) | **798,222** | train 1,511 / valid 490 | train 566 / valid 192 | 가족 단위 재분할(희귀 라벨부터·시드 42) · 벌별 train/valid 배 012 559/186 · 013 540/171 · 014 571/186 |
 | ml_table_xval (벌 교차) | 411,903 | train 759 / valid 341 | 304 / 173 | train = X 가족 ∩ ds_012+013 · valid = Y 가족 ∩ ds_014 — feature 더하기 판단용 |
 | ml_table_ds015 (평가) | 620,490 | 1,537 (정식 B+F 1,001 · 397,609행) | | A·B·F 전부 · 정답 보정 14,378행(35척) ABSENT 추가 |
@@ -496,7 +496,15 @@ ds_015 를 보고 **아무것도 고치지 않았다** — 아래는 설명과 �
 
 `minute_vs_hour_check.py --dataset ds_015`(시간 모드 vs 분 창 60분, 격자 1 km): 칸 짝 9,663 · 배 집합이 다른 칸 짝 65.9% · 분 안에 칸 경계를 넘는 배×분 6.5%. (가) 모든 칸 짝 |차이| 중앙값 SNR 0.50 / RSSI 잔차 0.54 / SNR 잔차 0.57 dB, 90분위 2.4~2.5 dB · (나) 배 집합이 같은 칸 짝 0.38 / 0.25 / 0.26 dB, 90분위 1.7~2.0 dB — 어제 실해역과 같은 수준("중앙값의 중앙값" 효과).
 
-(risk_render_check·실해역 결과: 채움)
+`risk_render_check.js http://127.0.0.1:8799`(ds_015 룰·XGB·kNN·정답 × 층·필터·칸 상세·배 점·분 모드·원인 나누기 + 실해역 룰·XGB·kNN): **129항목 전부 통과** — 속성 필터 `CODE:속성=값` 의 브라우저 집계 = 서버 집계 오차 0, 실해역 배지 3종(대조 불가 · A 경로 미적용 · 실해역 판정)·정답 없음 띠·잠정 배지 포함. 처음 돌릴 때 1항목(실해역 띠의 코드 체계 문구가 `15코드(…)` 로 달라) 실패 → `risk.py band_meta.code_scheme` 를 "코드 15(2026-10-09 재정의)" 로 통일한 뒤 전부 통과.
+
+**실해역 15코드 재예측(12-3, 808,487행·650척, G/R)**: kNN Unknown **G 24.0%**(194,403행) · **R 27.0%**(218,196행) — ds_015 의 3.2% 보다 훨씬 큼(실해역은 학습 분포 밖이라 "모름"이 많은 것이 정상 동작, 문턱은 실해역으로 손대지 않음). XGB `UNAUTH_CONTROL_MSG` G·R 모두 7,045행·6국 = 정식 국의 VDO 없는 행(SPOOF_BASE_STATION 과 같은 구조적 문제 — 콘솔 "실해역 판정" 배지) · `SPOOF_POSITION_RSSI` G XGB 29,681행·23척 / R XGB 66,724행·245척 / R kNN 81,787행·284척(룰 B 경로 280척) · `SLOT_FLOOD` G XGB 346행·4척 / G kNN 1,100행·27척(룰 9척) · `SPOOF_BASE_STATION` 0(대조 불가). 📋 실해역 룰 등급: T1 0척 · T2 12척 · T3 289척 · T5 492척.
+
+`minute_vs_hour_check.py --dataset real`(시간대 16 · 격자 1 km): 칸 짝 6,977 · 배 집합이 다른 칸 짝 48.9% · 분 안에 칸 경계를 넘는 배×분 3.3%. (가) 모든 칸 짝 |차이| 중앙값 SNR 0.50 / RSSI 잔차 0.37 / SNR 잔차 0.39 dB, 90분위 1.6~1.8 dB · (나) 배 집합이 같은 칸 짝 174: 중앙값 0.00, 90분위 0.75~0.89 dB, 1 dB 초과 칸 4.0~6.3% — ds_015 와 같은 수준(시간 모드와 분 창은 서로 바꿔 써도 되는 정도의 차이).
+
+실해역 캡처: `output/datagen/screenshots/console_r2_risk_real.png` · `console_r2_summary_real.png`.
+
+ds_015 재예측(`predict_ml.py --verify`, verify 를 정식 무리 B+F 기준으로 고친 뒤): G·R 모두 **대조 30행 · 불일치 0 · F1 까지 같은 행 30 — 완전 일치**(`pred_ds015_G/R.meta.json["verify"]["ok"]=true`), `risk_map_ds015.parquet` 재생성(620,490행 · 15코드, 23:53). 콘솔 :8799 는 같은 값이라 검사 재실행 불필요.
 
 
 
@@ -534,7 +542,8 @@ ds_015 를 보고 **아무것도 고치지 않았다** — 아래는 설명과 �
 | f14fe72 · 7b20fce · 2e1d144 | CHANGES §4 ds_015 표 · §6 거리 공식 · §5 90 미만 이유 · predict_ml verify 정식 무리 |
 | b1ad8ce | NEXT_SESSION ⓪-7 · RUN 최종 · attach_rules.py |
 | 63145ea | 콘솔 결함 2건(pd.NA 비교 · RSMD) |
-| (마지막) | CHANGES §7-2 검사 결과·§8·§9 마무리 |
+| 5100fc7 | CHANGES §7-2 콘솔 전/후 표 · §8 불변 · §9 커밋 |
+| (마지막) | `risk.py` 띠 code_scheme 통일 · CHANGES 한 줄 요약·§7-2 검사·실해역 결과·실해역 캡처 |
 
 `output/`·`data_cache`·`.claude/` 는 커밋하지 않았다. 표·모델·예측·지도·채점·OOF·검토표는 전부 `output/datagen/`(옛 것은 `_backup_20261009/`).
 
