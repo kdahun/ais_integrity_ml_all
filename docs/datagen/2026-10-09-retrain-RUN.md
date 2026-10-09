@@ -12,7 +12,7 @@ XGBoost·kNN 두 버전(G 정답 학습 · R 룰 학습)을 ds_012~014 로 배�
 
 모든 명령은 저장소 루트, 파이썬은 `.\venv\Scripts\python.exe`, 설정은 `.env.local`(README "설정").
 
-## 1. 적재 (벌당 약 10분 — verify 1 + TXT 2 + 적재 4 + 대조 2)
+## 1. 적재 (벌당 약 10분 — verify 1 + TXT 2 + 적재 4 + 대조 2) — 2026-10-09 실측: 4벌 40분
 
 ```powershell
 .\load_datagen.ps1 ds_012 ds_013 ds_014 ds_015 -Force
@@ -22,7 +22,9 @@ XGBoost·kNN 두 버전(G 정답 학습 · R 룰 학습)을 ds_012~014 로 배�
 (C2 순간이동 **복귀 점프 행**과 그 뒤 Msg 5, 벌당 34~70행, `out/ds_01x.known_bad_labels.json`)이고 ds_008·ds_009 선례(코디네이터 "시드 유지·코드
 불변·기록만")와 같다. `--rebuild` 는 절대 쓰지 않는다. 정답지 `output/datagen/truth/ds_01x.parquet` 에 `track_mmsi` 와 새 라벨 7종 문자열이 보존된다.
 
-## 2. 동결 룰베이스 (벌당 약 28분 · 메모리 18 GB · 순차로만) — 참고 열(`y_rule__<EVENT9>`·`hold_*`)
+## 2. 동결 룰베이스 (벌당 28~50분 · 메모리 18 GB · 순차로만, 다른 작업과 겹치면 50분) — 참고 열(`y_rule__<EVENT9>`·`hold_*`)
+
+표를 먼저 만들고(`--rules-dir none`) 룰베이스가 끝난 뒤 참고 열만 붙여도 된다 — `scripts/datagen/attach_rules.py <표이름> <rules 폴더>`(= `build_ml_table.attach_rulebase` 호출). 2026-10-09 는 그렇게 했다(학습·채점은 참고 열과 무관).
 
 ```powershell
 Copy-Item src\aisint\data_cache\*.parquet data\datagen_old\data_cache_backup_20261009\     # 룰엔진이 캐시를 지운다 — 먼저 백업
@@ -89,11 +91,11 @@ kNN **코드별 관문**(`--code-gate`): 코드 c 의 양성은 `p_c ≥ 임계 
 
 ```powershell
 $T = "output\datagen\ml_table_train.parquet"
-.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target truth --table $T <채택 옵션> --refit-all
-.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target rule  --table $T <채택 옵션> --refit-all
-.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --table $T --metric cosine [--code-gate] --refit-all
-.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --table $T --metric cosine [--code-gate] --refit-all
-.\venv\Scripts\python.exe scripts\datagen\valid_report.py --round 1 --note "최종"
+.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target truth --table $T --max-depth 4 --min-child-weight 5 --params-json output\datagen\xgb_params_G.json --refit-all   # 채택(CHANGES §3-1): d4m5 전역 + CH_ALTERNATION_FAIL 예외
+.\venv\Scripts\python.exe scripts\datagen\train_ml.py --target rule  --table $T --max-depth 4 --min-child-weight 5 --params-json output\datagen\xgb_params_R.json --refit-all
+.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --table $T --metric cosine --code-gate --refit-all   # 채택(§3-2): 코사인 k7 p99 + 코드별 관문
+.\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --table $T --metric cosine --code-gate --refit-all
+.\venv\Scripts\python.exe scripts\datagen\valid_report.py --round 2 --note "최종"            # 1회차(--no-knn)는 XGB 결함 확인용
 .\venv\Scripts\python.exe scripts\datagen\train_knn.py --target truth --map-only --eval-table output\datagen\ml_table_ds015.parquet
 .\venv\Scripts\python.exe scripts\datagen\train_knn.py --target rule  --map-only --eval-table output\datagen\ml_table_ds015.parquet
 .\venv\Scripts\python.exe scripts\datagen\compare_models.py --train-table $T --eval-table output\datagen\ml_table_ds015.parquet --note "코드 재정의 2026-10-09 리뷰"

@@ -1,8 +1,21 @@
 # 다음 세션 인수인계 — 생성데이터 파이프라인 · ASM
 
-> 작성 2026-08-24 · 갱신 2026-10-09(코드 재정의 1 — 29 → 15 코드 룰·라벨·feature, 개발자 A1).
+> 작성 2026-08-24 · 갱신 2026-10-09 밤(코드 재정의 2 — ds_012~014 학습·ds_015 평가·콘솔 15코드, 개발자 A2).
 
-## ⓪-6 2026-10-09 오후 — 코드 재정의 1 (A1) 완료 · 15코드 룰·별칭·feature (최신)
+## ⓪-7 2026-10-09 밤 — 코드 재정의 2 (A2) 완료 · ds_012~014 학습 · ds_015 1회 채점 · 콘솔 15코드 (최신)
+
+- **읽을 것**: `docs/datagen/2026-10-09-retrain-CHANGES.md`(§0 결정 · §1 적재·표·12-4/12-5 · §2 feature · §3 OOF 채택 · §4 ds_015 표(코드·kind·가짜 주체 제외) · §5 90 미만 이유 · §6 거리 공식 · §7 실해역·콘솔 · §8 불변) · 실행 `2026-10-09-retrain-RUN.md` · 지시서 `2026-10-09-retrain-spec-A2.md`.
+- **무엇이 됐나**: ds_012~015 적재(`-Force`, B 기존 결함 기록) → 동결 룰베이스 4벌(참고 열) → 항적 가족 분할(공유 480 가족 A 198/B 282, 평가 60%) → 15코드 표 4벌(정답 보정: NOT_DEC 앞 행·**POS_DEFAULT 지속 → SPOOF_POSITION_RSSI(ABSENT) 추가**) →
+  학습표 798,222행(train 1,511척·valid 490척) · 교차표 → feature 더하기(G 9/15 채택, kNN 67 유지, 상한 80) → 가족 4겹 OOF 로 **XGB depth4·mcw5(CH 예외)** · **kNN 코사인 k7 p99 + 코드별 관문**(Unknown 6.8→3.2%) 채택 → 전 가족 재학습 → **ds_015 1회 채점**(원장 `eval_truth=ds_015`, note "코드 재정의 2026-10-09 리뷰").
+- **ds_015 결과(정식 B+F 1,001척)**: 평균 F1 룰 70.5 · **G XGB 90.9(10/14 ≥ 90)** · G kNN 83.0 · R XGB 70.8 · R kNN 67.0. 다섯 열 모두 90: SLOT_FLOOD·INTERROGATION_FLOOD·SPOOF_STATIC_DATA(+SPOOF_BASE_STATION 룰). 90 미만 이유(§5)는 셋으로 갈린다 —
+  ① **라벨 입도**(TX_WEAK 가 배 속성·전 메시지 라벨, SLOW 룰·feature 는 위치 보고만 → SLOW 룰 10·G XGB 76) ② **가짜 주체 배의 부수 효과**(가짜 송신기 위치열·통신상태가 SOTDMA 처럼 안 움직여 JUMP 룰 FP 7,754행·TIMEOUT 룰 FP 1만 행 — 생성기 과제, "가짜 주체 제외" 열) ③ **분할·공간**(정식 국 2/3 이 평가쪽이라 UNAUTH G XGB 78 — kNN 100 · kNN 공유 공간 NAV/SLOT_MAP/OFFGRID).
+- **룰 변경(코디네이터 허용)**: SLOT_FLOOD 간격 경계 1.6 s(`flood_dt_tol`) · TX_WEAK 배 단위 · 실해역 SPOOF_POSITION_RSSI (A) 절대 잔차 경로 미적용(`pos_rssi_abs_path`, 잠정 — **사용자 확정 항목**: 실해역 418 → 280척, 남은 280척은 B 국소 경로가 집는 시간 변동·배별 기준선 보정 필요 여부).
+- **열린 결정(사용자·코디네이터)**: ① TX_WEAK 라벨 입도(위치 보고 행만 / 배 속성 코드 분리) ② 정식 국은 가족 분할에서 빼고 양쪽에(§5 UNAUTH) ③ FAST/OFFGRID 를 한 코드의 kind 로 둘지(OFFGRID 룰 31·XGB 69) ④ NAV "지속" 창을 생성기 정의와 맞추기 ⑤ 룰 수정 후보 §5-3(RSSI 룰 TX_WEAK 선제외 → ON_LAND 룰도 풀림, TX_WEAK 룰 조건 완화) ⑥ hold 정책은 15코드에선 해당 없음(동결 룰베이스 참고 열만).
+- **생성기(B) 과제**: 가짜 송신기(SPOOF_STATIC/RSSI 배)의 SOTDMA 통신상태 카운트다운·위치열 연속성 · FROZEN 라벨 연속 조건 · TX_WEAK 라벨 범위 · SOG_NA 배 공칭.
+- **콘솔**: 데이터 선택 ds_015·실해역(ds_011·ds_008 은 목록에서 뺌, 옛 결과 `output/datagen/_backup_20261009/`) · 필터에 속성(갈래) `CODE:속성=값` · REPORT_RATE_SLOW 갈래 색 · 실해역 배지(대조 불가 · A 경로 미적용 · UNAUTH 실해역 판정) · 📊 kind 참고 표·"학습 불가(구조적)" · 띠 "코드 15(2026-10-09 재정의)". 검사 4종 통과(CHANGES §7-2).
+- **환경 메모**: 백그라운드 남긴 것 없음(임시 :8799 내림). 룰엔진 캐시는 `data/datagen_old/data_cache_backup_20261009/` 로 복원. 거리 공식 비교·OOF 결과 `output/datagen/cv/`, `knn_metric_compare.json`. 입력 검토표 `output/datagen/ml_inputs_review_20261009_r2.xlsx`.
+
+## ⓪-6 2026-10-09 오후 — 코드 재정의 1 (A1) 완료 · 15코드 룰·별칭·feature
 
 - **읽을 것**: `docs/datagen/2026-10-09-code-redesign-CHANGES.md`(결정·정의·F1·실해역·문턱 표 전부) · 실행 `2026-10-09-code-redesign-RUN.md` ·
   결정 문서(최우선) `2026-10-09-feature-review-decisions.md` · 지시서 `2026-10-09-code-redesign-spec-A1.md`.
