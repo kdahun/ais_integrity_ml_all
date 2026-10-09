@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ML 학습 테이블 — 생성 데이터의 feature + 라벨 20종 + 분할.
+"""ML 학습 테이블 — 생성 데이터의 feature + 15코드 라벨(정답·룰) + 속성 열 + 분할 (2026-10-09 코드 재정의).
 
     ./venv/bin/python scripts/datagen/build_ml_table.py
 
@@ -509,6 +509,66 @@ _STATUS_SQL = None
 _M20_TIMEOUT_SQL = None
 
 
+def rule_frame(flags: pd.DataFrame) -> pd.DataFrame:
+    """위협 엔진 판정 → `y_rule__<15코드>`(int8) + `rule_<속성>` + `code_primary` (2026-10-09)."""
+    out = pd.DataFrame(index=flags.index)
+    for c in THREAT_CODES:
+        out[f"y_rule__{c}"] = flags[c].fillna(False).astype(bool).astype("int8")
+    for a_ in threat_rules.ATTR_COLS:
+        out[f"rule_{a_}"] = flags[a_].astype("string")
+    out["code_primary"] = flags["code_primary"].astype("string")
+    return out
+
+
+def env_loss_truth(V: pd.DataFrame, run: str) -> pd.DataFrame:
+    """환경성 유실 정답 창 — 생성기 manifest 의 유실 행(received=false & lost_reason=WEAK)으로 (지시서 A1 §1 (a)-2).
+
+    정의: 수신소의 위치 보고 행 r 에 대해, 같은 배(같은 수신소)의 <b>직전 수신 위치 보고</b>와 r 사이에 WEAK 로 유실된 위치 보고가
+    1건 이상 있으면 r 의 간격은 유실로 늘어난 것이다. `truth_env_loss_n` = 그 간격에 유실된 위치 보고 수. 호출자는 이 값이 > 0 이고
+    다른 slow_kind 라벨이 없는 행의 `truth_slow_kind` 를 ENV_LOSS 로 채운다(y_truth__REPORT_RATE_SLOW 는 0 — 위반 아님).
+    manifest 가 없으면(외부 PC) 열만 비운다. manifest 시각은 UTC → KST(+9) 로 맞춘다.
+    """
+    import gzip
+    import json
+    from aisint.paths import generator_out
+    out = pd.DataFrame(index=V.index)
+    out["truth_env_loss_n"] = np.nan
+    f = generator_out() / f"{run}.manifest.jsonl.gz"
+    if not f.exists():
+        print(f"  ⚠ manifest 가 없어 ENV_LOSS 정답 창을 못 만든다: {f}")
+        return out
+    lost = []
+    with gzip.open(f, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            r = json.loads(line)
+            if r.get("received") or r.get("lost_reason") != "WEAK" or r.get("link") != "AIS":
+                continue
+            if r.get("msg_type") not in (1, 2, 3):
+                continue
+            lost.append((int(r["mmsi"]), int(r["site_id"]), r["vsi_time"]))
+    L = pd.DataFrame(lost, columns=["mmsi", "site_id", "t"])
+    if len(L):
+        L["t"] = pd.to_datetime(L.t, utc=True).dt.tz_convert(None) + pd.Timedelta(hours=9)
+    P = V[V.msg_type.isin((1, 2, 3))]
+    site = P.site_id.astype(int) if "site_id" in P.columns else pd.Series(1, index=P.index)
+    Ps = P.assign(_site=site.to_numpy()).sort_values(["_site", "mmsi", "vsi_time"], kind="stable")
+    prev_t = Ps.groupby(["_site", "mmsi"])["vsi_time"].shift()
+    n = np.zeros(len(Ps))
+    if len(L):
+        L = L.sort_values("t")
+        grp = {k: g.t.to_numpy("datetime64[ns]") for k, g in L.groupby(["mmsi", "site_id"])}
+        keys = list(zip(Ps.mmsi.astype(int), Ps._site))
+        t1 = Ps.vsi_time.to_numpy("datetime64[ns]"); t0 = prev_t.to_numpy("datetime64[ns]")
+        for i, k in enumerate(keys):
+            arr = grp.get(k)
+            if arr is None or np.isnat(t0[i]):
+                continue
+            n[i] = np.searchsorted(arr, t1[i], side="left") - np.searchsorted(arr, t0[i], side="right")
+    out.loc[Ps.index, "truth_env_loss_n"] = n
+    print(f"  ENV_LOSS 정답 창: manifest WEAK 유실 위치 보고 {len(L):,}건 → 유실이 낀 간격 {int((n > 0).sum()):,}행")
+    return out
+
+
 def truth_labels(V: pd.DataFrame, run: str) -> pd.DataFrame:
     """생성기 정답 → `y_truth__<15코드>` + `truth_<속성>` + `truth_exclude` (별칭 표 label_alias 한 곳, 2026-10-09).
 
@@ -751,9 +811,14 @@ def main_threat19(a) -> int:
     V = df.loc[F.index]
     meta = ["mmsi", "msg_type", "vsi_time", "frame", "vsi_slot", "channel", "site_id"]
     T = pd.concat([V[meta], F], axis=1)
-    for c in THREAT_CODES:
-        T[f"y_rule__{c}"] = flags.loc[F.index, c].astype("int8")
-    T = pd.concat([T, truth_labels(V, a.truth)], axis=1)
+    T = pd.concat([T, rule_frame(flags.loc[F.index]), truth_labels(V, a.truth), env_loss_truth(V, a.truth)], axis=1)
+    env = (T["truth_env_loss_n"] > 0) & T["truth_slow_kind"].isna()
+    T.loc[env, "truth_slow_kind"] = "ENV_LOSS"
+    # 2026-10-09: 옛 벌의 GHOST_FLEET 배는 제외 집합(학습·채점에서 그 배 행을 뺀다)
+    n_ex = int(T.truth_exclude.sum())
+    if n_ex:
+        print(f"  제외 집합(GHOST_FLEET 배) {n_ex:,}행 · {T.loc[T.truth_exclude, 'mmsi'].nunique()}척 — 표에서 뺀다")
+        T = T[~T.truth_exclude].copy()
     # 동결 룰베이스 EVENT9 — y_rule__·hold_<군> (2026-10-08 ML 통합)
     rules_dir = a.rules_dir if a.rules_dir else OUT / f"rules_{a.name}"
     rule_info = None
@@ -820,13 +885,13 @@ def main_threat19(a) -> int:
     print(f"  분할 {T['split'].value_counts().to_dict()} · "
           f"MMSI {T.groupby('split')['mmsi'].nunique().to_dict()} · "
           f"항적 가족 {T.groupby('split')['ship_family'].nunique().to_dict()}")
-    print(f"\n  {'코드':28s} {'정답 양성':>10s} {'룰 양성':>10s} {'정답 MMSI':>9s} {'hold 제외 후 정답':>14s}")
+    print(f"\n  {'코드':28s} {'정답 양성':>10s} {'룰 양성':>10s} {'정답 MMSI':>9s}  속성(정답 kind 수)")
     for c in CODES_ALL:
         nt, nr = int(T[f"y_truth__{c}"].sum()), int(T[f"y_rule__{c}"].sum())
         nv = T.loc[T[f"y_truth__{c}"] > 0, "mmsi"].nunique()
-        hc = f"hold_{MF.HOLD_GROUP.get(c, '')}"
-        nh = int(T.loc[~T[hc], f"y_truth__{c}"].sum()) if hc in T.columns else nt
-        print(f"  {c:28s} {nt:>10,} {nr:>10,} {nv:>9,} {nh:>14,}")
+        kinds = {a_: T[f"truth_{a_}"].value_counts().to_dict() for a_ in threat_rules.ATTR_OF_CODE.get(c, ())}
+        print(f"  {c:28s} {nt:>10,} {nr:>10,} {nv:>9,}  {kinds if kinds else ''}")
+    print(f"  code_primary 분포(룰): {T.code_primary.value_counts().to_dict()}")
 
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"ml_table_{a.name}.parquet"
@@ -836,6 +901,11 @@ def main_threat19(a) -> int:
         "name": a.name, "since": a.since, "until": a.until, "site": site, "truth": a.truth,
         "role": a.role, "rows": len(T), "features": list(F.columns), "codes": CODES_ALL,
         "threat_codes": THREAT_CODES, "rule_codes": [c for c in CODES_ALL if c not in THREAT_CODES],
+        "attr_cols": list(threat_rules.ATTR_COLS), "excluded_ghost_rows": n_ex,
+        "truth_kinds": {c: {a_: {str(k): int(v) for k, v in T[f"truth_{a_}"].value_counts().items()}
+                            for a_ in threat_rules.ATTR_OF_CODE.get(c, ())} for c in CODES_ALL},
+        "rule_kinds": {c: {a_: {str(k): int(v) for k, v in T[f"rule_{a_}"].value_counts().items()}
+                           for a_ in threat_rules.ATTR_OF_CODE.get(c, ())} for c in CODES_ALL},
         "rulebase": rule_info,
         "positives_truth": {c: int(T[f"y_truth__{c}"].sum()) for c in CODES_ALL},
         "positives_rule": {c: int(T[f"y_rule__{c}"].sum()) for c in CODES_ALL},
@@ -925,8 +995,7 @@ def main_real19(a) -> int:
     V = df.loc[F.index]
     meta = ["mmsi", "msg_type", "vsi_time", "frame", "vsi_slot", "channel", "site_id"]
     T = pd.concat([V[meta], F], axis=1)
-    for c in THREAT_CODES:
-        T[f"y_rule__{c}"] = flags.loc[F.index, c].astype("int8")
+    T = pd.concat([T, rule_frame(flags.loc[F.index])], axis=1)
     if a.rules_dir and str(a.rules_dir).lower() != "none":
         RB, rule_info = attach_rulebase(T, a.rules_dir)
         T = pd.concat([T, RB], axis=1)
@@ -968,12 +1037,17 @@ def main_real19(a) -> int:
     print(f"  표 행 {len(T):,} ↔ 엔진 종류 행 {n_site_engine:,} (차이 {n_site_engine - len(T):,} — "
           f"VDO·vsi_time 재조립 실패·구간 밖)")
     print(f"  위치 보고(Msg 1·2·3·4·11) 행 {int(pos_mask.sum()):,} ({pos_mask.mean() * 100:.1f}%)")
-    print(f"\n  {'코드':28s} {'룰 양성':>10s} {'룰 MMSI':>9s}")
-    pos_rule, mmsi_rule = {}, {}
+    print(f"\n  {'코드':28s} {'룰 양성':>10s} {'룰 MMSI':>9s}  kind")
+    pos_rule, mmsi_rule, rule_kinds = {}, {}, {}
     for c in THREAT_CODES:
         pos_rule[c] = int(T[f"y_rule__{c}"].sum())
         mmsi_rule[c] = int(T.loc[T[f"y_rule__{c}"] > 0, "mmsi"].nunique())
-        print(f"  {c:28s} {pos_rule[c]:>10,} {mmsi_rule[c]:>9,}")
+        rule_kinds[c] = {a_: {str(k): int(v) for k, v in T.loc[T[f"y_rule__{c}"] > 0, f"rule_{a_}"].value_counts().items()}
+                         for a_ in threat_rules.ATTR_OF_CODE.get(c, ())}
+        print(f"  {c:28s} {pos_rule[c]:>10,} {mmsi_rule[c]:>9,}  {rule_kinds[c] if rule_kinds[c] else ''}")
+    n_vdo_na = int((T.rule_sbs_basis == "VDO_NA").sum())
+    print(f"  SPOOF_BASE_STATION 대조 불가(VDO 없음) 행 {n_vdo_na:,} · 정식 국 {T.loc[T.rule_sbs_basis == 'VDO_NA', 'mmsi'].nunique()}")
+    print(f"  code_primary 분포: {T.code_primary.value_counts().to_dict()}")
 
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / f"ml_table_{a.name}.parquet"
@@ -983,7 +1057,8 @@ def main_real19(a) -> int:
         "since": since_s, "until": until_s, "window": "db_all" if whole else "args",
         "site": site, "truth": None, "role": "real", "rows": len(T), "n_mmsi": n_mmsi,
         "features": list(F.columns), "codes": THREAT_CODES,
-        "positives_rule": pos_rule, "mmsi_rule": mmsi_rule,
+        "positives_rule": pos_rule, "mmsi_rule": mmsi_rule, "rule_kinds": rule_kinds,
+        "sbs_vdo_na_rows": n_vdo_na, "attr_cols": list(threat_rules.ATTR_COLS),
         "truth_join_rate": 0.0, "truth_note": "실해역 — 정답지 없음. y_truth__* 열 없음",
         "whitelist": str(Path(wl_path).relative_to(ROOT)) if wl_path and Path(wl_path).is_relative_to(ROOT) else wl_path,
         "engine_msg_types": engine_types, "engine_tables_present": tables,

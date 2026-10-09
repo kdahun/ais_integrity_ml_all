@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""위협 엔진 문턱(THRESHOLDS) 근거 감사 — "값마다 출처" + 정상/주입 배 분포의 갈림값 (2026-10-08 §3).
+"""위협 엔진 문턱(THRESHOLDS) 근거 감사 — "값마다 출처 종류" + 정상/주입 배 분포의 갈림값 (2026-10-09 코드 재정의판).
 
     ./venv/Scripts/python.exe scripts/datagen/audit_thresholds.py                 # 표·그림 → output/datagen/threshold_audit/
-    ./venv/Scripts/python.exe scripts/datagen/audit_thresholds.py --no-sweep      # RI_DIST_BAD 문턱 조합 F1 비교는 건너뛴다
+    ./venv/Scripts/python.exe scripts/datagen/audit_thresholds.py --tables ds008,ds011 --no-plots
 
 무엇을 하나
-  1. THRESHOLDS 전 항목 표 — 값 · 출처 종류(규격 조항 / 데이터 측정 / 근거 없음) · 측정이면 어떤 데이터로 어떻게.
-  2. 문턱마다 짝이 되는 feature 의 <b>배 단위</b> 분포 — ds_007·ds_008 정상 배(정답지 라벨 없음) vs 그 코드가 주입된 배,
-     그리고 실해역 site 1 전 배(정답 없음·룰 양성 표시)를 겹쳐 그리고 두 분포가 갈라지는 값(정상 p99 ↔ 주입 p1)을 적는다.
-     지금 값이 그 사이에 있으면 "유지", 아니면 "검토".
-  3. RI_DIST_BAD 의 세 값(과속 배율 0.5 · 이동창 60 · 비율 0.5)은 위협 엔진 룰을 실제로 바꿔 돌려 F1 을 잰다 — ds_007·ds_008
-     수신소 1 VDM 위치 보고 행, 정답 RI_TOO_FAST. 창 20/60/120 은 판정 지연(창의 절반 × 공칭 10 s)도 같이 적는다.
-     Table 1 전체(항해 상태·변침) 반영 전/후도 같은 표에.
+  1. THRESHOLDS 전 항목 표 — 값 · 출처 종류(규격 / 통계 기준 / 논리 / 설계값 / 생성 데이터 측정) · 근거. **실해역 분포로 정한
+     값은 없다**(지시서 A1 §2) — 출처 종류 "실해역" 이 하나라도 있으면 종료코드 2 로 멈춘다.
+  2. 문턱마다 짝이 되는 feature 의 <b>배 단위</b> 분포 — 생성 벌 정상 배(정답지 라벨 없음) vs 그 코드가 주입된 배, 그리고
+     실해역 site 1 전 배(정답 없음·룰 양성 표시)를 겹쳐 그리고 두 분포가 갈라지는 값(정상 p99 ↔ 주입 p1)을 적는다.
+     지금 값이 그 사이에 있으면 "유지", 아니면 "검토". 실해역 분포는 <b>참고로만</b> 그린다 — 값을 정하는 데 쓰지 않는다.
 
 산출  output/datagen/threshold_audit/threshold_audit.json · <문턱>.png · 표는 stdout 에 마크다운으로(CHANGES 에 붙인다).
 """
@@ -38,83 +36,109 @@ from aisint.engines.threat import rules as R  # noqa: E402
 OUT = ROOT / "output" / "datagen"
 AUD = OUT / "threshold_audit"
 
-# ── 1. 출처 표 — rules.py 의 주석·문서(DESIGN §5-4, RESULTS §13, 2026-09-30 CHANGES)에서 모은 것 ─────────
-# kind: 규격 | 측정 | 근거없음 | 참고값 | 미사용   feature: 분포를 볼 feature(배 단위 통계)와 그 코드
+# ── 1. 출처 표 — kind: 규격 | 통계 | 논리 | 설계값 | 생성측정 | 참고값 | 미사용   (실해역 = 금지)
+#    feature: (분포를 볼 feature, 코드, 배 통계 how, 방향)  — 배 통계는 그 코드의 정답 배 vs 정상 배
 SOURCES: dict[str, dict] = {
     "sync_unit": {"kind": "규격", "src": "ITU-R M.1371-6 §3.3.7.2.2 — 1 프레임 60 s = 2250 슬롯 → 1 s = 37.5 슬롯"},
-    "sync_unit_tol": {"kind": "근거없음", "src": "주석은 '규격' 이라 하나 규격에 허용오차는 없다. 4 슬롯 ≈ 0.107 s. 아래 sync_mult_dev 분포로 본다",
-                      "feature": ("sync_mult_dev", "SLOT_SYNC_OFFSET_DIST", "row", "le")},
-    "slot_flood_per_frame": {"kind": "측정", "src": "규격 Rr 30(§4.2.1 Table 1 최단 2 s) → 실측 오탐을 줄여 50 (DESIGN §5-4)",
+    "sync_unit_tol": {"kind": "설계값", "src": "배수 허용 4 슬롯 ≈ 0.107 s (규격에 허용오차 없음)",
+                      "feature": ("sync_mult_dev", "SLOT_MAP_VIOLATION", "row", "le")},
+    "slot_flood_per_frame": {"kind": "규격", "src": "Rr = 2250 / Table 1 최단 주기 2 s = 30 (옛 50 은 실측 오탐 완화 — 되돌림)",
                              "feature": ("slots_in_frame", "SLOT_FLOOD", "max", "gt")},
-    "timeout_window": {"kind": "근거없음", "src": "이동창 40건 — 문서에 근거 없음(TIMEOUT_DIST_BAD 신설 때 임의)"},
-    "timeout_high_ratio": {"kind": "측정", "src": "RESULTS §13 라벨 수리 때 정한 값. 아래 timeout_hi_40 분포",
-                           "feature": ("timeout_hi_40", "TIMEOUT_DIST_BAD", "min", "lt")},
-    "interrogation_per_frame": {"kind": "측정", "src": "정상은 망 전체 프레임당 1회 남짓(rules.py 주석) — 아래 query_in_frame 분포",
+    "flood_dt_s": {"kind": "규격", "src": "Table 1 가장 빠른 주기 2 s = 표에 있는 주기 / 없는 보고율의 경계 (결정 문서 §2)",
+                   "feature": ("dt_prev", "SLOT_FLOOD", "min", "lt")},
+    "table1_periods": {"kind": "규격", "src": "ITU-R M.1371-6 Table 1 Class A 보고주기 180·10·6·3⅓·2 s"},
+    "timeout_reinit_range": {"kind": "규격", "src": "§3.3.7.3.2 / Table 16 — 새 슬롯 time-out 초기값 3~7"},
+    "reselect_dev_rel": {"kind": "규격", "src": "사용자 결정(2026-10-09): 판정 허용 ±0.2·NI (규격 SI ±0.1·NI 의 2배 여유, 절대 하한 30 삭제)",
+                         "feature": ("resel_dev_ni", "SLOT_MAP_VIOLATION", "p90", "gt")},
+    "grid_dev": {"kind": "설계값", "src": "정수배 격자 허용 ±20% — SOTDMA 선택구간 ±0.2·NI 와 같은 비율, 동결 룰베이스 grid_tol 과 같은 값",
+                 "feature": ("grid_dev_norm", "REPORT_INTERVAL_OFFGRID", "p50", "gt")},
+    "grid_dev_180_s": {"kind": "설계값", "src": "180 s 주기는 ±3 s 절대 허용 (결정 문서 §2 — 20% 면 36 s 로 너무 느슨)"},
+    "rssi_resid_se": {"kind": "통계", "src": "표준오차 2.5배 ≈ 양측 1.2% 유의 수준 (행 σ≈10 dB, rssi.NOISE_STD_DB)"},
+    "ri_slow_p10": {"kind": "논리", "src": "유실은 최소 간격을 안 늘린다 → 창 p10 ≥ 1.5 (격자 1·2배의 중간). 동결 RI_UNDER_REPORT 와 같은 전제",
+                    "feature": ("ri_p10_ratio_10", "REPORT_RATE_SLOW", "p90", "ge")},
+    "txweak_se": {"kind": "통계", "src": "같은 칸·시간 다른 배 대비 2.5 SE (사용자 결정 — 절대 dB 문턱·수신소 캘리브레이션 없음)",
+                  "feature": ("ship_resid_z", "REPORT_RATE_SLOW", "min", "le")},
+    "flood_window": {"kind": "설계값", "src": "위치 보고 60건 중심창 (ri_window 와 같은 값 — 공칭 10 s × 60 = 10 분)"},
+    "flood_rate": {"kind": "설계값", "src": "창 안 비율 0.5 = '절반 넘게'",
+                   "feature": ("dt_lt2_rate_60", "SLOT_FLOOD", "max", "ge")},
+    "interrogation_per_frame": {"kind": "설계값", "src": "정상 망은 프레임당 1회 남짓 — 한 국이 3회 이상이면 홍수",
                                 "feature": ("query_in_frame", "INTERROGATION_FLOOD", "max", "gt")},
-    "ghost_new_mmsi_per_frame": {"kind": "측정", "src": "실측 프레임당 새 MMSI 중앙 1·상위 25% 도 1(rules.py 주석) — 아래 birth_crowd 분포",
-                                 "feature": ("birth_crowd", "GHOST_FLEET", "max", "gt")},
-    "ghost_max_residency_min": {"kind": "측정", "src": "가짜 선박은 몇 분 떠 있다 사라진다 — 아래 residency_min 분포",
-                                "feature": ("residency_min", "GHOST_FLEET", "max", "le")},
-    "static_window": {"kind": "미사용", "src": "고정 송신기(옛 SPOOF_STATIC_TX) 창 — 현재 룰이 쓰지 않는다"},
-    "static_rssi_std": {"kind": "미사용", "src": "위와 같음"},
-    "teleport_knots": {"kind": "측정", "src": "배가 낼 수 없는 속도. 2026-09-30 CHANGES: 30 km/5분(360 km/h)은 놓쳐 60 kn. 아래 implied_kn 분포",
-                       "feature": ("implied_kn", "SPOOF_TELEPORT", "max", "gt")},
-    "kinematic_ratio": {"kind": "제외용", "src": "옛 spoof_position — 라벨이 아니라 ON_LAND 제외 집합에만 쓴다(2026-08-26)"},
-    "spoof_jump_min": {"kind": "제외용", "src": "위와 같음"},
-    "spoof_kin_ratio": {"kind": "제외용", "src": "위와 같음"},
-    "sync_min_msgs": {"kind": "근거없음", "src": "동기 판정 최소 관측 20 — 문서에 근거 없음"},
-    "sync_same_ratio": {"kind": "측정", "src": "RESULTS §13(정밀 99%). 아래 sync_mult_rate 분포",
-                        "feature": ("sync_mult_rate", "SLOT_SYNC_OFFSET_DIST", "max", "ge")},
-    "reselect_dev_rel": {"kind": "규격+측정", "src": "§A2-3.3.1.2 SI = ±0.1·NI → 0.22 는 그 2배(여유). RESULTS §13",
-                         "feature": ("resel_dev_ni", "SLOT_RESELECT_OUT_OF_SI", "p90", "gt")},
-    "reselect_dev_min": {"kind": "근거없음", "src": "절대 하한 30 슬롯 — 문서에 근거 없음"},
-    "reselect_window": {"kind": "근거없음", "src": "t0 이동창 16건 — 문서에 근거 없음"},
-    "reselect_rate": {"kind": "측정", "src": "RESULTS §13(정밀 87%). 아래 resel_hidev_rate 분포",
-                      "feature": ("resel_hidev_rate", "SLOT_RESELECT_OUT_OF_SI", "max", "ge")},
-    "land_ratio": {"kind": "측정", "src": "fix_v5 진짜 육지 배 최소 52%, 조작 좌표 배는 그보다 낮다(rules.py 주석). 아래 on_land_rate 분포",
-                   "feature": ("on_land_rate", "ON_LAND", "max", "gt")},
-    "ri_fast_factor": {"kind": "근거없음→측정(이 감사)", "src": "THRESHOLDS 주석 '데이터에서 잰 값' 이나 문서 어디에도 측정이 없다. §3 sweep",
-                       "feature": ("ri_fast_rate_60", "RI_DIST_BAD", "max", "gt")},
-    "ri_window": {"kind": "근거없음→측정(이 감사)", "src": "60건 = 공칭 10 s × 60 = 10분 창. §3 sweep(20/60/120)"},
-    "ri_rate": {"kind": "근거없음→측정(이 감사)", "src": "창 안 과속 비율 0.5. §3 sweep"},
-    "vdo_tol_s": {"kind": "측정", "src": "ds_006 진짜 송신 VDM↔VDO 최대 4 ms, 사칭 최소 24 ms(rules.py 주석). 아래 vdo_gap_ms 분포",
-                  "feature": ("vdo_gap_ms", "SPOOF_BASE_STATION", "row", "gt")},
-    "station_pos_km": {"kind": "근거없음", "src": "Msg 4 좌표 ↔ 화이트리스트 2 km — 문서에 근거 없음. 아래 station_pos_km 분포",
-                       "feature": ("station_pos_km", "SPOOF_BASE_STATION", "row", "ge")},
-    "m20_rare_share": {"kind": "측정", "src": "실해역 4310704 하루 18가지 배치 각 5% 안팎 → 1% 미만만 드문 배치(rules.py 주석)",
-                       "feature": ("m20_layout_share", "SPOOF_BASE_STATION", "row", "lt")},
-    "rssi_resid_db": {"kind": "측정", "src": "2026-09-30 CHANGES (위치 사칭 F1 창 비교). 아래 |rssi_resid_mean_24h| 분포",
+    "ri_window": {"kind": "설계값", "src": "60건 = 공칭 10 s × 60 = 10 분 창"},
+    "ri_rate": {"kind": "설계값", "src": "창 안 비율 0.5 = '절반 넘게 지속'"},
+    "segment_gap_s": {"kind": "설계값", "src": "30 분 넘는 공백은 segment 경계 — 그 간격은 증거에서 뺀다"},
+    "sig_margin_db": {"kind": "설계값", "src": "신호 여유 M ≥ 10 dB — 동결 룰 설계값(표준 조항 미확인; 'Table 7 D/U 10 dB' 발언은 철회됨)",
+                      "feature": ("sig_margin_db", "REPORT_RATE_SLOW", "p10", "lt")},
+    "sig_margin_min_n": {"kind": "설계값", "src": "잡음층 중앙값에 필요한 최소 행 3"},
+    "txweak_min_n": {"kind": "설계값", "src": "칸·시간 안 이 배 행 ≥ 25 (pos_rssi_min_n 과 같은 값)"},
+    "txweak_min_cells": {"kind": "설계값", "src": "'위치를 바꿔도 지속' = 서로 다른 칸 2곳 이상"},
+    "cell_deg": {"kind": "설계값", "src": "칸 0.01° ≈ 1 km (build_risk_map 과 같은 격자)"},
+    "nav_run_min": {"kind": "설계값", "src": "항해 입력 이상 '지속' = 연속 10 분 이상",
+                    "feature": ("status_stuck_run", "NAV_INPUT_INVALID", "max", "ge")},
+    "nav_run_reports": {"kind": "설계값", "src": "…이고 연속 보고 10 건 이상"},
+    "pos_absent_factor": {"kind": "설계값", "src": "위치 미확인 = 공칭 3배(정박 9 분) — 결정 문서 §5-2 사용자 결정",
+                          "feature": ("pos_absent_run", "SPOOF_POSITION_RSSI", "max", "gt")},
+    "interp_max_gap_s": {"kind": "설계값", "src": "보간에 쓰는 앞뒤 위치 보고 최대 10 분"},
+    "absent_window_s": {"kind": "설계값", "src": "위치 미확인 ① 창 60 분 — 공칭 3배짜리 짧은 창은 수신 유실과 구분 불가(코디네이터 ⑦)"},
+    "absent_min_msgs": {"kind": "설계값", "src": "그 창에 다른 메시지 ≥ 3건 들렸는데 유효 위치 보고 0건"},
+    "rssi_resid_db": {"kind": "생성측정", "src": "ds_007 위치 사칭 창 비교 F1 (2026-09-30) — 4 dB 유지",
                       "feature": ("rssi_resid_mean_24h", "SPOOF_POSITION_RSSI", "absmax", "ge")},
-    "rssi_resid_se": {"kind": "통계", "src": "표준오차 2.5배 ≈ 양측 1.2% 유의 수준(행 σ≈10 dB, rssi.NOISE_STD_DB)"},
-    "station_rssi_enabled": {"kind": "측정", "src": "실해역 3일치 문턱 4/6/8/10 dB 오탐 1,065/631/109/94행, ds_006 정답 0 → 끔(rules.py 주석)"},
-    "station_rssi_min_n": {"kind": "근거없음", "src": "기지국 창 최소 25행 — pos_rssi_min_n 과 같은 값"},
-    "station_rssi_window": {"kind": "근거없음", "src": "60분 — 꺼진 근거라 미측정"},
-    "reservation_min_frames": {"kind": "근거없음", "src": "Msg 4 없는 Msg 20 ≥3 프레임 — 문서에 근거 없음. 아래 mmsi_m20_frames 분포",
-                               "feature": ("mmsi_m20_frames", "UNAUTH_RESERVATION", "max", "ge")},
-    "clone_km": {"kind": "근거없음", "src": "같은 프레임 두 극 20 km — 문서에 근거 없음. 아래 frame_pos_spread_km 분포",
-                 "feature": ("frame_pos_spread_km", "SPOOF_CLONE", "max", "ge")},
-    "clone_min_frames": {"kind": "측정", "src": "순간이동 출발·복귀는 떨어진 프레임 둘뿐(ds_007 실측, rules.py 주석). 아래 mmsi_split_run 분포",
-                         "feature": ("mmsi_split_run", "SPOOF_CLONE", "max", "ge")},
-    "teleport_km": {"kind": "생성기", "src": "생성기 C2 순간이동 거리 30~150 km(AnomalyInjector tpDistKm) 의 하한. 아래 step_km 분포",
-                    "feature": ("step_km", "SPOOF_TELEPORT", "max", "ge")},
-    "teleport_window_s": {"kind": "참고값", "src": "판정에 안 쓴다(rules.py 주석)"},
-    "pos_rssi_window": {"kind": "측정", "src": "ds_007 F1: 60분 75.9 · 2h 78.2 · 4h 83.0 · 24h 85.7 (rules.py 주석)"},
-    "pos_rssi_min_n": {"kind": "근거없음", "src": "창 안 최소 25행 — 문서에 근거 없음"},
-    "static_callsign_min": {"kind": "결정적", "src": "국적 모순 호출부호 1건이면 모순(정의)"},
-    "static_change_window": {"kind": "근거없음", "src": "24시간 칸 — 문서에 근거 없음"},
-    "static_distinct_min": {"kind": "측정", "src": "실해역 3일치 한 필드 최대 3가지 → 4(rules.py 주석). 아래 static_*_n 분포",
-                            "feature": ("static_dest_n", "SPOOF_STATIC_DATA", "max", "ge")},
-    "ch_fail_frames": {"kind": "측정", "src": "ds_006 F1 최대, 4 는 실해역 240척(rules.py 주석). 아래 single_ch_run 분포",
-                       "feature": ("single_ch_run", "CH_ALTERNATION_FAIL", "max", "ge")},
-    "ch_fail_min_reports": {"kind": "근거없음", "src": "프레임당 최소 보고 1 — 사실상 꺼진 값"},
-    "asm_rssi_window": {"kind": "측정", "src": "ds_007 F1 1h 55.8 · 24h 73.0(rules.py 주석)"},
-    "asm_rssi_db": {"kind": "측정", "src": "ds_007 F1 4 dB 73.0 · 6 dB 89.0 · 8 dB 85.4; 생성기 보장 ≥8 dB 안쪽(rules.py 주석)"},
+    "pos_rssi_window": {"kind": "생성측정", "src": "ds_007 F1: 60분 75.9 · 2h 78.2 · 4h 83.0 · 24h 85.7"},
+    "pos_rssi_local_window": {"kind": "설계값", "src": "자기 중앙값을 뺀 국소 창 1 h (진짜 배의 사칭 구간)"},
+    "pos_rssi_min_n": {"kind": "설계값", "src": "창 안 최소 25 행"},
+    "txweak_slope_db": {"kind": "설계값", "src": "잠정(코디네이터 2026-10-09 ①): 잔차~log10(거리) 기울기 |b| ≤ 5 dB/decade 면 거리와 무관. ds_012 TX_WEAK 주입 배로 확인",
+                        "feature": ("resid_dist_slope", "SPOOF_POSITION_RSSI", "absmax", "gt")},
+    "txweak_resid_std_db": {"kind": "설계값", "src": "잠정: 24 h 창 잔차 표준편차 ≤ 12 dB 면 일정(행 σ≈10)",
+                            "feature": ("resid_std_24h", "SPOOF_POSITION_RSSI", "max", "gt")},
+    "jump_speed_margin": {"kind": "설계값", "src": "허용 거리 = v_max × Δt × 1.2 — 속도 변화 여유 (결정 문서 §5-4)",
+                          "feature": ("jump_ratio", "SPOOF_POSITION_JUMP", "max", "gt")},
+    "jump_eps_dgnss_m": {"kind": "규격", "src": "정확도 비트 1 = DGNSS <10 m (M.1371) → ε 20 m 설계값"},
+    "jump_eps_m": {"kind": "설계값", "src": "그 밖 ε 100 m"},
+    "jump_sog_cap_kn": {"kind": "설계값", "src": "SOG 를 알 수 없을 때 상한 60 kn (오탐 없음·작은 점프는 놓침)"},
+    "jump_sog_recent_s": {"kind": "설계값", "src": "…그 전에 쓰는 최근 10 분 실제 속도 중앙값(앵커 일치 구간만)"},
+    "jump_stopped_kn": {"kind": "설계값", "src": "두 보고 SOG 모두 0.5 kn 미만 = 정지 신고 → 허용 속도 0.5 kn (코디네이터 ⑥)"},
+    "jump_anchor_swing_m": {"kind": "설계값", "src": "정지 신고 배 ε 하한 300 m = 묘박 선회 반경(체인 길이 = 수심 5~7배, 수심 20~50 m) — 코디네이터 ⑥"},
+    "jump_episode_max_s": {"kind": "설계값", "src": "복귀 없이 30 분 넘으면 항적 불연속(재앵커) — segment 경계와 같은 값. ds_008 순간이동 구간 최장 27.5 분"},
+    "frozen_factor": {"kind": "설계값", "src": "위치 고정 = 이동 < SOG×Δt×0.3 − ε (결정 문서 §5-4)"},
+    "frozen_min_sog_kn": {"kind": "설계값", "src": "SOG ≥ 2 kn 일 때만"},
+    "frozen_run": {"kind": "설계값", "src": "연속 10 건"},
+    "clone_min_frames": {"kind": "생성측정", "src": "순간이동 출발·복귀는 떨어진 프레임 둘뿐 — 3 프레임 연속이면 복제 (ds_007)",
+                         "feature": ("mmsi_split_run", "SPOOF_POSITION_JUMP", "max", "ge")},
+    "static_callsign_min": {"kind": "논리", "src": "국적 모순 호출부호 1건이면 모순(정의)"},
+    "static_change_window": {"kind": "설계값", "src": "24 시간 칸"},
+    "static_distinct_min": {"kind": "논리", "src": "한 배는 트랜스폰더 2대까지 → 선명·치수 2가지까지 정상, 3 이상 모순. 목적지는 제외(항차마다 바뀜) — 코디네이터 ⑤ (옛 4 는 실해역 최대 3 → 폐기)",
+                            "feature": ("static_name_n", "SPOOF_STATIC_DATA", "max", "ge")},
+    "ch_pair_min": {"kind": "설계값", "src": "유실 없는 쌍 ≥ 20 일 때만 배 단위 판정 (동결 R5 설계값)"},
+    "ch_same_share": {"kind": "설계값", "src": "같은 채널 쌍 비율 ≥ 0.3 (동결 R5 기본값 — 수신 유실과 무관)",
+                      "feature": ("lossless_same_ch_rate", "CH_ALTERNATION_FAIL", "max", "ge")},
+    "land_ratio": {"kind": "생성측정", "src": "fix_v5 진짜 육지 배 최소 52%, 조작 좌표 배는 그보다 낮다 → 0.6",
+                   "feature": ("on_land_rate", "ON_LAND", "max", "gt")},
+    "vdo_tol_s": {"kind": "생성측정", "src": "ds_006 진짜 송신 VDM↔VDO 최대 4 ms, 사칭 최소 24 ms → 10 ms"},
+    "station_pos_km": {"kind": "설계값", "src": "Msg 4 좌표 ↔ 등록 좌표 2 km",
+                       "feature": ("station_pos_km", "SPOOF_BASE_STATION", "row", "ge")},
+    "m20_min_n": {"kind": "설계값", "src": "그 국 Msg 20 ≥ 20건일 때만 배치 대조 (코디네이터 ④)"},
+    "m20_rare_max_count": {"kind": "설계값", "src": "그 국에서 ≤ 2건만 나온 배치 = 드문 배치(사칭 행은 한두 건, 창 = 벌 전체) — 코디네이터 ④ (옛 1% 는 실해역 분포 → 폐기)"},
+    "reservation_min_frames": {"kind": "설계값", "src": "Msg 4 없는 Msg 20 ≥ 3 프레임 반복 = 예약 점거 패턴",
+                               "feature": ("mmsi_m20_frames", "UNAUTH_CONTROL_MSG", "max", "ge")},
+    "sync_min_msgs": {"kind": "설계값", "src": "동기 판정 최소 관측 20"},
+    "sync_same_ratio": {"kind": "생성측정", "src": "RESULTS §13 (정밀 99%) — 37.5 배수 비율 ≥ 0.3",
+                        "feature": ("sync_mult_rate", "SLOT_MAP_VIOLATION", "max", "ge")},
+    "reselect_window": {"kind": "설계값", "src": "t0 이동창 16건"},
+    "reselect_rate": {"kind": "생성측정", "src": "RESULTS §13 (정밀 87%) — 고편차 비율 ≥ 0.25",
+                      "feature": ("resel_hidev_rate", "SLOT_MAP_VIOLATION", "max", "ge")},
+    "promise_window": {"kind": "설계값", "src": "예고 10건 창"},
+    "promise_fail_rate": {"kind": "설계값", "src": "창 안 미이행 비율 ≥ 0.5"},
+    "timeout_window": {"kind": "설계값", "src": "SOTDMA 행 40건 중심창"},
+    "timeout_hi_min_share": {"kind": "논리", "src": "건강한 국은 체인마다 3~7 로 시작 → 가장 짧은 체인(3,2,1,0)도 ≥3 이 1/4. 이 미만이면 재초기화 < 3 (코디네이터 ⑨)",
+                             "feature": ("timeout_hi_40", "SLOT_TIMEOUT_BAD", "min", "lt")},
+    "ri_table1_status": {"kind": "규격", "src": "M.1371-6 Table 1 정박·계류 ≤3 kn 3 분"},
+    "ri_table1_turning": {"kind": "규격", "src": "M.1371-6 Table 1 변침 3⅓·2 s"},
+    "asm_rssi_window": {"kind": "생성측정", "src": "asm 엔진용 (코드 목록 밖) — ds_007 F1 1h 55.8 · 24h 73.0"},
+    "asm_rssi_db": {"kind": "생성측정", "src": "asm 엔진용 — ds_007 F1 4 dB 73.0 · 6 dB 89.0 · 8 dB 85.4"},
     "asm_rssi_se": {"kind": "통계", "src": "rssi_resid_se 와 같다"},
-    "asm_rssi_min_n": {"kind": "근거없음", "src": "25행 — pos_rssi_min_n 과 같은 값"},
-    "asm_pos_tol": {"kind": "측정", "src": "10분이면 이동 거리 오차(rules.py 주석) → 2분"},
-    "ri_table1_status": {"kind": "규격", "src": "M.1371-6 Table 1 정박·계류 ≤3 kn 3분 (2026-10-08 §4-1)"},
-    "ri_table1_turning": {"kind": "규격", "src": "M.1371-6 Table 1 변침 3⅓·2 s (2026-10-08 §4-1)"},
+    "asm_rssi_min_n": {"kind": "설계값", "src": "25행"},
+    "asm_pos_tol": {"kind": "설계값", "src": "ASM 행에 붙일 AIS 좌표의 최대 시각 차 2 분"},
 }
+FORBIDDEN_KIND = "실해역"
 
 
 def per_ship(T: pd.DataFrame, feat: str, how: str) -> pd.Series:
@@ -130,6 +154,10 @@ def per_ship(T: pd.DataFrame, feat: str, how: str) -> pd.Series:
         return g.min().dropna()
     if how == "p90":
         return g.quantile(0.9).dropna()
+    if how == "p50":
+        return g.median().dropna()
+    if how == "p10":
+        return g.quantile(0.1).dropna()
     if how == "absmax":
         return g.apply(lambda s: s.abs().max()).dropna()
     raise ValueError(how)
@@ -144,26 +172,19 @@ def q(s: pd.Series) -> dict:
 
 
 def gap_verdict(normal: pd.Series, bad: pd.Series, value: float, direction: str) -> dict:
-    """정상 분포 끝(p99 또는 p1)과 주입 분포 끝(p1 또는 p99) 사이에 지금 값이 있나.
-    direction gt/ge: 값보다 크면 위반 → 정상 p99 < value ≤ 주입 p1 이 이상적. lt/le: 반대."""
     if len(normal) == 0 or len(bad) == 0:
-        return {"verdict": "측정 불가", "lo": None, "hi": None}
+        return {"verdict": "측정 불가", "gap_lo": None, "gap_hi": None}
     if direction in ("gt", "ge"):
         lo, hi = float(normal.quantile(0.99)), float(bad.quantile(0.01))
-        inside = lo <= value <= hi if lo <= hi else None
     else:
         lo, hi = float(bad.quantile(0.99)), float(normal.quantile(0.01))
-        inside = lo <= value <= hi if lo <= hi else None
-    if inside is None:
-        v = "두 분포가 겹친다(갈림값 없음) — 룰 F1 로 판단"
-    elif inside:
-        v = "유지 — 갈림 구간 안"
-    else:
-        v = "검토 — 갈림 구간 밖"
+    inside = lo <= value <= hi if lo <= hi else None
+    v = ("두 분포가 겹친다(갈림값 없음) — 룰 F1 로 판단" if inside is None
+         else ("유지 — 갈림 구간 안" if inside else "검토 — 갈림 구간 밖"))
     return {"verdict": v, "gap_lo": lo, "gap_hi": hi, "value": value, "overlap": lo > hi}
 
 
-def plot(key: str, feat: str, series: dict, value: float, direction: str, unit: str = "") -> Path | None:
+def plot(key: str, feat: str, series: dict, value: float, direction: str) -> Path | None:
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -178,20 +199,16 @@ def plot(key: str, feat: str, series: dict, value: float, direction: str, unit: 
         lo, hi = float(allv.min()), float(allv.max() + 1e-9)
     edges = np.linspace(lo, hi, 60)
     fig, ax = plt.subplots(figsize=(7.5, 3.6))
-    colors = {"ds 정상 배": "#5b8def", "ds 주입 배": "#e5533d", "실해역 전 배": "#8a8a8a", "실해역 룰 양성 배": "#f2a93b"}
+    colors = {"ds 정상 배": "#5b8def", "ds 주입 배": "#e5533d", "실해역 전 배(참고)": "#8a8a8a", "실해역 룰 양성 배(참고)": "#f2a93b"}
     for name, s in series.items():
         if len(s):
-            ax.hist(s.clip(lo, hi), bins=edges, alpha=0.45, density=True, label=f"{name} (n={len(s)})",
-                    color=colors.get(name))
+            ax.hist(s.clip(lo, hi), bins=edges, alpha=0.45, density=True, label=f"{name} (n={len(s)})", color=colors.get(name))
     ax.axvline(value, color="black", ls="--", lw=1.2, label=f"지금 값 {value:g}")
     ax.set_title(f"{key} = {value:g}  ← {feat} ({'크면' if direction in ('gt', 'ge') else '작으면'} 위반)")
-    ax.set_xlabel(f"{feat} {unit}")
-    ax.set_ylabel("밀도")
-    ax.legend(fontsize=8)
+    ax.set_xlabel(feat); ax.set_ylabel("밀도"); ax.legend(fontsize=8)
     fig.tight_layout()
     p = AUD / f"{key}.png"
-    fig.savefig(p, dpi=110)
-    plt.close(fig)
+    fig.savefig(p, dpi=110); plt.close(fig)
     return p
 
 
@@ -200,182 +217,83 @@ def load_tables(names: list[str]) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     for n in names:
         f = OUT / f"ml_table_{n}.parquet"
         if f.exists():
-            t = pd.read_parquet(f)
-            t["run"] = n
-            parts.append(t)
+            t = pd.read_parquet(f); t["run"] = n; parts.append(t)
     if not parts:
-        raise SystemExit("ds 표가 없다 — build_ml_table.py --name ds007/ds008 먼저")
+        raise SystemExit("ds 표가 없다 — build_ml_table.py --name ds008/ds011 먼저")
     ds = pd.concat(parts, ignore_index=True)
     f = OUT / "ml_table_real.parquet"
     real = pd.read_parquet(f) if f.exists() else None
     return ds, real
 
 
-def ri_sweep(runs: list[tuple[str, str, str, str]], out: dict) -> None:
-    """RI_DIST_BAD 문턱 조합 — 위협 엔진 룰 자체를 돌려 F1. 판정 표(status 포함)는 build_ml_table.load_window 로."""
-    import build_ml_table as B
-    rows = []
-    for name, truth, since, until in runs:
-        cache = AUD / f"_threat_df_{name}.parquet"
-        if cache.exists():
-            df = pd.read_parquet(cache)
-            df["vsi_time"] = pd.to_datetime(df.vsi_time); df["frame"] = pd.to_datetime(df.frame)
-        else:
-            df, _ = B.load_window(since, until)
-            df.to_parquet(cache, index=False)
-        site1 = (df.site_id == 1) & (df.sentence_type.fillna("VDM") == "VDM") & df.msg_type.isin((1, 2, 3))
-        V = df[site1]
-        y = B.truth_labels(V, truth)["y_truth__RI_TOO_FAST"].to_numpy().astype(bool)
-        t = dict(R.THRESHOLDS)
-        ghost = R.ghost_fleet(df, t)
-        flood_rows = R._flood_frame(df, t)
-        ghost_mmsi = set(df.mmsi[ghost])
-        n_ships = V.loc[y, "mmsi"].nunique()
-        combos = [(f, w, r, st, tn) for st, tn in ((False, False), (True, True))
-                  for f in (0.5,) for w in (60,) for r in (0.5,)]
-        combos += [(f, w, r, True, True) for f in (0.4, 0.5, 0.6, 0.7) for w in (20, 60, 120) for r in (0.3, 0.5, 0.7)]
-        seen = set()
-        for f, w, r, st, tn in combos:
-            if (f, w, r, st, tn) in seen:
-                continue
-            seen.add((f, w, r, st, tn))
-            thr = {**t, "ri_fast_factor": f, "ri_window": w, "ri_rate": r, "ri_table1_status": st, "ri_table1_turning": tn}
-            t0 = time.time()
-            pred = R.ri_dist_bad(df, thr, exclude_mmsi=ghost_mmsi, drop=flood_rows).loc[V.index].to_numpy()
-            tp = int((pred & y).sum()); fp = int((pred & ~y).sum()); fn = int((~pred & y).sum())
-            f1 = 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None
-            rows.append({"run": name, "factor": f, "window": w, "rate": r, "table1_status": st, "table1_turning": tn,
-                         "n_true": int(y.sum()), "n_true_ships": int(n_ships), "n_pred": int(pred.sum()),
-                         "tp": tp, "fp": fp, "fn": fn, "precision": tp / (tp + fp) if tp + fp else None,
-                         "recall": tp / (tp + fn) if tp + fn else None, "f1": f1,
-                         "fp_ships": int(V.loc[pred & ~y, "mmsi"].nunique()),
-                         "delay_s_nominal10": w / 2 * 10, "seconds": round(time.time() - t0, 1)})
-            print(f"  {name} factor {f:.1f} window {w:>3} rate {r:.1f} status {int(st)} turning {int(tn)}  "
-                  f"F1 {(f1 or 0) * 100:5.1f}  P {(rows[-1]['precision'] or 0) * 100:5.1f} R {(rows[-1]['recall'] or 0) * 100:5.1f}  "
-                  f"오탐 배 {rows[-1]['fp_ships']}")
-    out["ri_sweep"] = rows
-
-
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--tables", default="ds007,ds008")
-    ap.add_argument("--no-sweep", action="store_true")
+    ap.add_argument("--tables", default="ds008,ds011")
     ap.add_argument("--no-plots", action="store_true")
     a = ap.parse_args()
     AUD.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    missing = [k for k in R.THRESHOLDS if k not in SOURCES]
+    extra = [k for k in SOURCES if k not in R.THRESHOLDS]
+    if missing or extra:
+        raise SystemExit(f"출처 표와 THRESHOLDS 가 어긋난다 — 출처 없음 {missing} · 문턱 없음 {extra}")
+    real_derived = [k for k, v in SOURCES.items() if FORBIDDEN_KIND in v["kind"]]
+    if real_derived:
+        print(f"✗ 실해역 분포로 정한 문턱이 있다 — 멈춘다: {real_derived}")
+        return 2
     ds, real = load_tables(a.tables.split(","))
     lab = ds.truth_msg.fillna("")
     bad_any = set(ds.loc[lab != "", "mmsi"])
     ds_normal = ds[~ds.mmsi.isin(bad_any)]
-    print(f"ds 표 {len(ds):,}행 · 배 {ds.mmsi.nunique()} (정상 배 {ds_normal.mmsi.nunique()}) · 실해역 "
-          f"{len(real):,}행 · 배 {real.mmsi.nunique()}" if real is not None else f"ds 표 {len(ds):,}행 · 실해역 표 없음")
-
-    out = {"created": datetime.datetime.now().isoformat(timespec="seconds"), "tables": a.tables,
-           "thresholds": {}, "ri_sweep": None}
-    md = ["| 문턱 | 값 | 출처 종류 | 근거·측정 | feature(배 통계) | ds 정상 배 p50/p99 | ds 주입 배 p1/p50 | 실해역 p50/p99 | 갈림 구간 | 판단 |",
+    print(f"ds 표 {len(ds):,}행 · 배 {ds.mmsi.nunique()} (정상 배 {ds_normal.mmsi.nunique()}) · "
+          + (f"실해역 {len(real):,}행 · 배 {real.mmsi.nunique()}" if real is not None else "실해역 표 없음"))
+    out = {"created": datetime.datetime.now().isoformat(timespec="seconds"), "tables": a.tables, "thresholds": {}}
+    kinds = {}
+    md = ["| 문턱 | 값 | 출처 종류 | 근거 | feature(배 통계) | ds 정상 배 p50/p99 | ds 주입 배 p1/p50 | 실해역 p50/p99(참고) | 갈림 구간 | 판단 |",
           "|---|---|---|---|---|---|---|---|---|---|"]
     for key, val in R.THRESHOLDS.items():
-        src = SOURCES.get(key, {"kind": "근거없음", "src": "(출처 표에 없음)"})
+        src = SOURCES[key]
+        kinds[src["kind"]] = kinds.get(src["kind"], 0) + 1
         rec = {"value": val, "kind": src["kind"], "source": src["src"]}
         fcell = ncell = bcell = rcell = gcell = verdict = "–"
         if "feature" in src and isinstance(val, (int, float)) and not isinstance(val, bool):
             feat, code, how, direction = src["feature"]
-            crit = MF.TRUTH_CRITERION.get(code, code)
-            if feat in ds.columns:
-                bad_ships = set(ds.loc[lab.str.contains(rf"(?:^|\|){crit}(?:\||$)", regex=True), "mmsi"])
+            if feat in ds.columns and f"y_truth__{code}" in ds.columns:
+                bad_ships = set(ds.loc[ds[f"y_truth__{code}"] > 0, "mmsi"])
                 nrm = per_ship(ds_normal, feat, how)
                 bd = per_ship(ds[ds.mmsi.isin(bad_ships)], feat, how)
                 series = {"ds 정상 배": nrm, "ds 주입 배": bd}
                 rl = pd.Series(dtype=float)
                 if real is not None and feat in real.columns:
                     rl = per_ship(real, feat, how)
-                    rpos = set(real.loc[real.get(f"y_rule__{code}", pd.Series(0, index=real.index)) > 0, "mmsi"]) if f"y_rule__{code}" in real.columns else set()
-                    series["실해역 전 배"] = rl
-                    if rpos:
-                        series["실해역 룰 양성 배"] = per_ship(real[real.mmsi.isin(rpos)], feat, how)
+                    series["실해역 전 배(참고)"] = rl
+                    if f"y_rule__{code}" in real.columns:
+                        rpos = set(real.loc[real[f"y_rule__{code}"] > 0, "mmsi"])
+                        if rpos:
+                            series["실해역 룰 양성 배(참고)"] = per_ship(real[real.mmsi.isin(rpos)], feat, how)
                 g = gap_verdict(nrm, bd, float(val), direction)
                 rec.update(feature=feat, code=code, stat=how, direction=direction,
                            ds_normal=q(nrm), ds_bad=q(bd), real=q(rl), gap=g)
                 if not a.no_plots:
                     p = plot(key, feat, series, float(val), direction)
                     rec["plot"] = str(p.relative_to(ROOT)) if p else None
-                f3 = lambda v: f"{v:.3g}"
+                f3 = lambda v: f"{v:.3g}"      # noqa: E731
                 fcell = f"`{feat}` {how}"
                 ncell = f"{f3(rec['ds_normal']['p50'])} / {f3(rec['ds_normal']['p99'])}" if rec["ds_normal"].get("n") else "–"
                 bcell = f"{f3(rec['ds_bad']['p1'])} / {f3(rec['ds_bad']['p50'])}" if rec["ds_bad"].get("n") else "정답 배 없음"
                 rcell = f"{f3(rec['real']['p50'])} / {f3(rec['real']['p99'])}" if rec["real"].get("n") else "–"
-                gcell = (f"{f3(g['gap_lo'])} ~ {f3(g['gap_hi'])}" if g.get("gap_lo") is not None else "–")
+                gcell = f"{f3(g['gap_lo'])} ~ {f3(g['gap_hi'])}" if g.get("gap_lo") is not None else "–"
                 verdict = g["verdict"]
             else:
-                fcell = f"`{feat}` (표에 없음 — 28코드 표로 다시)"
+                fcell = f"`{feat}` (표에 없음)"
         out["thresholds"][key] = rec
         md.append(f"| `{key}` | {val} | {src['kind']} | {src['src']} | {fcell} | {ncell} | {bcell} | {rcell} | {gcell} | {verdict} |")
     print("\n".join(md))
-
-    # ── RI_DIST_BAD 전용: Table 1 공칭(항해 상태·변침) 기준 "과속 비율" 의 배 단위 분포 — 룰과 같은 식
-    #    (배율 f 미만 간격 비율의 60건 중심창, 배마다 최댓값). 정상 배 ↔ RI_TOO_FAST 주입 배 ↔ 실해역 전 배.
-    if "nominal_ratio_t1" in ds.columns:
-        def fast_rate_max(T: pd.DataFrame, factor: float, window: int = 60) -> pd.Series:
-            P = T[T.mt_pos == 1].sort_values(["mmsi", "vsi_time"], kind="stable")
-            r = P.nominal_ratio_t1.astype(float)
-            fast = pd.Series(np.where(r.notna(), (r < factor).astype(float), np.nan), index=P.index)
-            roll = fast.groupby(P.mmsi).transform(lambda x: x.rolling(window, min_periods=window // 2, center=True).mean())
-            return roll.groupby(P.mmsi).max().dropna()
-        crit = MF.TRUTH_CRITERION["RI_DIST_BAD"]
-        bad_ships = set(ds.loc[lab.str.contains(rf"(?:^|\|){crit}(?:\||$)", regex=True), "mmsi"])
-        ri = {}
-        for factor in (0.4, 0.5, 0.6, 0.7):
-            nrm = fast_rate_max(ds_normal, factor)
-            bd = fast_rate_max(ds[ds.mmsi.isin(bad_ships)], factor)
-            rl = fast_rate_max(real, factor) if real is not None and "nominal_ratio_t1" in real.columns else pd.Series(dtype=float)
-            g = gap_verdict(nrm, bd, R.THRESHOLDS["ri_rate"], "gt")
-            ri[f"{factor:g}"] = {"ds_normal": q(nrm), "ds_bad": q(bd), "real": q(rl), "gap_for_rate": g,
-                                 "real_ships_over_rate": {str(rt): int((rl > rt).sum()) for rt in (0.3, 0.5, 0.7)} if len(rl) else None,
-                                 "normal_ships_over_rate": {str(rt): int((nrm > rt).sum()) for rt in (0.3, 0.5, 0.7)},
-                                 "bad_ships_under_rate": {str(rt): int((bd <= rt).sum()) for rt in (0.3, 0.5, 0.7)}}
-            if not a.no_plots:
-                pth = plot(f"ri_fast_rate_t1_f{factor:g}", f"과속 비율(간격 < 공칭×{factor:g}, 60건 창 최댓값)",
-                           {"ds 정상 배": nrm, "ds 주입 배": bd, "실해역 전 배": rl}, R.THRESHOLDS["ri_rate"], "gt")
-                ri[f"{factor:g}"]["plot"] = str(pth.relative_to(ROOT)) if pth else None
-        out["ri_fast_rate_t1"] = ri
-        print("\nRI_DIST_BAD — Table 1 공칭 기준 과속 비율(60건 창 최댓값)의 배 분포")
-        print("| 배율 | ds 정상 배 p50 / p90 / p99 / max | 주입 배 min / p1 / p10 / p50 | 실해역 p50 / p90 / p99 | 비율 0.3/0.5/0.7 넘는 정상 배 | 비율 이하 주입 배 | 실해역 넘는 배 |")
-        print("|---|---|---|---|---|---|---|")
-        for k, v in ri.items():
-            n, b, r_ = v["ds_normal"], v["ds_bad"], v["real"]
-            f3 = lambda x: f"{x:.2f}"
-            print(f"| {k} | {f3(n['p50'])} / {f3(n['p90'])} / {f3(n['p99'])} / {f3(n['max'])} | {f3(b['min'])} / {f3(b['p1'])} / {f3(b['p10'])} / {f3(b['p50'])} | "
-                  + (f"{f3(r_['p50'])} / {f3(r_['p90'])} / {f3(r_['p99'])}" if r_.get('n') else '–')
-                  + f" | {v['normal_ships_over_rate']} | {v['bad_ships_under_rate']} | {v['real_ships_over_rate']} |")
-    else:
-        print("\n(nominal_ratio_t1 이 표에 없다 — 28코드 표로 다시 만들면 RI_DIST_BAD 배 분포가 나온다)")
-
-    if not a.no_sweep:
-        print("\nRI_DIST_BAD 문턱 sweep (룰 실행, 정답 RI_TOO_FAST, 수신소 1 VDM 위치 보고 행)")
-        ri_sweep([("ds007", "ds_007", "2020-03-12 09:00", "2020-03-13 09:00"),
-                  ("ds008", "ds_008", "2020-03-13 09:00", "2020-03-14 09:00")], out)
-        sw = pd.DataFrame(out["ri_sweep"])
-        piv = sw.groupby(["factor", "window", "rate", "table1_status", "table1_turning"]).agg(
-            f1_ds007=("f1", lambda s: s.iloc[0]), f1_ds008=("f1", lambda s: s.iloc[-1]),
-            fp_ships=("fp_ships", "sum"), delay=("delay_s_nominal10", "first")).reset_index()
-        piv["f1_mean"] = piv[["f1_ds007", "f1_ds008"]].mean(axis=1)
-        out["ri_sweep_summary"] = piv.to_dict(orient="records")
-        print("\n| 과속 배율 | 창(건) | 비율 | Table1 상태 | 변침 | F1 ds_007 | F1 ds_008 | 평균 | 오탐 배(합) | 판정 지연(공칭 10 s) |")
-        print("|---|---|---|---|---|---|---|---|---|---|")
-        for r in piv.sort_values("f1_mean", ascending=False).itertuples(index=False):
-            print(f"| {r.factor:g} | {r.window} | {r.rate:g} | {int(r.table1_status)} | {int(r.table1_turning)} | "
-                  f"{(r.f1_ds007 or 0) * 100:.1f} | {(r.f1_ds008 or 0) * 100:.1f} | {r.f1_mean * 100:.1f} | {r.fp_ships} | {r.delay:g} s |")
-
-    if a.no_sweep and (AUD / "threshold_audit.json").exists():      # 이전 sweep 결과는 보존
-        try:
-            old = json.loads((AUD / "threshold_audit.json").read_text(encoding="utf-8"))
-            out["ri_sweep"], out["ri_sweep_summary"] = old.get("ri_sweep"), old.get("ri_sweep_summary")
-        except (OSError, ValueError):
-            pass
+    out["kinds"] = kinds
+    print(f"\n출처 종류 집계: {kinds} · 실해역 분포로 정한 값: 0")
     (AUD / "threshold_audit.json").write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-    print(f"\n저장 {AUD / 'threshold_audit.json'} · 그림 {len(list(AUD.glob('*.png')))}장 · {time.time() - t0:.0f}초")
+    print(f"저장 {AUD / 'threshold_audit.json'} · 그림 {len(list(AUD.glob('*.png')))}장 · {time.time() - t0:.0f}초")
     return 0
 
 

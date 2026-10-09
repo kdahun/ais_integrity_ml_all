@@ -81,9 +81,9 @@ def violations_only(joined: str) -> str:
 LABEL_TO_CODE: dict[str, tuple[str, dict]] = {
     # §1·§4 기지국 메시지 주체 — 넷 → UNAUTH_CONTROL_MSG, 정식 국 사칭만 SPOOF_BASE_STATION
     "UNAUTH_BASE_STATION":        ("UNAUTH_CONTROL_MSG", {"sender_kind": "SHIP_MMSI"}),
-    "UNAUTH_ASSIGNMENT":          ("UNAUTH_CONTROL_MSG", {"sender_kind": "SHIP_MMSI", "ctrl_msg_type": 16}),
+    "UNAUTH_ASSIGNMENT":          ("UNAUTH_CONTROL_MSG", {"sender_kind": "SHIP_MMSI", "ctrl_msg_type": "16"}),
     "UNAUTH_CHANNEL_MGMT":        ("UNAUTH_CONTROL_MSG", {"sender_kind": "SHIP_MMSI"}),
-    "UNAUTH_RESERVATION":         ("UNAUTH_CONTROL_MSG", {"sender_kind": "SHIP_MMSI", "ctrl_msg_type": 20,
+    "UNAUTH_RESERVATION":         ("UNAUTH_CONTROL_MSG", {"sender_kind": "SHIP_MMSI", "ctrl_msg_type": "20",
                                                           "ctrl_pattern": "RESERVATION_SQUAT"}),
     "SPOOF_BASE_STATION:FOREIGN": ("UNAUTH_CONTROL_MSG", {"sender_kind": "UNLISTED_STATION"}),
     "SPOOF_BASE_STATION":         ("SPOOF_BASE_STATION", {}),

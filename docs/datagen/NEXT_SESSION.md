@@ -1,6 +1,21 @@
 # 다음 세션 인수인계 — 생성데이터 파이프라인 · ASM
 
-> 작성 2026-08-24 · 갱신 2026-10-09(ML 통합 2 — 항적 가족 분할·4겹 OOF·ds_011 채점·코드별 원인).
+> 작성 2026-08-24 · 갱신 2026-10-09(코드 재정의 1 — 29 → 15 코드 룰·라벨·feature, 개발자 A1).
+
+## ⓪-6 2026-10-09 오후 — 코드 재정의 1 (A1) 완료 · 15코드 룰·별칭·feature (최신)
+
+- **읽을 것**: `docs/datagen/2026-10-09-code-redesign-CHANGES.md`(결정·정의·F1·실해역·문턱 표 전부) · 실행 `2026-10-09-code-redesign-RUN.md` ·
+  결정 문서(최우선) `2026-10-09-feature-review-decisions.md` · 지시서 `2026-10-09-code-redesign-spec-A1.md`.
+- **무엇이 됐나**: 위협 엔진(`engines/threat/rules.py`)이 **15코드** + 속성 열 12개(`sender_kind`·`slow_kind`·`jump_kind`·`slot_map_kind` …) + `code_primary` 를 낸다.
+  `risk/threats.ml_codes()` = 15코드(동결 룰베이스 EVENT9 는 참고 열로만). 생성기 라벨 → 15코드는 `scripts/datagen/label_alias.py` 한 곳(옛 29코드 이름은 거기에만).
+  feature 사전 148(신설 52·제거 9)·코드별 손 목록 15·kNN 67(`ml_features.py`, 계획표 PLAN 그대로). 학습표(`build_ml_table`)는 정답·룰 15코드+속성, ENV_LOSS 정답 창(manifest WEAK 유실),
+  GHOST 배 제외. 문턱은 전부 출처 종류 표기, 실해역 분포로 정한 값 0(`audit_thresholds.py`).
+- **ds_008·ds_011(옛 벌, 별칭) 룰 F1**: 85 이상 — UNAUTH_CONTROL_MSG·SPOOF_BASE_STATION·SPOOF_STATIC_DATA 100, SLOT_FLOOD 98~99, INTERROGATION_FLOOD 90~93, ON_LAND 94, SLOT_MAP(ds_008) 88, SLOT_TIMEOUT(ds_008) 90.
+  낮은 코드는 대부분 **옛 벌 정답지가 새 정의와 어긋나는 것**(CHANGES §4-2): RI_TOO_FAST 주입이 표 밖(FAST↔OFFGRID), CH 구간 라벨 vs 쌍 라벨, 복귀 행 라벨, 단일 수신소(침범·복제), 생성기 예고 이행 65%.
+- **코디네이터 결정 10건**(CHANGES §0): A∪B 잔차 창 · 위반 갈래만 플래그 · 가족 안 배타 + code_primary · 문턱 2건 교체(④⑤) · 정지 신고 300 m · ABSENT 60 분 창 · FAST/OFFGRID 창 공유 · NOT_DEC 둘째 행 · REINIT direct/window · UTC 배 단위.
+- **A2 에 넘길 것**: ds_012~015 적재 뒤 `build_ml_table --role train` 4벌 → 학습·OOF·ds_011 채점. hold 는 빼지 않는다. 갈래별 채점은 `score_threat.py --table` 방식. 콘솔 예측 parquet 은 29코드 산출 그대로(재예측 필요).
+- **B 에 넘길 것(생성기)**: 정상 배 예고 이행 65%(offset 의미) · 주입 배(RI_TOO_FAST·STATIC)가 채널 교대 안 함 · 실해역 항적 재생의 GPS 끊김(2분 4 km) · 과속 주입 2 s 경계 · ENV_LOSS 정답(manifest) — 좋은 M 에서도 WEAK 유실 88%.
+- **환경 메모**: 백그라운드 남긴 것 없음. 캐시 `output/datagen/threshold_audit/_threat_df_ds008|ds011.parquet`·`_threat_ctx_*.pkl`(연기 검사용, git 제외).
 
 ## ⓪-5 2026-10-09 새벽 — ML 통합 2 (A2) 완료 (개발자 A) · ds_011 채점 2회(1회차 결함 무효) (최신)
 

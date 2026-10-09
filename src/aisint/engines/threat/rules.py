@@ -295,7 +295,7 @@ def unauth_control_msg(df: pd.DataFrame, thr: dict, wl: pd.DataFrame | None) -> 
     sender[ship] = "SHIP_MMSI"
     sender[unlisted] = "UNLISTED_STATION"
     mtype = _attr(df)
-    mtype[hit] = [int(x) for x in df.loc[hit, "msg_type"]]
+    mtype[hit] = [str(int(x)) for x in df.loc[hit, "msg_type"]]      # 속성은 전부 문자열(parquet 왕복에서 16.0 이 되지 않게)
     pattern = _attr(df)
     if hit.any():
         h = df[hit]

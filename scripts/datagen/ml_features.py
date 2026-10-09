@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""위협 엔진 19코드 학습용 feature — 정의·코드별 목록·금지 검사·계산이 한 곳에.
+"""위협 엔진 15코드 학습용 feature — 정의·코드별 목록·금지 검사·계산이 한 곳에 (2026-10-09 코드 재정의).
 
     ./venv/Scripts/python.exe scripts/datagen/ml_features.py            # 설정 JSON 쓰기 + 검사
     ./venv/Scripts/python.exe scripts/datagen/ml_features.py --doc      # 문서 표(마크다운) 출력
@@ -9,11 +9,16 @@
 `output/datagen/ml_features_percode.json` 도 같은 표에서 나온다 — 문서·설정·학습이
 서로 어긋날 수 없게 원천을 하나로 둔다.
 
-행 = 수신소 1 의 VDM 메시지 1건(메시지 종류 전부). 위협 19코드는 Msg 4·5·16·20·22·23·
-질의/응답 행에도 붙으므로 예전 학습표(core.build_features, Msg 1·2·3 만)로는 절반의 코드를
+행 = 수신소 1 의 VDM 메시지 1건(메시지 종류 전부). 위협 15코드는 Msg 4·5·16·20·22·23·
+질의 행에도 붙으므로 예전 학습표(core.build_features, Msg 1·2·3 만)로는 절반의 코드를
 배울 수 없다. 그래서 threat 엔진 조회(`engines/threat/data.py`)와 같은 행에서 계산한다.
 
-금지 (CLAUDE.md 불변 규칙): mmsi 자체 · 룰엔진·위협 엔진 판정값 · 정답지 열.
+2026-10-09 코드 재정의(29 → 15): 코드별 손 목록(XGB_PER_CODE)은 `export_ml_inputs_plan_xlsx.py` 의 PLAN
+(사용자 검토 표 `output/datagen/ml_inputs_plan_20261009.xlsx`)을 옮긴 것이고, 신설 feature 는 결정 문서
+`docs/datagen/2026-10-09-feature-review-decisions.md` §1~§7 의 후보 목록이다. 계획과 다르게 한 것은
+`docs/datagen/2026-10-09-code-redesign-CHANGES.md` §feature 에 이유를 적었다.
+
+금지 (CLAUDE.md 불변 규칙): mmsi 자체 · 룰엔진·위협 엔진 판정값 · 정답지 열 · 코드 속성 열(slow_kind 등 정답 유도 열).
 `check_features()` 가 어기면 멈춘다. MMSI 에서 유도한 <b>형식</b>(선박/기지국 형식·MID 가
 한국인가)은 식별자가 아니라 범주라 쓴다 — 같은 형식의 배는 수만 척이다.
 """
@@ -38,32 +43,22 @@ from aisint.risk import threats as TH  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 CONFIG_JSON = OUT / "ml_features_percode.json"
-# 코드 목록의 한 곳 = risk/threats.ml_codes() — 위협 엔진 19 + 동결 룰베이스 EVENT9 (2026-10-08 ML 통합)
+# 같은 프레임 두 자리 "폭" 기준(km) — 옛 룰 clone_km. 2026-10-09 룰은 허용 거리식으로 바뀌었고 이 값은 feature(frame_pos_spread
+# 기반 mmsi_split_run·anchor_dist_km)에만 남는다(설계값).
+SPLIT_KM = 20.0
+# 코드 목록의 한 곳 = risk/threats.ml_codes() — 위협 엔진 15코드 전부 (2026-10-09 코드 재정의). 동결 룰베이스 EVENT9 는
+# 학습 목표가 아니라 참고 열(y_rule__<EVENT9>)로만 학습표에 남는다(TH.REFERENCE_RULE_CODES).
 CODES = TH.ml_codes()
 THREAT_CODES = list(R.CODES)
-RULE_CODES = [c for c in CODES if c not in THREAT_CODES]
+RULE_CODES = [c for c in CODES if c not in THREAT_CODES]           # 2026-10-09: 비어 있다
+REFERENCE_RULE_CODES = list(TH.REFERENCE_RULE_CODES)
+# 코드 속성 열(kind) — 학습표에 rule_<속성>·truth_<속성> 으로 들어간다. feature 금지(정답 유도 열).
+ATTR_COLS = list(R.ATTR_COLS)
 
-# 정답지 기준 이름 — 코드 → 생성기 라벨(별칭 적용 후). 위협 19코드는 score_threat 와 같은 표,
-# 룰베이스 9코드는 score_rules.CRITERION_TO_CODES 의 역방향(대응표는 CHANGES §1).
-TRUTH_CRITERION: dict[str, str] = {
-    # 위협 엔진 19 (score_threat.CODE_TO_CRITERION 과 같다 — 두 곳이 어긋나면 build_ml_table 이 멈춘다)
-    "UNAUTH_BASE_STATION": "UNAUTH_BASE_STATION", "SPOOF_BASE_STATION": "SPOOF_BASE_STATION",
-    "SLOT_FLOOD": "SLOT_FLOOD", "GHOST_FLEET": "GHOST_FLEET", "INTERROGATION_FLOOD": "INTERROGATION_FLOOD",
-    "SPOOF_POSITION_RSSI": "SPOOF_POSITION_RSSI", "SPOOF_STATIC_DATA": "SPOOF_STATIC_DATA", "ON_LAND": "ON_LAND",
-    "SLOT_RESELECT_OUT_OF_SI": "SLOT_RESELECT_OUT_OF_SI", "SLOT_SYNC_OFFSET_DIST": "SLOT_SYNC_OFFSET",
-    "TIMEOUT_DIST_BAD": "TIMEOUT_OUT_OF_RANGE", "RI_DIST_BAD": "RI_TOO_FAST",
-    "SPOOF_BASE_STATION:FOREIGN": "SPOOF_BASE_STATION:FOREIGN", "UNAUTH_ASSIGNMENT": "UNAUTH_ASSIGNMENT",
-    "UNAUTH_CHANNEL_MGMT": "UNAUTH_CHANNEL_MGMT", "UNAUTH_RESERVATION": "UNAUTH_RESERVATION",
-    "SPOOF_CLONE": "SPOOF_CLONE", "SPOOF_TELEPORT": "SPOOF_TELEPORT", "CH_ALTERNATION_FAIL": "CH_ALTERNATION_FAIL",
-    "RI_DIST_SLOW": "RI_UNDER_REPORT",
-    # 동결 룰베이스 EVENT9 ↔ 생성기 라벨 (ds_007·008 에 라벨이 있는 9개)
-    "RI_TOO_FAST": "RI_TOO_FAST", "RI_INTERVAL_BAD": "RI_INTERVAL_BAD", "RI_UNDER_REPORT": "RI_UNDER_REPORT",
-    "TIMEOUT_NOT_DECREMENTED": "TIMEOUT_NOT_DECREMENTED", "TIMEOUT_REINIT_OUT_OF_RANGE": "TIMEOUT_OUT_OF_RANGE",
-    "SLOT_NUM_MISMATCH": "SLOT_OFFSET_MISMATCH", "SLOT_NUM_OFFSET_SYNC": "SLOT_SYNC_OFFSET",
-    "INTRUSION_OFFENSE": "SLOT_INTRUSION_VESSEL", "FATDMA_INTRUSION": "SLOT_INTRUSION_FATDMA",
-}
-# 룰베이스 코드의 규칙군 — hold 행 제외(CLAUDE.md 불변 규칙)에 쓴다. 출처: rulebase/registry.py
-# (build_ml_table 이 rules_<벌>/registry.json 과 같은지 확인한다). 표의 열 이름은 hold_<군>.
+# 정답지 기준 — 생성기 라벨 → 15코드·속성은 label_alias.LABEL_TO_CODE 한 곳(2026-10-09). 여기 따로 적지 않는다.
+# 동결 룰베이스 참고 코드의 규칙군 — hold_<군> 참고 열(build_ml_table.attach_rulebase)에 쓴다. 출처: rulebase/registry.py.
+# 2026-10-09: hold 행은 학습·채점에서 <b>빼지 않는다</b> — 다음 프레임에 안 들린 경우는 REPORT_RATE_SLOW 의 ENV_LOSS 갈래로
+# 라벨한다(결정 문서 §6). 이 표는 참고 열 이름 맞추기에만 남는다.
 HOLD_GROUP: dict[str, str] = {
     "RI_TOO_FAST": "R1-1", "RI_INTERVAL_BAD": "R1-1", "RI_UNDER_REPORT": "R1-1",
     "SLOT_NUM_MISMATCH": "R1-2", "SLOT_NUM_OFFSET_SYNC": "R1-2",
@@ -84,7 +79,6 @@ FEATURES: dict[str, tuple[str, str]] = {
     "mt_20":            ("메시지", "슬롯 예약(Msg 20)인가"),
     "mt_2223":          ("메시지", "채널 관리(Msg 22·23)인가"),
     "mt_query":         ("메시지", "질의(Msg 6·10·12·15)인가"),
-    "mt_response":      ("메시지", "응답(Msg 7·11·13)인가"),
     "mmsi_ship_fmt":    ("메시지", "MMSI 가 선박 형식(9자리, ≥1천만)인가"),
     "mmsi_base_fmt":    ("메시지", "MMSI 가 기지국 형식(00+MID 201~775)인가"),
     "mid_korea":        ("메시지", "MID 가 한국(440·441)인가"),
@@ -92,8 +86,6 @@ FEATURES: dict[str, tuple[str, str]] = {
     "wl_listed":        ("기지국", "화이트리스트에 있는 MMSI 인가"),
     "wl_adjacent":      ("기지국", "화이트리스트 adjacent=1(관할 안) 국인가"),
     "station_pos_km":   ("기지국", "† Msg 4 좌표와 화이트리스트 좌표의 거리(km)"),
-    "station_has_vdo":  ("기지국", "이 MMSI 의 VDO(유선 사본)가 구간에 한 건이라도 있나"),
-    "vdo_gap_ms":       ("기지국", "† 같은 국·같은 메시지 종류의 가장 가까운 VDO 와의 시각 차(ms, 상한 60,000). VDO 없는 국은 결측"),
     "m20_layout_share": ("기지국", "이 Msg 20 의 예약 배치(펼친 절대 슬롯 집합)가 그 국 Msg 20 중 차지하는 비율"),
     "mmsi_n_msg4":      ("기지국", "† 이 MMSI 가 구간에 낸 Msg 4 건수"),
     "mmsi_m20_frames":  ("기지국", "† 이 MMSI 가 Msg 20 을 낸 프레임 수"),
@@ -102,10 +94,6 @@ FEATURES: dict[str, tuple[str, str]] = {
     "frame_load":       ("점유", "† 이 프레임의 전체 행 수"),
     "query_in_frame":   ("점유", "† 이 국이 이 프레임에서 보낸 질의 수"),
     "frame_query_max":  ("점유", "† 이 프레임에서 한 국이 보낸 질의 수의 최댓값(응답 행이 공격 프레임에 있나)"),
-    # 선박 출현
-    "new_mmsi_in_frame": ("출현", "† 이 프레임에 처음 나타난 선박 MMSI 수"),
-    "birth_crowd":      ("출현", "† 이 배가 처음 나타난 프레임에 함께 처음 나타난 선박 수(관측 시작 프레임은 0)"),
-    "residency_min":    ("출현", "† 이 MMSI 의 첫·끝 프레임 간격(분)"),
     # 위치 기하
     "frame_pos_spread_km": ("위치", "† 같은 MMSI·같은 프레임 위치 보고들의 최대 폭(km) — 두 자리 동시 송신"),
     "mmsi_split_run":   ("위치", "† 폭 ≥20 km 인 프레임이 연속으로 이어진 최장 길이(이 MMSI)"),
@@ -134,13 +122,11 @@ FEATURES: dict[str, tuple[str, str]] = {
     # 채널
     "frame_nch":        ("채널", "이 MMSI 가 이 프레임에서 쓴 채널 수(1·2)"),
     "frame_n_reports":  ("채널", "이 MMSI 의 이 프레임 위치 보고 수"),
-    "single_ch_run":    ("채널", "† 같은 한 채널만 쓴 프레임이 끊김 없이 이어진 길이(이 프레임 포함, 두 채널이면 0)"),
     "mmsi_chA_share":   ("채널", "이 MMSI 위치 보고 중 A 채널 비율"),
     # SOTDMA comm state (기존 build_ml_table feature)
     "slot_timeout":     ("통신상태", "slot time-out(0~7)"),
     "sub_message":      ("통신상태", "sub message(슬롯 번호·offset·UTC — time-out 에 따라 뜻이 다름)"),
     "timeout_hi_40":    ("통신상태", "time-out ≥3 비율, msg 1·2·비홍수 스트림 40건 중심창(기존)"),
-    "timeout_hi_all":   ("통신상태", "time-out ≥3 비율, 그 배 전체(기존)"),
     "sync_mult_dev":    ("통신상태", "(슬롯−sub message) 가 37.5 배수에서 벗어난 정도(time-out 2·4·6 행, 기존)"),
     "sync_mult_k":      ("통신상태", "그 배수 k(시계 오차 초, 기존)"),
     "sync_mult_rate":   ("통신상태", "그 배의 37.5 배수 비율(기존)"),
@@ -196,10 +182,68 @@ FEATURES: dict[str, tuple[str, str]] = {
     "snr_resid":        ("세기", "관측 SNR − 기대 SNR(신고 위치, 수신소 구간 중앙값 거리 모델)"),
     "snr_resid_mean_1h": ("세기", "MMSI 별 1시간 중심창 평균 SNR 잔차"),
     "snr_resid_mean_24h": ("세기", "MMSI 별 24시간 중심창 평균 SNR 잔차"),
-    # 채널
-    "single_ch_run_share": ("채널", "한 채널만 쓴 프레임 연속 길이 / 그 배가 들린 프레임 수 — 비율형"),
+    # ── 2026-10-09 코드 재정의 신설 (결정 문서 §1~§7, 계획표 NEW) ─────────────────────────────
+    # 기본값 플래그·지속 (§3, 전 코드 공통)
+    "sog_na":           ("기본값", "SOG 미상(102.3)인가 (위치 보고 행)"),
+    "hdg_na":           ("기본값", "선수 없음(511)인가"),
+    "status_undefined": ("기본값", "항해 상태 15(미정의)인가"),
+    "pos_default":      ("기본값", "좌표 기본값(181/91)인가"),
+    "status_stuck_run": ("기본값", "† 상태 0(항행 중)인데 SOG<0.5 인 보고가 연속된 길이(분)"),
+    "status15_run":     ("기본값", "† 상태 15 연속 길이(분)"),
+    "sog_na_run":       ("기본값", "† SOG 미상 연속 길이(분)"),
+    "pos_default_run":  ("기본값", "† 좌표 기본값 연속 길이(분)"),
+    # 세기 (§2-1 신호 여유·칸 환경·송신기 약함, §5-2 보간 잔차·집단판)
+    "sig_margin_db":    ("세기", "신호 여유 M = 행 RSSI − 같은 수신소·채널·프레임 잡음층(다른 배들 RSSI−SNR 중앙값, 룰과 같은 식)"),
+    "cell_resid_med":   ("세기", "같은 0.01° 칸·같은 시간대 다른 배들의 RSSI 잔차 중앙값(배별 평균의 중앙값, 환경)"),
+    "ship_resid_z":     ("세기", "이 배의 칸·시간 평균 잔차 − cell_resid_med 를 SE(σ 10/√n)로 나눈 z — 송신기 약함(≤ −2.5)"),
+    "snr_std_f20":      ("세기", "프레임 단위 SNR 20프레임 이동 표준편차(고정국은 안정)"),
+    "rssi_resid_interp": ("세기", "모든 메시지의 잔차 — 위치 보고는 자기 좌표, 그 밖은 앞뒤 위치 보고의 시간 보간 좌표로 기대 세기"),
+    "pos_gap_s":        ("세기", "† 이 메시지와 가장 가까운 유효 위치 보고의 시간차(s)"),
+    "pos_absent_run":   ("세기", "† 유효 위치 보고 없이 다른 메시지(또는 좌표 기본값 보고)만 이어진 길이(분)"),
+    "group_resid_spread": ("세기", "같은 칸·같은 시간 배들의 평균 잔차 표준편차(단일 송신기면 0 근처) — 유령 집단판, feature 만"),
+    "resid_dist_slope": ("세기", "이 배의 잔차 ~ log10(수신소 거리) 기울기(dB/decade) — 송신기 약함은 거리와 무관(≈0), 위치 사칭은 거리에 따름"),
+    "resid_std_24h":    ("세기", "이 배의 24시간(창 전체) 잔차 표준편차(dB) — 송신기 약함은 일정(≈행 σ 10), 위치 사칭은 들쭉날쭉"),
+    # 통신상태 (§6)
+    "heard_next":       ("통신상태", "▶ 다음 프레임(UTC 분+1)에 이 배가 그 채널에서 들렸는가 — 슬롯·time-out 판정 가능 여부"),
+    # 기지국 (§1-1 1~6)
+    "vdo_match":        ("기지국", "같은 MMSI·같은 메시지 종류 VDO 가 ±10 ms 안에 있나: 1 짝 있음 / 0 그 국 VDO 는 있는데 짝 없음 / 결측 그 국 VDO 없음(실해역)"),
+    "vdo_payload_same": ("기지국", "짝 VDO 의 내용이 VDM 과 같은가 — Msg 4 좌표·UTC(다른 종류는 결측, 내용 조회가 아직 Msg 4 뿐)"),
+    "mmsi_sends_pos_reports": ("메시지", "같은 MMSI 가 구간에 위치 보고(Msg 1/2/3)도 내는가(진짜 배 오설정 vs 가짜 송신기)"),
+    "msg4_utc_diff_s":  ("기지국", "† Msg 4 UTC 필드 − 수신 시각(s, 절댓값). 진짜 국 ≤1 s"),
+    "msg4_on_land":     ("기지국", "Msg 4 좌표가 격자 밖(육지)인가 — 진짜 국은 육지"),
+    "msg4_interval_s":  ("기지국", "† 같은 국 직전 Msg 4 와의 간격(s) — 기지국 보고 10 s"),
+    "msg4_interval_cv": ("기지국", "최근 10개 Msg 4 간격의 변동계수"),
+    "msg4_slot_fixed":  ("기지국", "이 국 Msg 4 가 직전 Msg 4 와 같은 슬롯·채널인가(FATDMA 고정) — 국별 비율"),
+    "msg4_timeout":     ("기지국", "Msg 4 통신상태 time-out(radio 상위 3비트, 7→0 순환)"),
+    "msg4_sync_state":  ("기지국", "Msg 4 sync_state(0 UTC 직접 …)"),
+    "msg4_epfd":        ("기지국", "Msg 4 EPFD 종류"),
+    "msg4_raim":        ("기지국", "Msg 4 RAIM 플래그"),
+    "msg4_accuracy":    ("기지국", "Msg 4 위치 정확도 비트"),
+    "slot_in_own_m20":  ("점유", "이 Msg 4/20 이 그 국 자신의 Msg 20 예약 슬롯 안에서 송신됐나(가짜 국은 빈 슬롯)"),
+    "m20_reserved_slots_total": ("기지국", "† 이 Msg 20 의 4블록 합산 예약 슬롯 수(예약 점거는 200슬롯급)"),
+    "m20_overlaps_station_reservation": ("기지국", "이 Msg 20 예약이 정식 국 예약 배치와 겹치는가(DOS 성격)"),
+    "msg16_target_seen": ("기지국", "Msg 16 대상 MMSI 가 구간에 있나"),
+    "msg16_target_dist_km": ("기지국", "† 대상 배와 송신 국(등록 좌표 또는 그 국 Msg 4 좌표 중앙값)의 거리(km)"),
+    "msg22_channel_std": ("기지국", "Msg 22 채널이 2087/2088 표준인가"),
+    "msg22_assigned_single": ("채널", "이 배가 수신된 Msg 22 로 한 채널만 지정받았나(교대 면제)"),
+    # 보고주기 (§2)
+    "assign_window":    ("주기", "Msg 16 할당 구간(Msg 2 행·그 다음 행)인가 — 지정 주기 면제"),
+    "nominal_alt_match": ("주기", "직전 간격이 자기 공칭이 아닌 다른 Table 1 주기(180·10·6·3⅓·2, ±20%)에 맞는가 — 과속 정의"),
+    "fast_step":        ("주기", "몇 단계 빠른 주기에 맞는가(0 정상, 1 한 단계, 2 두 단계…)"),
+    "dt_lt2_rate_60":   ("주기", "위치 보고 간격 < 2 s 비율, 60건 중심창(SLOT_FLOOD 경계)"),
+    # 위치 (§5-4)
+    "jump_allowed_m":   ("위치", "† 허용 거리 = v_max × Δt × 1.2 + ε_pos(20/100 m, 정지 신고 배는 300 m)"),
+    "jump_actual_m":    ("위치", "† 직전 유효 좌표 보고와의 실제 이동 거리(m)"),
+    "jump_ratio":       ("위치", "실제 / 허용 (>1 위반)"),
+    "anchor_drift_m":   ("위치", "† 원래 궤적 앵커(허용 거리 안 행만 옮김)에서의 거리(m) — 'SOG 0 인데 움직임'은 NAV_INPUT 후보"),
+    "pos_accuracy":     ("위치", "정확도 플래그(1 = DGNSS <10 m)"),
+    "frozen_run":       ("위치", "† SOG ≥ 2 kn 인데 이동 거리 < SOG×Δt×0.3 − ε 인 보고 연속 길이(건)"),
+    # 채널 (§5-1)
+    "pair_lossless":    ("채널", "직전 보고와의 간격이 공칭 ±20% 인가(사이에 놓친 송신 없음)"),
+    "pair_same_ch":     ("채널", "유실 없는 쌍인데 직전과 같은 채널인가(= 확정 위반)"),
+    "lossless_same_ch_rate": ("채널", "그 배 유실 없는 쌍 중 같은 채널 비율(쌍 < 20 이면 결측)"),
 }
-FORWARD = {"dt_next", "promise_kept_next"}
+FORWARD = {"dt_next", "promise_kept_next", "heard_next"}
 LOG1P = {k for k, (_, d) in FEATURES.items() if "†" in d}
 
 # ── 배 단위 feature (2026-10-08 A2 §5 메모 2) — SHAP "더하기" 후보에서 뺀다 ─────────────────
@@ -208,131 +252,102 @@ LOG1P = {k for k, (_, d) in FEATURES.items() if "†" in d}
 # 이미 있어 그대로 쓰고, 여기 적힌 것은 손 목록에 없는 코드에 "더해지지" 않는다. select_features.py 가 학습표에서
 # "배별 표준편차 0 인 배 비율" 로 상수를 따로 측정해 합친다(feature_selection_G.json 의 ship_level_audit).
 SHIP_LEVEL: dict[str, str] = {
-    "residency_min": "첫·끝 프레임 간격 — 재적 길이(배 상수)",
     "rssi_resid_n_24h": "24시간 창의 행 수 — 행 수 계열",
     "mmsi_n_msg4": "구간 전체 Msg 4 건수 — 행 수 계열",
     "mmsi_m20_frames": "구간 전체 Msg 20 프레임 수 — 행 수 계열",
-    "birth_crowd": "처음 나타난 프레임의 동반 출현 수 — 배 상수",
     "mmsi_chA_share": "구간 전체 A 채널 비율 — 배 상수",
     "on_land_rate": "구간 전체 격자 밖 비율 — 배 상수",
-    "timeout_hi_all": "그 배 전체 time-out ≥3 비율 — 배 상수",
     "sync_mult_rate": "그 배 전체 37.5 배수 비율 — 배 상수",
     "slot_num_mismatch_rate": "그 배 전체 슬롯 번호 불일치 비율 — 배 상수",
     "static_name_n": "24시간 칸 선명 가짓수 — 배 상수", "static_dest_n": "24시간 칸 목적지 가짓수 — 배 상수",
     "static_dims_n": "24시간 칸 치수 가짓수 — 배 상수",
     "has_msg5": "Msg 5 유무 — 배 상수", "callsign_foreign_kr": "호출부호 모순 유무 — 배 상수",
     "mmsi_split_run": "구간 전체 최장 연속 길이 — 배 상수",
-    "single_ch_run_share": "연속 길이 / 들린 프레임 수 — 재적 길이 계열",
     "rssi_resid_mean_24h": "24시간 중심창 평균 — 하루 벌에서 배 상수에 가깝다",
     "rssi_resid_z_24h": "24시간 창 유의성 — 행 수 × 평균", "snr_resid_mean_24h": "24시간 중심창 평균 SNR 잔차",
-    "station_has_vdo": "국 자체 속성", "wl_listed": "MMSI 자체 속성", "wl_adjacent": "MMSI 자체 속성",
+    "wl_listed": "MMSI 자체 속성", "wl_adjacent": "MMSI 자체 속성",
     "mid_korea": "MMSI 자체 속성", "mmsi_ship_fmt": "MMSI 자체 속성", "mmsi_base_fmt": "MMSI 자체 속성",
     "m20_layout_share": "그 국 Msg 20 배치 비율 — 국 단위",
+    # 2026-10-09 신설 중 배 단위
+    "mmsi_sends_pos_reports": "구간 전체 유무 — 배 상수", "lossless_same_ch_rate": "구간 전체 비율 — 배 상수",
+    "msg4_slot_fixed": "국별 비율 — 국 상수", "msg22_assigned_single": "배 단위 면제 — 배 상수",
+    "resid_dist_slope": "배 단위 기울기 — 배 상수", "resid_std_24h": "배 단위 표준편차 — 배 상수",
 }
 assert set(SHIP_LEVEL) <= set(FEATURES), sorted(set(SHIP_LEVEL) - set(FEATURES))
 
 # ── XGBoost 코드별 목록 — (feature, 그 코드에 왜 필요한가) ────────────
-_MSG_ALL = ["mt_4", "mt_16", "mt_20", "mt_2223"]
+# 2026-10-09: export_ml_inputs_plan_xlsx.PLAN(사용자 검토 표)을 그대로 옮겼다. 계획과 다른 것:
+#   · msg4_fields(범주 한 이름) → msg4_sync_state·msg4_epfd·msg4_raim·msg4_accuracy 네 열(모델은 숫자 열이 필요)
+#   · resid_diff_asm_ais 제외 — ASM 행은 이 표(위협 엔진 조회)에 없다. asm 엔진 표에서 따로 다룰 것
+#   · SPOOF_POSITION_RSSI·REPORT_RATE_SLOW 에 resid_dist_slope·resid_std_24h, SPOOF_POSITION_JUMP·NAV_INPUT_INVALID 에 anchor_drift_m
+#     (코디네이터 2026-10-09 ①·⑥ — 송신기 약함과 위치 사칭 가르기, 'SOG 0 인데 움직임')
 XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
-    "UNAUTH_BASE_STATION": [
-        ("mt_4", "Msg 4 는 기지국만 낸다 — 선박 형식이 내면 무허가"),
-        ("mt_20", "Msg 20 도 기지국 전용"),
-        ("mt_16", "Msg 16 은 다른 라벨(할당) — 가르는 축"),
-        ("mt_2223", "Msg 22·23 은 다른 라벨(채널 관리) — 가르는 축"),
-        ("mmsi_ship_fmt", "보낸 쪽이 선박 형식인가 — 무허가의 정의"),
-        ("mmsi_base_fmt", "기지국 형식이면 정상 국(또는 사칭 쪽 라벨)"),
-        ("mmsi_n_msg4", "Msg 4 를 낸 적이 있으면 예약 점거(U4)가 아니라 이쪽"),
-        ("mmsi_m20_frames", "Msg 20 반복 정도 — 예약 점거와 가르는 축"),
-    ],
-    "UNAUTH_ASSIGNMENT": [
-        ("mt_16", "Msg 16 = 할당 명령, 기지국 전용"),
-        ("mt_4", "다른 무허가 라벨과 가르는 축"),
-        ("mt_20", "다른 무허가 라벨과 가르는 축"),
-        ("mt_2223", "다른 무허가 라벨과 가르는 축"),
-        ("mmsi_ship_fmt", "보낸 쪽이 선박 형식인가"),
-        ("mmsi_base_fmt", "기지국 형식이면 정상 할당"),
-    ],
-    "UNAUTH_CHANNEL_MGMT": [
-        ("mt_2223", "Msg 22·23 = 채널 관리, 기지국 전용"),
-        ("mt_4", "다른 무허가 라벨과 가르는 축"),
-        ("mt_16", "다른 무허가 라벨과 가르는 축"),
-        ("mt_20", "다른 무허가 라벨과 가르는 축"),
-        ("mmsi_ship_fmt", "보낸 쪽이 선박 형식인가"),
-        ("mmsi_base_fmt", "기지국 형식이면 정상 채널 관리"),
-    ],
-    "UNAUTH_RESERVATION": [
-        ("mt_20", "예약 점거는 Msg 20 행에 붙는다"),
-        ("mt_4", "Msg 4 행은 이 라벨이 아니다"),
-        ("mmsi_ship_fmt", "선박 형식 MMSI 의 기지국 메시지"),
-        ("mmsi_base_fmt", "기지국 형식이면 정상 예약"),
-        ("mmsi_n_msg4", "Msg 4 를 한 번도 안 낸 MMSI 인가 — U4 의 정의"),
-        ("mmsi_m20_frames", "Msg 20 을 여러 프레임 되풀이했나"),
+    "UNAUTH_CONTROL_MSG": [
+        ("mt_4", "기지국 전용 메시지 종류"), ("mt_16", "〃"), ("mt_20", "〃"), ("mt_2223", "〃"),
+        ("mmsi_ship_fmt", "sender_kind=SHIP_MMSI 의 정의"), ("mmsi_base_fmt", "기지국 형식인가"), ("mid_korea", "외국 MID(FOREIGN 흡수)"),
+        ("wl_listed", "등록 목록에 있나 — UNLISTED_STATION"), ("wl_adjacent", "관할 안 국인가"),
+        ("vdo_match", "송신 기록 대조(1순위)"), ("mmsi_sends_pos_reports", "진짜 배 오설정 vs 가짜 송신기"),
+        ("mmsi_n_msg4", "Msg 4 없이 Msg 20 만 — 예약 점거 패턴"), ("mmsi_m20_frames", "Msg 20 반복 프레임 수"),
+        ("m20_reserved_slots_total", "예약 폭(점거)"), ("m20_overlaps_station_reservation", "정식 국 예약과 겹침"),
+        ("msg16_target_seen", "할당 대상이 구간에 있나"), ("msg16_target_dist_km", "대상과의 거리"), ("msg22_channel_std", "채널 번호 표준 여부"),
+        ("rssi_resid", "세기 보조 근거(덕팅 먼 국)"), ("snr_resid", "〃"),
     ],
     "SPOOF_BASE_STATION": [
-        ("mmsi_base_fmt", "기지국 형식 MMSI 의 송신만 대상"),
-        ("mt_4", "사칭 국이 내는 메시지 종류"),
-        ("mt_20", "사칭 국이 내는 메시지 종류"),
-        ("mt_2223", "사칭 국이 내는 메시지 종류"),
-        ("mt_16", "사칭 국이 내는 메시지 종류"),
-        ("wl_listed", "목록 밖 국은 상위 라벨(FOREIGN 포함)"),
-        ("wl_adjacent", "관할 밖 국(adjacent=0)도 상위 라벨"),
-        ("station_has_vdo", "VDO 로그가 있는 국만 VDO 대조가 성립"),
-        ("vdo_gap_ms", "VDO 짝이 없으면(시각 차 큼) 그 국이 실제로 쏜 게 아니다"),
-        ("station_pos_km", "Msg 4 좌표가 등록 좌표에서 벗어나면 재원 불일치"),
-        ("m20_layout_share", "그 국이 안 쓰는 드문 예약 배치면 재원 불일치"),
-        ("rssi_resid", "다른 자리에서 쏜 세기(룰은 기본 꺼짐 — ML 이 쓸 수 있나 본다)"),
-        ("rssi_resid_mean_1h", "같은 근거의 1시간 평균"),
-    ],
-    "SPOOF_BASE_STATION:FOREIGN": [
-        ("mmsi_base_fmt", "기지국 형식 MMSI 인가"),
-        ("wl_listed", "화이트리스트에 없으면 관할 밖"),
-        ("wl_adjacent", "adjacent=0 이면 관할 밖"),
-        ("mt_4", "관할 밖 국이 내는 메시지 종류"),
-        ("mt_20", "관할 밖 국이 내는 메시지 종류"),
-        ("mt_2223", "관할 밖 국이 내는 메시지 종류"),
-        ("mt_16", "관할 밖 국이 내는 메시지 종류"),
+        ("mmsi_base_fmt", "등록 국 MMSI 만"), ("wl_listed", "등록 국"), ("wl_adjacent", "관할 안"), ("mt_4", "메시지 종류"), ("mt_16", "〃"), ("mt_20", "〃"), ("mt_2223", "〃"),
+        ("vdo_match", "송신 기록 대조 — 실해역 결측"), ("vdo_payload_same", "내용 일치"),
+        ("station_pos_km", "Msg 4 좌표 vs 등록 좌표"), ("m20_layout_share", "드문 예약 배치"), ("slot_in_own_m20", "자기 예약 슬롯 안 송신인가"),
+        ("rssi_resid", "등록 위치 기준 세기 잔차(행)"), ("rssi_resid_mean_1h", "1 h 평균"), ("rssi_std_f20", "세기 안정성(고정국)"), ("snr_resid", "SNR 잔차"), ("snr_std_f20", "SNR 안정성"), ("dist_site_km", "거리 모델 입력"),
+        ("msg4_utc_diff_s", "UTC 필드 vs 수신 시각"), ("msg4_on_land", "진짜 국은 육지"), ("msg4_interval_s", "10 s 주기"), ("msg4_interval_cv", "주기 변동"), ("msg4_slot_fixed", "FATDMA 슬롯 고정"), ("msg4_timeout", "7→0 순환"),
+        ("msg4_sync_state", "sync(실해역용)"), ("msg4_epfd", "EPFD(실해역용)"), ("msg4_raim", "RAIM(실해역용)"), ("msg4_accuracy", "accuracy(실해역용)"),
     ],
     "SLOT_FLOOD": [
-        ("slots_in_frame", "한 국이 한 프레임에 상한 넘게 점유 — 정의 그 자체"),
-        ("frame_load", "프레임 전체 부하 — 홍수 프레임의 맥락"),
-        ("mt_pos", "홍수는 위치 보고 연사"),
-        ("mmsi_ship_fmt", "선박 형식 국의 연사"),
-        ("dt_prev", "초 단위 연사 간격"),
-    ],
-    "GHOST_FLEET": [
-        ("new_mmsi_in_frame", "새 MMSI 무더기 출현 프레임"),
-        ("birth_crowd", "이 배가 무리와 함께 태어났나"),
-        ("residency_min", "가짜 배는 몇 분 떠 있다 사라진다"),
-        ("mt_pos", "유령은 위치 보고"),
-        ("mmsi_ship_fmt", "선박 형식"),
-        ("rssi_resid_mean_24h", "한 송신기에서 나온 가짜 배 무리의 세기"),
-        ("on_land_rate", "가짜 궤적은 물리와 안 맞는다"),
+        ("slots_in_frame", "프레임당 점유 — 정의(> Rr 30)"), ("frame_load", "프레임 부하 맥락"), ("mt_pos", "위치 보고 연사"), ("mmsi_ship_fmt", "선박 형식"),
+        ("dt_prev", "간격 < 2 s"), ("dt_next", "▶ 다음 간격"), ("dt_lt2_rate_60", "간격 < 2 s 비율 창 — 정의"), ("nominal_t1", "표의 주기(경계 2 s 와 대조)"),
     ],
     "INTERROGATION_FLOOD": [
-        ("mt_query", "질의 메시지"),
-        ("mt_response", "공격이 태운 응답 슬롯도 라벨"),
-        ("query_in_frame", "한 국이 한 프레임에 보낸 질의 수 — 정의"),
-        ("frame_query_max", "응답 행이 공격 프레임에 있나"),
-        ("frame_load", "프레임 부하 맥락"),
+        ("mt_query", "질의 메시지"), ("query_in_frame", "한 국 프레임당 질의 수 — 정의"), ("frame_query_max", "프레임 최대 질의 수"), ("frame_load", "프레임 부하"),
+    ],
+    "REPORT_RATE_FAST": [
+        ("speed", "공칭 결정"), ("status", "정박 180 s"), ("turning", "변침 3⅓·2 s 예외"), ("sog_na", "기본값 플래그"), ("status_undefined", "〃"),
+        ("dt_prev", "간격"), ("dt_next", "▶ 다음 간격"), ("nominal_t1", "자기 공칭"), ("nominal_ratio_t1", "간격/공칭"),
+        ("nominal_alt_match", "다른 표 주기에 맞음 — 정의"), ("fast_step", "몇 단계 빠른가"), ("ri_fast_rate_60", "공칭 절반 미만 비율(두 단계 이상)"), ("dt_med_10", "최근 간격 중앙값"),
+        ("k_multiple", "격자 배수(≥2 면 느림 쪽)"), ("grid_dev_norm", "격자 편차(OFFGRID 와 가르기)"), ("assign_window", "Msg 16 할당 창 면제"), ("slots_in_frame", "홍수와 가르기"),
+    ],
+    "REPORT_INTERVAL_OFFGRID": [
+        ("speed", "공칭 결정"), ("status", "〃"), ("turning", "변침 격자"), ("sog_na", "기본값"), ("status_undefined", "〃"),
+        ("dt_prev", "간격"), ("nominal_t1", "공칭"), ("nominal_ratio_t1", "비율"), ("k_multiple", "가장 가까운 배수"), ("grid_dev_norm", "격자 편차 — 정의"),
+        ("grid_dev_med_10", "편차 창 중앙값"), ("grid_dev_rate_20", "격자 밖 비율 창"), ("dt_cv_20", "일정(설정) vs 들쭉날쭉(유실)"), ("nominal_alt_match", "다른 표 주기면 FAST 쪽"),
+    ],
+    "REPORT_RATE_SLOW": [
+        ("speed", "공칭 결정"), ("status", "〃"), ("sog_na", "기본값"), ("pos_default", "〃"),
+        ("dt_prev", "간격"), ("dt_next", "▶ 다음 간격"), ("nominal_t1", "공칭"), ("nominal_ratio_t1", "비율"), ("k_multiple", "정수배 k≥2"),
+        ("ri_p10_ratio_10", "습성 p10 ≥ 1.5 — CONFIRMED 축"), ("ri_slow_rate_60", "느린 비율 창"), ("dt_cv_20", "설정(일정) vs 유실"), ("grid_dev_med_10", "격자 위인가(OFFGRID 와 가르기)"),
+        ("sig_margin_db", "신호 여유 M — ENV_LOSS 축"), ("snr", "잡음비"), ("rssi_resid", "세기 잔차"), ("rssi_resid_mean_1h", "1 h 평균"), ("cell_resid_med", "칸 환경"), ("ship_resid_z", "송신기 약함(TX_WEAK) 축"), ("dist_site_km", "거리"),
+        ("resid_dist_slope", "송신기 약함 = 거리와 무관한 잔차(코디네이터 ①)"), ("resid_std_24h", "송신기 약함 = 일정한 잔차"),
+        ("heard_next", "▶ 다음 프레임 들림(슬롯 체인 미확인 → ENV_LOSS)"), ("slot_timeout", "통신상태"),
+    ],
+    "NAV_INPUT_INVALID": [
+        ("status", "항해 상태"), ("speed", "SOG"), ("sog_na", "SOG 미상"), ("hdg_na", "선수 없음"), ("status_undefined", "상태 15"), ("pos_default", "좌표 기본값"),
+        ("status_stuck_run", "STATUS_STUCK 지속"), ("status15_run", "STATUS_UNDEFINED 지속"), ("sog_na_run", "SOG_NA 지속"), ("pos_default_run", "POS_DEFAULT 지속"),
+        ("implied_kn", "실제 움직임(좌표로)"), ("step_km", "〃"), ("dt_prev", "간격"), ("anchor_drift_m", "SOG 0 신고인데 앵커에서 벗어남(코디네이터 ⑥)"),
     ],
     "SPOOF_POSITION_RSSI": [
-        ("rssi", "관측 세기"),
-        ("rssi_resid", "신고 위치로 기대한 세기와의 차 — 행 하나(σ≈10 dB)"),
-        ("rssi_resid_mean_24h", "배 단위 평균 잔차 — 룰의 판정 축"),
-        ("rssi_resid_n_24h", "평균이 몇 행에서 나왔나"),
-        ("rssi_resid_z_24h", "평균 잔차의 유의성"),
-        ("rssi_resid_mean_1h", "국소 평균(가림 구역 흔들림과 가르기)"),
-        ("dist_site_km", "거리 모델의 입력 — 거리에 따라 잔차 분포가 다르다"),
-        ("slots_in_frame", "홍수 선박은 세기 흐름이 뒤틀려 룰이 제외"),
-        ("mt_pos", "위치 보고 행만"),
-        ("mmsi_ship_fmt", "선박만"),
-        ("anchor_dist_km", "순간이동·복제 행은 다른 라벨의 몫"),
+        ("rssi", "관측 세기"), ("rssi_resid", "위치 보고 잔차"), ("rssi_resid_interp", "모든 메시지 잔차(보간) — 정의"), ("rssi_resid_mean_1h", "국소 평균"), ("rssi_resid_mean_24h", "배 단위 평균(룰 축)"), ("rssi_resid_z_24h", "유의성"), ("rssi_resid_n_24h", "행 수"),
+        ("snr_resid", "SNR 잔차"), ("dist_site_km", "거리"), ("mt_pos", "위치 보고 행"), ("mt_static", "Msg 5 행"), ("mt_query", "그 밖 메시지"),
+        ("pos_gap_s", "가장 가까운 위치 보고와의 시간차(보간 신뢰)"), ("pos_absent_run", "위치 미확인 지속 — ABSENT 확정"),
+        ("group_resid_spread", "유령 집단판(feature 만)"), ("mmsi_ship_fmt", "선박만"), ("anchor_dist_km", "점프 행은 다른 코드"), ("slots_in_frame", "홍수 배 제외"),
+        ("resid_dist_slope", "송신기 약함(거리 무관)과 가르기 — 코디네이터 ①"), ("resid_std_24h", "〃"),
+    ],
+    "SPOOF_POSITION_JUMP": [
+        ("jump_allowed_m", "허용 거리 — 정의"), ("jump_actual_m", "실제 이동 거리"), ("jump_ratio", "실제/허용"), ("pos_accuracy", "ε_pos 선택"), ("speed", "v_max"), ("sog_na", "SOG 결측 → 대체 규칙"),
+        ("dt_prev", "Δt"), ("step_km", "직전 거리"), ("implied_kn", "함축 속도"), ("frame_pos_spread_km", "같은 프레임 두 자리(CLONE)"), ("mmsi_split_run", "갈라진 프레임 연속(CLONE)"), ("anchor_dist_km", "원래 궤적에서의 거리(라벨 쪽)"),
+        ("anchor_drift_m", "허용 거리 앵커에서의 거리(룰 축)"), ("frozen_run", "위치 고정(FROZEN)"), ("track_bend_deg", "꺾임"), ("mt_pos", "위치 보고만"),
     ],
     "SPOOF_STATIC_DATA": [
         ("callsign_foreign_kr", "한국 MID–외국 호출부호 — (i) 국적 모순"),
         ("mid_korea", "MID 가 한국인가"),
-        ("static_name_n", "선명 가짓수 — (ii) 정적 정보 변동"),
-        ("static_dest_n", "목적지 가짓수"),
+        ("static_name_n", "선명 가짓수 — (ii) 정적 신원 변동"),
+        ("static_dest_n", "목적지 가짓수 — feature 로만(룰 조건에서 뺌, 코디네이터 ⑤)"),
         ("static_dims_n", "치수 가짓수"),
         ("has_msg5", "Msg 5 가 있어야 판정 가능"),
         ("mt_pos", "라벨은 위치 보고에도 붙는다"),
@@ -347,143 +362,47 @@ XGB_PER_CODE: dict[str, list[tuple[str, str]]] = {
         ("implied_kn", "조작 좌표(사칭)의 격자 밖 이탈은 육지 송신이 아니다"),
         ("anchor_dist_km", "같은 이유 — 사칭 행과 가르는 축"),
         ("mmsi_split_run", "같은 이유 — 복제 배와 가르는 축"),
-    ],
-    "SLOT_RESELECT_OUT_OF_SI": [
-        ("slot_timeout", "time-out 0 행이 재선택 행"),
-        ("sub_message", "time-out 0 이면 slot offset — 재선택 편차"),
-        ("resel_hidev_rate", "SI 밖 재선택 비율 — 룰의 판정 축"),
-        ("mt_pos", "SOTDMA 위치 보고만"),
-        ("slots_in_frame", "홍수 연사 맥락"),
-    ],
-    "SLOT_SYNC_OFFSET_DIST": [
-        ("slot_timeout", "time-out 2·4·6 행만 sub message 가 슬롯 번호"),
-        ("sub_message", "예고 슬롯"),
-        ("sync_mult_dev", "차이가 37.5 배수인가 — 시계 오차의 지문"),
-        ("sync_mult_k", "몇 초 어긋났나"),
-        ("sync_mult_rate", "그 배에서 배수 비율 — 룰의 판정 축"),
-        ("slots_in_frame", "홍수 프레임은 룰이 제외"),
-    ],
-    "TIMEOUT_DIST_BAD": [
-        ("slot_timeout", "라벨은 time-out ≤2 행에"),
-        ("timeout_hi_40", "time-out ≥3 비율 창 — 룰의 판정 축"),
-        ("timeout_hi_all", "그 배 전체 비율"),
-        ("slots_in_frame", "홍수 프레임은 룰이 제외"),
-        ("mt_pos", "SOTDMA 위치 보고만"),
-        ("chain_start_timeout", "체인 첫 관측 time-out(1~2 면 Table 16 밖 재초기화)"), ("chain_start_bad_rate_20", "그 비율 창"),
-    ],
-    "RI_DIST_BAD": [
-        ("speed", "공칭 주기를 정하는 SOG"),
-        ("dt_prev", "보고 간격"),
-        ("dt_next", "▶ 다음 간격 — 판정 지연(B팔)"),
-        ("nominal_ratio", "간격 / 공칭 주기"),
-        ("ri_fast_rate_60", "공칭 절반 미만 비율 창 — 룰의 판정 축"),
-        ("slots_in_frame", "홍수 프레임은 룰이 제외"),
-    ],
-    "SPOOF_CLONE": [
-        ("frame_pos_spread_km", "같은 프레임 두 위치 거리 — 두 송신기"),
-        ("mmsi_split_run", "갈라진 프레임이 연속인가 — 복제의 정의(순간이동은 떨어져 있다)"),
-        ("anchor_dist_km", "원래 궤적에서 먼 쪽이 복제 행"),
-        ("step_km", "직전 보고와의 거리"),
-        ("implied_kn", "두 궤적이 섞이면 함축 속도가 폭발"),
-        ("mt_pos", "위치 보고만"),
-        ("rssi_resid", "다른 자리 송신기의 세기"),
-    ],
-    "SPOOF_TELEPORT": [
-        ("anchor_dist_km", "원래 궤적 앵커에서의 거리 — 룰의 판정 축"),
-        ("step_km", "튄 거리"),
-        ("implied_kn", "배가 낼 수 없는 속도로 튀었나"),
-        ("frame_pos_spread_km", "출발·복귀 프레임의 두 자리"),
-        ("mmsi_split_run", "복제와 가르는 축(연속이면 복제)"),
-        ("dt_prev", "몇 분 안 들리다 나타났나"),
-        ("mt_pos", "위치 보고만"),
-        ("slots_in_frame", "홍수 프레임은 룰이 제외"),
+        ("dist_site_km", "SHAP 채택(어제)"), ("step_km", "〃"), ("track_bend_deg", "〃"),
     ],
     "CH_ALTERNATION_FAIL": [
-        ("single_ch_run", "한 채널만 쓴 프레임 연속 길이 — 룰의 판정 축"),
-        ("frame_nch", "이 프레임에 두 채널이 다 보였나"),
-        ("frame_n_reports", "보고가 적은 프레임은 우연히 한 채널(유실)"),
-        ("mmsi_chA_share", "배 전체로는 교대하나"),
-        ("mt_pos", "위치 보고만"),
-        ("slots_in_frame", "홍수 프레임은 룰이 제외"),
+        ("pair_lossless", "유실 없는 쌍인가 — 증거 조건"), ("pair_same_ch", "같은 채널 쌍 = 위반"), ("lossless_same_ch_rate", "배 단위 비율"),
+        ("frame_nch", "프레임 채널 수"), ("frame_n_reports", "프레임 보고 수"), ("mmsi_chA_share", "배 전체 A 비율"), ("msg22_assigned_single", "Msg 22 단일 채널 면제"),
+        ("mt_pos", "위치 보고만"), ("slots_in_frame", "홍수 제외"),
     ],
-    "RI_DIST_SLOW": [
-        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
-        ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
-        ("ri_p10_ratio_10", "최근 10개 p10 / 공칭 — 룰의 유실 구분 축"),
-        ("ri_slow_rate_60", "공칭×1.5 초과 비율 창 — 룰의 판정 축"),
-        ("rssi_resid_mean_1h", "세기가 약하면 못 받은 것"), ("snr_resid_mean_1h", "잡음비 잔차"),
+    "SLOT_MAP_VIOLATION": [
+        ("slot_timeout", "2·4·6 / 0 가르기"), ("sub_message", "슬롯 번호 또는 offset"), ("heard_next", "▶ 다음 프레임 들림(판정 가능)"),
+        ("slot_num_mismatch", "NUM_MISMATCH 정의"), ("slot_num_delta", "차이 크기"), ("slot_num_mismatch_rate", "배 비율"),
+        ("sync_mult_dev", "37.5 배수 편차 — UTC_SYNC_OFFSET"), ("sync_mult_k", "몇 초"), ("sync_mult_rate", "일정함"),
+        ("promise_kept", "OFFSET_NOT_KEPT 정의"), ("promise_err_slots", "예고와 실제 차"), ("promise_keep_rate_20", "이행 비율 창"), ("promise_kept_next", "▶ 다음 프레임 이행"),
+        ("resel_dev_ni", "재선택 편차/NI (허용 ±0.2·NI)"), ("resel_hidev_rate", "고편차 비율 창"),
+        ("slot_occupancy_n", "같은 슬롯 국 수"), ("slot_owned_by_other", "INTRUSION_VESSEL 정의"), ("owned_dist_km", "≤15 km"), ("slot_promised_by_other", "남의 예고 슬롯"),
+        ("is_reserved_fatdma", "INTRUSION_FATDMA 정의(상대 offset·정식 국)"), ("is_reserved_fatdma_any", "유실된 Msg 20 보완"), ("slots_in_frame", "홍수 배 제외"),
     ],
-    # ── 동결 룰베이스 EVENT9 (2026-10-08 ML 통합 §1) — "손으로 고른 목록". 실제 학습 feature 는
-    #    select_features.py 가 전부 넣고 SHAP 으로 거른 결과(설정 JSON 의 selection)가 우선한다.
-    "RI_TOO_FAST": [
-        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
-        ("turning", "변침 중이면 공칭이 3배 빨라진다(규정 동작)"),
-        ("dt_prev", "보고 간격"), ("dt_next", "▶ 다음 간격 — 판정 지연(B팔)"),
-        ("nominal_ratio_t1", "간격 / Table 1 공칭"), ("ri_fast_rate_60", "공칭 절반 미만 비율 창"),
-        ("dt_med_10", "최근 간격 중앙값"), ("slots_in_frame", "홍수 연사와 가르는 축"),
-    ],
-    "RI_UNDER_REPORT": [
-        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
-        ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
-        ("ri_p10_ratio_10", "최근 10개 p10 / 공칭 — 동결 룰과 같은 정의"),
-        ("ri_slow_rate_60", "공칭×1.5 초과 비율 창"), ("dt_cv_20", "유실(들쭉날쭉)과 설정(일정)을 가른다"),
-        ("rssi_resid_mean_1h", "세기가 약하면 유실 쪽"), ("snr", "잡음비가 낮으면 유실 쪽"),
-    ],
-    "RI_INTERVAL_BAD": [
-        ("speed", "공칭 주기를 정하는 SOG"), ("status", "정박·계류면 공칭 180 s"),
-        ("turning", "변침 주기 격자(3⅓·2 s)와 가르는 축"),
-        ("dt_prev", "보고 간격"), ("nominal_ratio_t1", "간격 / Table 1 공칭"),
-        ("grid_dev_norm", "정수배 격자에서 벗어난 정도 — 룰의 판정 축"), ("k_multiple", "몇 배 격자 근처인가"),
-        ("dt_cv_20", "격자 밖 간격이 일정하면 설정"),
-        ("grid_dev_med_10", "격자 편차 최근 10개 중앙값 — 유실로 생긴 한 행의 편차와 가른다"), ("grid_dev_rate_20", "격자 밖 간격 비율 창"),
-    ],
-    "TIMEOUT_NOT_DECREMENTED": [
-        ("slot_timeout", "time-out 값"), ("to_chain_err", "같은 슬롯 직전 사용 대비 감소 오차 — 룰의 판정 축"),
-        ("to_chain_err_rate_40", "그 오차 비율 창"), ("timeout_hi_40", "time-out 분포(분포 기반 짝 코드의 축)"),
-        ("mt_pos", "SOTDMA 위치 보고만"),
-        ("chain_start_timeout", "재초기화 값 1~2(OUT_OF_RANGE)와 가르는 축 — 안 줄이는 배는 3~7 에서 시작"),
-    ],
-    "TIMEOUT_REINIT_OUT_OF_RANGE": [
-        ("slot_timeout", "time-out 값"), ("to_reinit_bad", "재초기화 값이 3~7 밖 — 룰의 판정 축"),
-        ("to_chain_err_rate_40", "체인 오차 비율 창"), ("timeout_hi_40", "time-out ≥3 비율 창"),
-        ("timeout_hi_all", "그 배 전체 비율"),
-        ("chain_start_timeout", "체인 첫 관측 time-out(1~2 면 Table 16 밖 재초기화)"), ("chain_start_bad_rate_20", "그 비율 창"),
-    ],
-    "SLOT_NUM_MISMATCH": [
-        ("slot_timeout", "2·4·6 행만 sub message 가 슬롯 번호"), ("sub_message", "보고한 슬롯"),
-        ("slot_num_mismatch", "보고 슬롯 ≠ 관측 슬롯 — 룰의 판정 축"), ("slot_num_delta", "차이 크기"),
-        ("slot_num_mismatch_rate", "그 배의 불일치 비율"), ("sync_mult_dev", "37.5 배수면 동기 오프셋(다른 코드)"),
-        ("promise_kept", "예고 이행 여부 — 슬롯 체인 불량과 같은 계열"), ("promise_err_slots", "예고 슬롯과의 차"),
-    ],
-    "SLOT_NUM_OFFSET_SYNC": [
-        ("slot_timeout", "2·4·6 행만"), ("sub_message", "보고한 슬롯"),
-        ("sync_mult_dev", "차이가 37.5 배수인가 — 시계 오차의 지문"), ("sync_mult_k", "몇 초 어긋났나"),
-        ("sync_mult_rate", "그 배의 배수 비율 — 룰의 판정 축(일정함)"), ("slot_num_mismatch_rate", "불일치 비율"),
-    ],
-    "INTRUSION_OFFENSE": [
-        ("slot_occupancy_n", "같은 슬롯에서 들린 국 수"), ("slot_owned_by_other", "남이 점유 선언한 슬롯인가 — 룰의 판정 축"),
-        ("owned_dist_km", "그 배와의 거리 — 근거리(≤15 km)는 서로 들린다"),
-        ("slot_promised_by_other", "남이 예고한 슬롯인가"), ("resel_dev_ni", "재선택 편차"),
-        ("slot_timeout", "time-out 값"),
-    ],
-    "FATDMA_INTRUSION": [
-        ("is_reserved_fatdma", "정식 기지국 Msg 20 예약 슬롯인가 — 룰의 판정 축"),
-        ("is_reserved_fatdma_any", "구간 안 정식 국 예약 배치(유실된 Msg 20 프레임도 덮음)"), ("slot_occupancy_n", "같은 슬롯에서 들린 국 수"),
-        ("slot_owned_by_other", "선박 점유와 가르는 축"), ("mt_pos", "위치 보고만"), ("slot_timeout", "time-out 값"),
+    "SLOT_TIMEOUT_BAD": [
+        ("slot_timeout", "time-out 값"), ("heard_next", "▶ 다음 프레임 들림 — 판정 전제"), ("to_chain_err", "NOT_DECREMENTED 정의"), ("to_chain_err_rate_40", "오차 비율 창"),
+        ("to_reinit_bad", "REINIT_OUT_OF_RANGE 정의"), ("chain_start_timeout", "체인 첫 time-out"), ("chain_start_bad_rate_20", "〃 비율"), ("timeout_hi_40", "time-out ≥3 비율(분포판)"),
+        ("mt_pos", "SOTDMA 행"), ("slots_in_frame", "홍수 제외"),
     ],
 }
+for _c, _fs in XGB_PER_CODE.items():
+    assert len({f for f, _ in _fs}) == len(_fs), _c
+assert set(XGB_PER_CODE) == set(CODES), (set(XGB_PER_CODE) ^ set(CODES))
 
-# ── kNN 공통 — 19코드가 한 거리 공간을 쓴다 ─────────────────────────
-# 코드마다 결정 축이 달라 전부 넣으면 무관 축이 거리를 희석한다(kNN 트랙 v3 실측: 40개 공간에서
-# SLOT 2종 실패). 그래서 코드별 <b>핵심 축 하나씩</b> + 메시지 종류·형식만 고른다.
+# ── kNN 공통 — 15코드가 한 거리 공간을 쓴다 ─────────────────────────
+# 2026-10-09: 계획표 KNN_PLAN = 어젯밤 채택 목록 60 − 전역 제거 6(mt_response·station_has_vdo·vdo_gap_ms·birth_crowd·
+# residency_min·single_ch_run) + 신설 13. 코드별 관문은 A2 가 OOF 로 정한다.
 KNN_COMMON: list[str] = [
-    "mt_pos", "mt_static", "mt_4", "mt_16", "mt_20", "mt_2223", "mt_query", "mt_response",
-    "mmsi_ship_fmt", "mmsi_base_fmt", "wl_adjacent", "station_has_vdo", "vdo_gap_ms",
-    "mmsi_n_msg4", "mmsi_m20_frames", "slots_in_frame", "query_in_frame", "birth_crowd",
-    "residency_min", "frame_pos_spread_km", "mmsi_split_run", "anchor_dist_km", "implied_kn",
-    "on_land_rate", "rssi_resid_mean_24h", "rssi_resid_z_24h", "callsign_foreign_kr",
-    "static_name_n", "static_dest_n", "static_dims_n", "single_ch_run", "timeout_hi_40",
-    "sync_mult_rate", "resel_hidev_rate", "ri_fast_rate_60", "nominal_ratio",
+    "mt_pos", "mt_static", "mt_4", "mt_16", "mt_20", "mt_2223", "mt_query",
+    "mmsi_ship_fmt", "mmsi_base_fmt", "wl_adjacent", "mmsi_n_msg4", "mmsi_m20_frames", "slots_in_frame", "query_in_frame",
+    "frame_pos_spread_km", "mmsi_split_run", "anchor_dist_km", "implied_kn", "on_land_rate", "rssi_resid_mean_24h",
+    "rssi_resid_z_24h", "callsign_foreign_kr", "static_name_n", "static_dest_n", "static_dims_n", "timeout_hi_40",
+    "sync_mult_rate", "resel_hidev_rate", "ri_fast_rate_60", "nominal_ratio", "dist_site_km", "ri_slow_rate_60",
+    "grid_dev_med_10", "promise_keep_rate_20", "grid_dev_rate_20", "speed", "sync_mult_k", "dt_p10_10", "ri_p10_ratio_10",
+    "dt_med_10", "nominal_t1", "snr_resid", "track_bend_deg", "frame_n_reports", "status", "snr_resid_mean_1h",
+    "slot_timeout", "on_land_cell", "step_km", "dt_p90_10", "rssi_resid_mean_1h", "turning", "to_chain_err_rate_40", "rssi_std_f20",
+    # 신설 13
+    "vdo_match", "sig_margin_db", "ship_resid_z", "jump_ratio", "pair_same_ch", "lossless_same_ch_rate", "nominal_alt_match",
+    "sog_na", "status_undefined", "pos_default", "heard_next", "rssi_resid_interp", "dt_lt2_rate_60",
 ]
 
 # ── 금지 ────────────────────────────────────────────────────────────
@@ -492,8 +411,10 @@ FORBIDDEN_EXACT = {
     "anomaly_types", "vessel_labels", "vessel_profile", "split", "split_gen",
     "truth_msg", "truth_vessel", "truth_matched", "verdict",
     "run", "ship_family", "grp", "track_mmsi",          # 벌 이름·항적 가족·무리 — 배(벌)를 알아맞히는 지문 (2026-10-08 A2)
+    "code_primary", "truth_exclude", "rule_seen",       # 2026-10-09 코드 재정의 — 판정·정답 유도 열
+    *R.ATTR_COLS,                                       # 코드 속성 열(sender_kind·slow_kind·jump_kind …) 자체도 금지
 }
-FORBIDDEN_PREFIX = ("y_truth__", "y_rule__", "truth_", "hold_", "p_", "prob_", "over_")
+FORBIDDEN_PREFIX = ("y_truth__", "y_rule__", "truth_", "rule_", "hold_", "p_", "prob_", "over_")
 
 
 def _rule_code_names() -> set[str]:
@@ -533,9 +454,10 @@ def config() -> dict:
     """
     xgb = {c: [f for f, _ in XGB_PER_CODE[c]] for c in CODES}
     return {"codes": CODES, "threat_codes": THREAT_CODES, "rule_codes": RULE_CODES,
+            "reference_rule_codes": REFERENCE_RULE_CODES, "attr_cols": ATTR_COLS,
             "xgb": xgb, "knn": list(KNN_COMMON), "candidates": list(FEATURES),
             "forward": sorted(FORWARD), "log1p": sorted(LOG1P),
-            "truth_criterion": dict(TRUTH_CRITERION), "hold_group": dict(HOLD_GROUP),
+            "hold_group": dict(HOLD_GROUP),
             "features": {k: {"group": g, "desc": d} for k, (g, d) in FEATURES.items()}}
 
 
@@ -1096,6 +1018,262 @@ def _extra_features(F: pd.DataFrame, V: pd.DataFrame, ctx: dict, site: int,
                 F.loc[sr.index, "snr_resid_mean_24h"] = m24
 
 
+def _run_minutes(flag: pd.Series, key: pd.Series, t: pd.Series) -> pd.Series:
+    """키별 연속 True 구간의 길이(분) — 구간의 모든 행에 같은 값. False 행은 0."""
+    rid = R._runs(flag.fillna(False).astype(bool), key)
+    g = t.groupby(rid)
+    span = (g.transform("max") - g.transform("min")).dt.total_seconds() / 60.0
+    return span.where(rid >= 0, 0.0)
+
+
+def _redesign_features(F: pd.DataFrame, df: pd.DataFrame, V: pd.DataFrame, ctx: dict, wl, site: int,
+                       site_xy, pos: pd.DataFrame, P: pd.DataFrame) -> None:
+    """2026-10-09 코드 재정의 신설 feature — 룰(engines/threat/rules.py)과 같은 함수로 계산해 학습·판정의 축이 같게.
+
+    V = 수신소 site 의 VDM 행(mmsi, vsi_time 정렬), pos = 그중 위치 보고, P = 그중 선박 형식·좌표 있는 행.
+    """
+    thr = dict(R.THRESHOLDS)
+    new = ["sog_na", "hdg_na", "status_undefined", "pos_default", "status_stuck_run", "status15_run", "sog_na_run",
+           "pos_default_run", "sig_margin_db", "cell_resid_med", "ship_resid_z", "snr_std_f20", "rssi_resid_interp",
+           "pos_gap_s", "pos_absent_run", "group_resid_spread", "resid_dist_slope", "resid_std_24h", "heard_next",
+           "vdo_payload_same", "mmsi_sends_pos_reports", "msg4_utc_diff_s", "msg4_on_land", "msg4_interval_s",
+           "msg4_interval_cv", "msg4_slot_fixed", "msg4_timeout", "msg4_sync_state", "msg4_epfd", "msg4_raim",
+           "msg4_accuracy", "slot_in_own_m20", "m20_reserved_slots_total", "m20_overlaps_station_reservation",
+           "msg16_target_seen", "msg16_target_dist_km", "msg22_channel_std", "msg22_assigned_single", "assign_window",
+           "nominal_alt_match", "fast_step", "dt_lt2_rate_60", "jump_allowed_m", "jump_actual_m", "jump_ratio",
+           "anchor_drift_m", "pos_accuracy", "frozen_run", "pair_lossless", "pair_same_ch", "lossless_same_ch_rate"]
+    for c in new:
+        F[c] = np.nan
+    mm, mt = V.mmsi, V.msg_type
+    ship_pos = R._ship_pos(V)
+
+    # ── 기본값 플래그·지속 (§3)
+    if len(pos):
+        spd = pos.speed.astype(float)
+        F.loc[pos.index, "sog_na"] = (spd.isna() | (spd >= 102.0)).astype(float).to_numpy()
+        F.loc[pos.index, "hdg_na"] = (pos.heading.astype(float) == 511).astype(float).to_numpy()
+        st = pos.status.astype(float) if "status" in pos.columns else pd.Series(np.nan, index=pos.index)
+        F.loc[pos.index, "status_undefined"] = (st == 15).astype(float).to_numpy()
+        F.loc[pos.index, "pos_default"] = (~R._valid_coord(pos)).astype(float).to_numpy()
+        ps = pos.sort_values(["mmsi", "vsi_time"], kind="stable")
+        k = ps.mmsi.astype(str)
+        conds = {"status_stuck_run": (ps.status == 0) & (ps.speed.astype(float) < 0.5),
+                 "status15_run": ps.status == 15,
+                 "sog_na_run": ps.speed.isna() | (ps.speed.astype(float) >= 102.0),
+                 "pos_default_run": ~R._valid_coord(ps)}
+        for name, c in conds.items():
+            F.loc[ps.index, name] = _run_minutes(c, k, ps.vsi_time).to_numpy()
+        F.loc[pos.index, "pos_accuracy"] = pos.accuracy.astype(float).to_numpy() if "accuracy" in pos.columns else np.nan
+
+    # ── 신호 여유 M (수신소 전체 행에서 잡음층)
+    nf = R._noise_floor(df, thr).reindex(V.index)
+    F["sig_margin_db"] = (V.vsi_rssi.astype(float) - nf).to_numpy()
+    # SNR 프레임 창 표준편차 (rssi_std_f20 와 같은 식)
+    fr_first = V.groupby(["mmsi", "frame"])["vsi_snr"].transform("first").astype(float)
+    is_first = ~V.duplicated(subset=["mmsi", "frame"])
+    fseq = pd.Series(np.where(is_first, fr_first, np.nan), index=V.index)
+    F["snr_std_f20"] = fseq.groupby(mm).transform(
+        lambda s_: s_.dropna().rolling(20, min_periods=10).std().reindex(s_.index).ffill()).to_numpy()
+
+    # ── 보간 위치 잔차 (§5-2) · 위치 미확인 · 칸 환경·송신기 약함 (§2-1)
+    model = None
+    if site_xy is not None and len(P):
+        fit = P[P.vsi_rssi.notna()]
+        model = fit_distance_model(fit.lat.values, fit.lon.values, fit.vsi_rssi.values, *site_xy)
+    IP = R.interp_positions(V, thr)
+    if len(IP):
+        F.loc[IP.index, "pos_gap_s"] = IP.pos_gap_s.to_numpy()
+        absent_like = (IP.pos_kind == "ABSENT") | (df.loc[IP.index, "msg_type"].isin(R.POS_MSG) & ~R._valid_coord(df.loc[IP.index]))
+        F.loc[IP.index, "pos_absent_run"] = _run_minutes(absent_like, IP._key, V.loc[IP.index, "vsi_time"]).to_numpy()
+        if model is not None:
+            ok = IP.lat_i.notna() & V.loc[IP.index, "vsi_rssi"].notna()
+            d_km = haversine_km(IP.loc[ok, "lat_i"], IP.loc[ok, "lon_i"], *site_xy)
+            from aisint.engines.threat.rssi import expected_rssi
+            r = V.loc[ok[ok].index, "vsi_rssi"].astype(float).to_numpy() - expected_rssi(d_km, model)
+            F.loc[ok[ok].index, "rssi_resid_interp"] = r
+            rr = pd.Series(r, index=ok[ok].index)
+            prof = R.txweak_profile(rr, pd.Series(d_km, index=rr.index), IP.loc[rr.index, "_key"])
+            key_of = IP.loc[rr.index, "_key"]
+            F.loc[rr.index, "resid_dist_slope"] = key_of.map(prof["slope"]).to_numpy()
+            F.loc[rr.index, "resid_std_24h"] = key_of.map(prof["std"]).to_numpy()
+    # 칸·시간 환경 — 다른 배들의 잔차(위치 보고 행), 이 배 z, 집단판 spread
+    rres = F["rssi_resid"]
+    if len(P) and rres.notna().any():
+        cell = R._cell(V.lat.astype(float), V.lon.astype(float), thr["cell_deg"]).where(R._valid_coord(V))
+        hour = V.vsi_time.dt.floor("h")
+        T = pd.DataFrame({"cell": cell, "hour": hour, "mmsi": mm, "r": rres}).dropna(subset=["cell", "r"])
+        per = T.groupby(["cell", "hour", "mmsi"])["r"].agg(["mean", "size"]).reset_index()
+        env = per.groupby(["cell", "hour"])["mean"].agg(["median", "std", "size"]).reset_index()
+        env = env[env["size"] >= 2].rename(columns={"median": "cmed", "std": "cstd"})
+        pm = per.merge(env[["cell", "hour", "cmed", "cstd"]], on=["cell", "hour"], how="left")
+        pm["z"] = (pm["mean"] - pm.cmed) / (NOISE_STD_DB / np.sqrt(pm["size"]))
+        j = pd.DataFrame({"cell": cell, "hour": hour, "mmsi": mm}).reset_index().merge(
+            pm[["cell", "hour", "mmsi", "cmed", "cstd", "z"]], on=["cell", "hour", "mmsi"], how="left").set_index("index")
+        F.loc[j.index, "cell_resid_med"] = j.cmed.to_numpy()
+        F.loc[j.index, "ship_resid_z"] = j.z.to_numpy()
+        F.loc[j.index, "group_resid_spread"] = j.cstd.to_numpy()
+
+    # ── 다음 프레임 들림 (▶)
+    heard = R._heard(V)
+    if len(pos):
+        site_s = pos.site_id.astype(int) if "site_id" in pos.columns else pd.Series(1, index=pos.index)
+        q = pd.MultiIndex.from_arrays([site_s, pos.mmsi.astype("int64"), pos.channel.astype(str), pos.frame + pd.Timedelta(minutes=1)])
+        F.loc[pos.index, "heard_next"] = q.isin(heard).astype(float)
+
+    # ── 기지국 메시지 (§1-1)
+    base = V[mt.isin(R.BASE_ONLY_MSG)]
+    has_pos = set(V.mmsi[ship_pos])
+    F.loc[base.index, "mmsi_sends_pos_reports"] = base.mmsi.isin(has_pos).astype(float).to_numpy()
+    m4 = ctx.get("msg4") if ctx else None
+    M4 = V[mt == 4]
+    if m4 is not None and len(m4) and len(M4):
+        m4 = m4[m4.site_id == site] if "site_id" in m4.columns else m4
+        k4 = ["mmsi", "vsi_time", "vsi_slot", "channel"]
+        a = M4[k4].reset_index()
+        b = m4.copy()
+        for d_ in (a, b):
+            d_["vsi_slot"] = d_["vsi_slot"].astype("Int64"); d_["channel"] = d_["channel"].astype(str)
+            d_["mmsi"] = d_["mmsi"].astype("int64")
+        bv = b[b.sentence_type.fillna("VDM") == "VDM"].drop_duplicates(subset=k4)
+        j = a.merge(bv, on=k4, how="left").set_index("index")
+        utc = pd.to_datetime(dict(year=j.year, month=j.month, day=j.day, hour=j.hour, minute=j.minute, second=j.second), errors="coerce")
+        recv_utc = pd.to_datetime(j.vsi_time) - pd.Timedelta(hours=9)
+        F.loc[j.index, "msg4_utc_diff_s"] = (utc - recv_utc).dt.total_seconds().abs().to_numpy()
+        coord = j.lat.between(-90, 90) & j.lon.between(-180, 180)
+        from aisint.engines.threat.geo import on_land
+        land = pd.Series(np.nan, index=j.index)
+        if coord.any():
+            land.loc[coord[coord].index] = on_land(j.loc[coord, "lat"].values, j.loc[coord, "lon"].values).astype(float)
+        F.loc[j.index, "msg4_on_land"] = land.to_numpy()
+        radio = j.radio.astype(float)
+        F.loc[j.index, "msg4_timeout"] = np.floor(radio / 2 ** 14) % 8
+        for c in ("sync_state", "epfd", "raim", "accuracy"):
+            F.loc[j.index, f"msg4_{c}"] = j[c].astype(float).to_numpy()
+        # 짝 VDO 와 내용 일치 — Msg 4 좌표·UTC (VDO 행을 같은 국·가장 가까운 시각으로)
+        vdo = b[b.sentence_type.fillna("VDM") == "VDO"].sort_values("vsi_time")
+        if len(vdo):
+            left = j.reset_index()[["index", "mmsi", "vsi_time", "lat", "lon", "hour", "minute", "second"]].sort_values("vsi_time")
+            right = vdo[["mmsi", "vsi_time", "lat", "lon", "hour", "minute", "second"]].rename(
+                columns={"lat": "vlat", "lon": "vlon", "hour": "vh", "minute": "vm", "second": "vs"}).sort_values("vsi_time")
+            left["vsi_time"] = pd.to_datetime(left.vsi_time); right["vsi_time"] = pd.to_datetime(right.vsi_time)
+            h = pd.merge_asof(left, right, on="vsi_time", by="mmsi", direction="nearest",
+                              tolerance=pd.Timedelta(seconds=thr["vdo_tol_s"]))
+            same = ((h.lat - h.vlat).abs() < 1e-5) & ((h.lon - h.vlon).abs() < 1e-5) & (h.hour == h.vh) & (h.minute == h.vm) & (h.second == h.vs)
+            F.loc[h["index"].to_numpy(), "vdo_payload_same"] = np.where(h.vlat.notna(), same.astype(float), np.nan)
+        # Msg 4 간격·슬롯 고정
+        ms = M4.sort_values(["mmsi", "vsi_time"], kind="stable")
+        gap = ms.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
+        F.loc[ms.index, "msg4_interval_s"] = gap.to_numpy()
+        F.loc[ms.index, "msg4_interval_cv"] = (_roll_by(gap, ms.mmsi, 10, "std", 5) / _roll_by(gap, ms.mmsi, 10, "mean", 5).replace(0, np.nan)).to_numpy()
+        same_slot = (ms.vsi_slot == ms.groupby("mmsi")["vsi_slot"].shift()) & (ms.channel == ms.groupby("mmsi")["channel"].shift())
+        F.loc[ms.index, "msg4_slot_fixed"] = same_slot.groupby(ms.mmsi).transform("mean").to_numpy()
+    # Msg 20 블록 — 자기 예약 안 송신·예약 폭·정식 국 예약과 겹침
+    m20 = ctx.get("msg20") if ctx else None
+    if m20 is not None and len(m20):
+        m20s = m20[m20.site_id == site].copy() if "site_id" in m20.columns else m20.copy()
+        if len(m20s):
+            m20s["lay"] = R._m20_layout_key(m20s)
+            own: dict = {}
+            for mmsi_, g in m20s.groupby("mmsi"):
+                sl = set()
+                for key in g.lay:
+                    if key:
+                        sl.update(int(x) for x in key.split(","))
+                own[int(mmsi_)] = sl
+            legit = set(int(x) for x in wl.mmsi) if wl is not None else set()
+            legit_slots = set().union(*[own[m_] for m_ in own if m_ in legit]) if legit else set()
+            rows20 = V[mt == 20]
+            k20 = ["mmsi", "vsi_time", "vsi_slot", "channel"]
+            a = rows20[k20].reset_index(); b = m20s[k20 + ["lay"]].drop_duplicates(subset=k20)
+            for d_ in (a, b):
+                d_["vsi_slot"] = d_["vsi_slot"].astype("Int64"); d_["channel"] = d_["channel"].astype(str); d_["mmsi"] = d_["mmsi"].astype("int64")
+            j = a.merge(b, on=k20, how="left").set_index("index")
+            lay = j.lay.fillna("")
+            F.loc[j.index, "m20_reserved_slots_total"] = lay.map(lambda x: len(x.split(",")) if x else 0).to_numpy()
+            F.loc[j.index, "m20_overlaps_station_reservation"] = lay.map(
+                lambda x: float(bool(set(int(y) for y in x.split(",")) & legit_slots)) if x else np.nan).to_numpy()
+            b420 = V[mt.isin((4, 20)) & V.vsi_slot.notna()]
+            F.loc[b420.index, "slot_in_own_m20"] = [float(int(sl) in own.get(int(m_), set())) if int(m_) in own else np.nan
+                                                    for m_, sl in zip(b420.mmsi, b420.vsi_slot)]
+    # Msg 16 대상
+    m16 = ctx.get("msg16") if ctx else None
+    M16 = V[mt == 16]
+    if m16 is not None and len(m16) and len(M16):
+        k16 = ["mmsi", "vsi_time", "vsi_slot", "channel"]
+        a = M16[k16].reset_index(); b = m16.copy()
+        for d_ in (a, b):
+            d_["vsi_slot"] = d_["vsi_slot"].astype("Int64"); d_["channel"] = d_["channel"].astype(str); d_["mmsi"] = d_["mmsi"].astype("int64")
+        b = b[b.sentence_type.fillna("VDM") == "VDM"].drop_duplicates(subset=k16) if "sentence_type" in b.columns else b.drop_duplicates(subset=k16)
+        j = a.merge(b[k16 + ["mmsi1", "mmsi2"]], on=k16, how="left").set_index("index")
+        seen = set(int(x) for x in V.mmsi.unique())
+        tgt = j.mmsi1.where(j.mmsi1.notna() & (j.mmsi1 > 0), j.mmsi2)
+        F.loc[j.index, "msg16_target_seen"] = tgt.map(lambda x: float(int(x) in seen) if pd.notna(x) and x > 0 else np.nan).to_numpy()
+        # 송신 국 좌표: 등록 좌표, 없으면 그 국 Msg 4 좌표 중앙값
+        src = {}
+        if wl is not None:
+            for r_ in wl.dropna(subset=["lat", "lon"]).itertuples(index=False):
+                src[int(r_.mmsi)] = (float(r_.lat), float(r_.lon))
+        m4v = V[(mt == 4) & R._valid_coord(V)]
+        for mmsi_, g in m4v.groupby("mmsi"):
+            src.setdefault(int(mmsi_), (float(g.lat.median()), float(g.lon.median())))
+        P_t = P.sort_values("vsi_time")
+        dist = []
+        for ix, r_ in j.iterrows():
+            t_ = tgt.loc[ix]
+            if pd.isna(t_) or int(r_.mmsi) not in src or int(t_) not in seen:
+                dist.append(np.nan); continue
+            pt = P_t[P_t.mmsi == int(t_)]
+            if pt.empty:
+                dist.append(np.nan); continue
+            i_ = pt.vsi_time.searchsorted(r_.vsi_time)
+            i_ = min(max(i_, 0), len(pt) - 1)
+            la, lo = src[int(r_.mmsi)]
+            dist.append(float(haversine_km(pt.lat.iloc[i_], pt.lon.iloc[i_], la, lo)))
+        F.loc[j.index, "msg16_target_dist_km"] = dist
+    # Msg 22 채널 표준·단일 채널 지정
+    m22 = ctx.get("msg22") if ctx else None
+    M22 = V[mt == 22]
+    if m22 is not None and len(m22) and len(M22):
+        k22 = ["mmsi", "vsi_time", "vsi_slot", "channel"]
+        a = M22[k22].reset_index(); b = m22.drop_duplicates(subset=k22).copy()
+        for d_ in (a, b):
+            d_["vsi_slot"] = d_["vsi_slot"].astype("Int64"); d_["channel"] = d_["channel"].astype(str); d_["mmsi"] = d_["mmsi"].astype("int64")
+        j = a.merge(b[k22 + ["channel_a", "channel_b"]], on=k22, how="left").set_index("index")
+        F.loc[j.index, "msg22_channel_std"] = ((j.channel_a == 2087) & (j.channel_b == 2088)).astype(float).where(j.channel_a.notna()).to_numpy()
+    single = R.msg22_single_channel_ships(V, m22)
+    if len(pos):
+        F.loc[pos.index, "msg22_assigned_single"] = pos.mmsi.astype("int64").isin(single).astype(float).to_numpy()
+
+    # ── 보고주기 가족 공통 입력 (룰과 같은 함수)
+    d = R.rate_inputs(V, thr)
+    if len(d):
+        F.loc[d.index, "assign_window"] = ((d.msg_type == 2) | (d.groupby("_key")["msg_type"].shift() == 2)).astype(float).to_numpy()
+        F.loc[d.index, "nominal_alt_match"] = d.alt_match.astype(float).to_numpy()
+        F.loc[d.index, "fast_step"] = d.fast_step.astype(float).to_numpy()
+        lt2 = pd.Series(np.where(d.dt.notna(), (d.dt < thr["flood_dt_s"]).astype(float), np.nan), index=d.index)
+        F.loc[d.index, "dt_lt2_rate_60"] = R._roll(lt2, d._key, thr["flood_window"]).to_numpy()
+        # 채널 쌍 (§5-1)
+        dc = d[d.channel.isin(("A", "B"))]
+        same_key = dc._key.eq(dc._key.shift())
+        lossless = same_key & (dc.k == 1) & dc.on_grid & ~dc.exempt
+        same_ch = lossless & dc.channel.eq(dc.channel.shift())
+        F.loc[dc.index, "pair_lossless"] = lossless.astype(float).to_numpy()
+        F.loc[dc.index, "pair_same_ch"] = np.where(lossless, same_ch.astype(float), np.nan)
+        n = lossless.groupby(dc._key).transform("sum")
+        share = same_ch.groupby(dc._key).transform("sum") / n.replace(0, np.nan)
+        F.loc[dc.index, "lossless_same_ch_rate"] = share.where(n >= thr["ch_pair_min"]).to_numpy()
+
+    # ── 점프 허용 거리 (§5-4, 룰과 같은 함수)
+    Jm = R.jump_metrics(V, thr)
+    if len(Jm):
+        F.loc[Jm.index, "jump_allowed_m"] = Jm.allowed_m.to_numpy()
+        F.loc[Jm.index, "jump_actual_m"] = Jm.actual_m.to_numpy()
+        F.loc[Jm.index, "jump_ratio"] = (Jm.actual_m / Jm.allowed_m.replace(0, np.nan)).to_numpy()
+        F.loc[Jm.index, "anchor_drift_m"] = Jm.anchor_dist_m.to_numpy()
+        rid = R._runs(Jm.frozen_pair, Jm._key)
+        F.loc[Jm.index, "frozen_run"] = rid.groupby(rid).transform("size").where(rid >= 0, 0).to_numpy()
+
+
 def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
             site: int = 1) -> pd.DataFrame:
     """판정 구간 표(전 수신소·VDM+VDO) → 수신소 `site` VDM 행의 feature 표(index = df 의 index).
@@ -1118,7 +1296,6 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
     F["mt_20"] = mt == 20
     F["mt_2223"] = mt.isin((22, 23))
     F["mt_query"] = mt.isin(R.QUERY_MSG)
-    F["mt_response"] = mt.isin(R.RESPONSE_MSG)
     F["mmsi_ship_fmt"] = mm >= R.SHIP_MMSI_MIN
     F["mmsi_base_fmt"] = R.is_base_format(mm)
     F["mid_korea"] = (mm // 1_000_000).isin(R.KOREA_MID)
@@ -1139,23 +1316,8 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
         F["wl_adjacent"] = np.nan
         F["station_pos_km"] = np.nan
 
-    base_all = df[(df.mmsi < R.SHIP_MMSI_MIN) & df.msg_type.isin(R.BASE_ONLY_MSG)]
-    vdo = base_all[stype.loc[base_all.index] == "VDO"]
-    has_vdo = set(vdo.mmsi)
-    F["station_has_vdo"] = mm.isin(has_vdo)
-    F["vdo_gap_ms"] = np.nan
-    q = V[V.msg_type.isin(R.BASE_ONLY_MSG) & V.mmsi.isin(has_vdo)]
-    if len(q) and len(vdo):
-        left = q[["mmsi", "msg_type", "vsi_time"]].reset_index().sort_values("vsi_time")
-        right = vdo[["mmsi", "msg_type", "vsi_time"]].sort_values("vsi_time")
-        right = right.assign(vdo_time=right.vsi_time)
-        for c in ("mmsi", "msg_type"):
-            left[c] = left[c].astype("int64")
-            right[c] = right[c].astype("int64")
-        hit = pd.merge_asof(left, right[["mmsi", "msg_type", "vsi_time", "vdo_time"]],
-                            on="vsi_time", by=["mmsi", "msg_type"], direction="nearest")
-        gap = (hit.vsi_time - hit.vdo_time).abs().dt.total_seconds() * 1000.0
-        F.loc[hit["index"].to_numpy(), "vdo_gap_ms"] = gap.fillna(60_000).clip(upper=60_000).to_numpy()
+    # VDO 대조 — 룰과 같은 함수(3값: 1 짝 있음 / 0 짝 없음 / NaN 그 국 VDO 없음)
+    F["vdo_match"] = R._vdo_match(df, R.THRESHOLDS).reindex(V.index)
 
     F["m20_layout_share"] = np.nan
     m20 = ctx.get("msg20") if ctx else None
@@ -1185,17 +1347,6 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
     F["query_in_frame"] = qn
     F["frame_query_max"] = qn.groupby(V.frame).transform("max")
 
-    # ── 선박 출현 (선박 형식 위치 보고 기준 — 유령 룰과 같은 모집단)
-    ship = V[F.mt_pos & F.mmsi_ship_fmt]
-    first = ship.groupby("mmsi")["frame"].min()
-    last = ship.groupby("mmsi")["frame"].max()
-    born = first.value_counts()
-    t0 = V.frame.min()
-    F["new_mmsi_in_frame"] = V.frame.map(born).fillna(0)
-    crowd = first.map(born).where(first > t0, 0)
-    F["birth_crowd"] = mm.map(crowd)
-    F["residency_min"] = mm.map((last - first).dt.total_seconds() / 60.0)
-
     # ── 위치 기하 (선박 형식 위치 보고·좌표 있는 행)
     P = V[F.mt_pos & F.mmsi_ship_fmt & V.lat.between(-90, 90) & V.lon.between(-180, 180)]
     span = P.groupby(["mmsi", "frame"]).agg(la0=("lat", "min"), la1=("lat", "max"),
@@ -1206,7 +1357,7 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
     if len(P):
         idx = pd.MultiIndex.from_arrays([P.mmsi, P.frame])
         F.loc[P.index, "frame_pos_spread_km"] = sp.reindex(idx).to_numpy()
-    w = sp[sp >= R.THRESHOLDS["clone_km"]].reset_index()
+    w = sp[sp >= SPLIT_KM].reset_index()
     if len(w):
         w = w.sort_values(["mmsi", "frame"])
         brk = (w.mmsi != w.mmsi.shift()) | (w.frame - w.frame.shift() != pd.Timedelta(minutes=1))
@@ -1223,7 +1374,7 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
         ad = np.empty(len(P))
         starts = np.r_[0, np.flatnonzero(P.mmsi.to_numpy()[1:] != P.mmsi.to_numpy()[:-1]) + 1, len(P)]
         for s, e in zip(starts[:-1], starts[1:]):
-            ad[s:e] = _anchor_dist(la[s:e], lo[s:e], R.THRESHOLDS["clone_km"])
+            ad[s:e] = _anchor_dist(la[s:e], lo[s:e], SPLIT_KM)
         F.loc[P.index, "anchor_dist_km"] = ad
         same = P.mmsi.eq(P.mmsi.shift())
         step = pd.Series(haversine_km(P.lat, P.lon, P.lat.shift(), P.lon.shift()), index=P.index)
@@ -1287,32 +1438,20 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
 
     # ── 채널 (선박 형식 위치 보고, A/B)
     C = V[F.mt_pos & F.mmsi_ship_fmt & V.channel.isin(("A", "B"))]
-    for c in ("frame_nch", "frame_n_reports", "single_ch_run", "mmsi_chA_share"):
+    for c in ("frame_nch", "frame_n_reports", "mmsi_chA_share"):
         F[c] = np.nan
     if len(C):
         g = C.groupby(["mmsi", "frame"])["channel"]
-        fr = pd.DataFrame({"nch": g.nunique(), "n": g.size(), "first": g.first()}).reset_index()
-        fr["ch"] = np.where(fr.nch == 1, fr["first"], "AB")
-        fr = fr.sort_values(["mmsi", "frame"])
-        new_run = ((fr.mmsi != fr.mmsi.shift()) | (fr.ch != fr.ch.shift())
-                   | (fr.frame - fr.frame.shift() != pd.Timedelta(minutes=1)) | (fr.ch == "AB"))
-        fr["run"] = fr.groupby(new_run.cumsum())["ch"].transform("size").where(fr.ch != "AB", 0)
-        fr = fr.set_index(["mmsi", "frame"])
+        fr = pd.DataFrame({"nch": g.nunique(), "n": g.size()}).reset_index().set_index(["mmsi", "frame"])
         idx = pd.MultiIndex.from_arrays([C.mmsi, C.frame])
         F.loc[C.index, "frame_nch"] = fr["nch"].reindex(idx).to_numpy()
         F.loc[C.index, "frame_n_reports"] = fr["n"].reindex(idx).to_numpy()
-        F.loc[C.index, "single_ch_run"] = fr["run"].reindex(idx).to_numpy()
         F.loc[C.index, "mmsi_chA_share"] = (C.channel == "A").groupby(C.mmsi).transform("mean").to_numpy()
-        nfr = fr.groupby(level="mmsi").size()
-        F.loc[C.index, "single_ch_run_share"] = (fr["run"] / nfr.reindex(fr.index.get_level_values("mmsi")).to_numpy()
-                                                 ).reindex(idx).to_numpy()
-    if "single_ch_run_share" not in F.columns:
-        F["single_ch_run_share"] = np.nan
 
     # ── SOTDMA comm state · 보고 주기 (위치 보고 행 — 기존 feature 그대로)
     pos = V[F.mt_pos]
     legacy = legacy_threat_frame(pos) if len(pos) else pd.DataFrame()
-    for c in ("timeout_hi_40", "timeout_hi_all", "sync_mult_dev", "sync_mult_k", "sync_mult_rate",
+    for c in ("timeout_hi_40", "sync_mult_dev", "sync_mult_k", "sync_mult_rate",
               "resel_hidev_rate", "ri_fast_rate_60", "rssi_std_f20", "rssi_dev", "on_land_cell",
               "on_land_rate"):
         F[c] = np.nan
@@ -1340,6 +1479,8 @@ def compute(df: pd.DataFrame, ctx: dict, wl: pd.DataFrame | None,
         ctx = dict(ctx or {})
         ctx["_legit_stations"] = set(int(m) for m in wl.mmsi)      # FATDMA 예약 feature 가 정식 국 Msg 20 만 펼치게
     _extra_features(F, V, ctx, site, site_xy, pos, P)
+    # ── 2026-10-09 코드 재정의 신설 feature
+    _redesign_features(F, df, V, ctx, wl, site, site_xy, pos, P)
 
     # ── 정리: bool → 0/1, † 열 log1p, 정의 순서
     for c in F.columns:
