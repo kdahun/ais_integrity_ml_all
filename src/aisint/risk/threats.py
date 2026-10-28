@@ -18,10 +18,10 @@
 
     위협 1 제어(H)   UNAUTH_CONTROL_MSG                 (예약 점거 패턴은 §4 승격 규칙으로 위협 2 — 2단계, 미구현)
     위협 2 DOS(H)    SLOT_FLOOD · INTERROGATION_FLOOD
-    위협 3 스푸핑(M) SPOOF_BASE_STATION · SPOOF_POSITION_RSSI · SPOOF_POSITION_JUMP · SPOOF_STATIC_DATA ·
-                     ON_LAND(잠정) · CH_ALTERNATION_FAIL(잠정)
+    위협 3 스푸핑(M) SPOOF_BASE_STATION · SPOOF_POSITION_RSSI · SPOOF_POSITION_JUMP · SPOOF_STATIC_DATA · ON_LAND
     위협 5 설정·오작동(L)  REPORT_RATE_FAST · REPORT_INTERVAL_OFFGRID · REPORT_RATE_SLOW · NAV_INPUT_INVALID (㉡ 설정)
-                     SLOT_MAP_VIOLATION · SLOT_TIMEOUT_BAD (㉠ 오작동) · REPORT_RATE_SLOW 의 TX_WEAK 갈래는 ㉠
+                     SLOT_MAP_VIOLATION · SLOT_TIMEOUT_BAD · CH_ALTERNATION_FAIL (㉠ 오작동) · REPORT_RATE_SLOW 의 TX_WEAK 갈래는 ㉠
+    (2026-10-12 사용자 확정: ON_LAND 는 3 그대로, CH_ALTERNATION_FAIL 은 3→5 ㉠ — 잠정 코드 0)
 
 새 탐지기는 `aisint.contract.Detector` 를 구현하고 `aisint.engines.register()` 로
 등록하면 이 층과 뷰는 손대지 않아도 된다.
@@ -81,8 +81,7 @@ THREATS: tuple[Threat, ...] = (
         implemented=True,
         codes=("SPOOF_BASE_STATION", "SPOOF_POSITION_RSSI", "SPOOF_POSITION_JUMP",
                "SPOOF_STATIC_DATA",
-               # 잠정(PROVISIONAL_CODES) — 2026-10-09 §7 "3 (잠정)" 유지
-               "ON_LAND", "CH_ALTERNATION_FAIL"),
+               "ON_LAND"),            # 2026-10-12 사용자 확정(육지에서 선박 형식으로 송신 = 가짜 선박)
         note="⚑사전 대응 계획. SPOOF_BASE_STATION 은 등록된 정식 국 MMSI 사칭(증거 기반: VDO 대조·좌표·"
              "예약 배치). SPOOF_POSITION_RSSI 는 모든 메시지의 보간 위치 세기 잔차(pos_kind REPORT/INTERP/"
              "ABSENT). SPOOF_POSITION_JUMP 는 허용 거리식(jump_kind CLONE/TELEPORT/FROZEN). 2026-10-09 §4·§5.",
@@ -99,7 +98,8 @@ THREATS: tuple[Threat, ...] = (
         impact="L", likelihood="M", difficulty="L", detector="rulebase+ml",
         implemented=True,
         codes=("REPORT_RATE_FAST", "REPORT_INTERVAL_OFFGRID", "REPORT_RATE_SLOW",
-               "NAV_INPUT_INVALID", "SLOT_MAP_VIOLATION", "SLOT_TIMEOUT_BAD"),
+               "NAV_INPUT_INVALID", "SLOT_MAP_VIOLATION", "SLOT_TIMEOUT_BAD",
+               "CH_ALTERNATION_FAIL"),   # 2026-10-12 사용자 확정: 3(잠정) → 5 ㉠ — 채널 교대 실패는 송신부 고장·오설정
         note="G1181 Table 1 에서 이 계층은 별개의 위협원 2개다 — ㉠오작동 장비 / ㉡잘못된 설정·설치 "
              "(SUBTHREAT). 보고주기 가족은 'Table 1 을 지키는가'(간격 ≥ 2 s 면 표의 주기 = 설정 오류), "
              "REPORT_RATE_SLOW 는 네 갈래(slow_kind)로 환경성 유실·미상은 위반이 아니다. 2026-10-09 §2·§3·§6.",
@@ -109,8 +109,9 @@ THREATS: tuple[Threat, ...] = (
 BY_KEY: dict[str, Threat] = {t.key: t for t in THREATS}
 
 # ── 잠정 배정 — 사용자 확정 전. 화면은 이 코드 옆에 "잠정" 배지를 단다 ─────────
-# 2026-10-09 §7: ON_LAND·CH_ALTERNATION_FAIL 만 "3 (잠정)" 으로 남는다. 나머지 13코드는 확정.
-PROVISIONAL_CODES: frozenset[str] = frozenset({"ON_LAND", "CH_ALTERNATION_FAIL"})
+# 2026-10-12: 마지막 둘(ON_LAND → 3 유지, CH_ALTERNATION_FAIL → 5 ㉠)을 사용자가 확정해 비었다.
+# 새 코드를 임시로 배정할 때만 여기에 넣는다.
+PROVISIONAL_CODES: frozenset[str] = frozenset()
 
 IMPACT_ORDER = {"L": 0, "M": 1, "H": 2}
 
@@ -138,9 +139,10 @@ def ml_codes() -> list[str]:
 SUBTHREAT = {
     "MALFUNCTION": {          # ㉠ 장비가 규칙대로 동작하지 않음
         "title": "오작동 장비",
-        "codes": ("SLOT_MAP_VIOLATION", "SLOT_TIMEOUT_BAD"),
+        "codes": ("SLOT_MAP_VIOLATION", "SLOT_TIMEOUT_BAD", "CH_ALTERNATION_FAIL"),
         "note": "SLOT_MAP_VIOLATION 의 INTRUSION_* kind 는 표적성·지속성이 보이면 상위 위협으로 승격 검토 "
-                "(위배 기준 §4). REPORT_RATE_SLOW(slow_kind=TX_WEAK) 도 여기에 속한다.",
+                "(위배 기준 §4). REPORT_RATE_SLOW(slow_kind=TX_WEAK) 도 여기에 속한다. "
+                "CH_ALTERNATION_FAIL 은 2026-10-12 사용자 확정으로 스푸핑(3)에서 옮겨 왔다(송신부 한쪽 고장·오설정).",
     },
     "MISCONFIG": {            # ㉡ 장비는 정상인데 설정값·설치가 틀림
         "title": "잘못된 설정·설치",

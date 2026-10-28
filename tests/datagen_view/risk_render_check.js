@@ -7,6 +7,9 @@
 // HTML 을 만들어 내는지, 숫자가 API 응답과 맞는지 본다. 그림의 생김새는 보지 못한다 — 실제 화면은 브라우저로.
 // 후속(저녁): 분 모드 — 브라우저 집계(aggWindowCells) = 서버 /api/risk_window (같은 요약표·같은 정의) 오차 0,
 // 집계 함수 시간(10·60분 창), 배 점 수 = /api/risk_ships, 원인 패널(설명 몫 합 = 1), 진하기 슬라이더.
+// 2026-10-27 A3(4색): 조작부(왼쪽 격자 묶음 선택기 하나·오른쪽 층 없음·왼쪽 판정기에 정답 없음) · 왼쪽 배 점 4분류(tp/fp/fn/tn) 수 =
+// /api/risk_ships 의 viol·truth 로 손으로 센 값 = 정답 판정기 호출의 viol(ds_015 · 시간대 하나 · 필터 T3·T5·코드 하나) · 분 모드 4분류 =
+// 요약표 비트에서 따로 센 값 · 오른쪽 범례 정답 위반 수 · 실해역 오른쪽 "정답 없음" · PNG 내보내기.
 'use strict';
 const BASE = process.argv[2] || 'http://127.0.0.1:8765';
 const fs = require('fs');
@@ -77,19 +80,53 @@ async function followUp(ds) {
   ctx.setAlpha(0.7); ctx.drawRiskMaps();
   check('칸 진하기 슬라이더 → 범례에 값', G('RM.alpha') === 0.7 && elements['rkLegL']._html.includes('진하기 0.70') && store['aisint.risk.alpha'] === '0.7');
   ctx.setAlpha(0.55);
-  // §4 SNR 잔차 층 · 위치 효과 층
-  G(`RM.layerL=${JSON.stringify('snr_resid_med')}`); ctx.drawRiskMaps();
+  // §4 SNR 잔차 층 · 위치 효과 층 (A3: 왼쪽 격자 선택기 RM.layer)
+  G(`RM.layer=${JSON.stringify('snr_resid_med')}`); ctx.drawRiskMaps();
   check('SNR 잔차 층(칸 값·범례)', RMD.cells.some(c => c.snr_resid_med != null) && elements['rkLegL']._html.includes('SNR 잔차'));
-  G(`RM.layerL=${JSON.stringify('pos_effect')}`); ctx.drawRiskMaps();
+  G(`RM.layer=${JSON.stringify('pos_effect')}`); ctx.drawRiskMaps();
   check('위치 효과 층(전체 기간 고정 칸·범례)', RMD.pos_cells.length > 0 && elements['rkLegL']._html.includes('전체 기간 고정'), `고정 칸 ${RMD.pos_cells.length}`);
   check('띠: SNR 잔차 모델 검증값', elements['rkBand']._html.includes('SNR 잔차 모델'), (elements['rkBand']._html.match(/SNR 잔차 모델[^<]*/) || [''])[0]);
-  G(`RM.layerL=${JSON.stringify('snr_med')}`);
+  G(`RM.layer=${JSON.stringify('snr_med')}`);
   // §2 배 점(시간 모드) = /api/risk_ships
   await ctx.loadShips();
   const api = await RJ('/api/risk_ships?' + ctx.rq({ dataset: ds, site: G('RM.site'), date: 'all', hour: 'all', judge: 'rule', version: 'G', filter: 'all' }));
   check('배 점(시간 모드) 수 = API', G('RSHIPS') && G('RSHIPS').length === api.n_ships, `${G('RSHIPS') && G('RSHIPS').length}척 (위반 ${api.n_viol})`);
   ctx.hoverShip(G('RSHIPS')[0]);
   check('배 올림 글(mmsi·코드·행·SNR·잔차)', ['mmsi', '행', 'SNR', '잔차'].every(k => elements['rkHover']._html.includes(k)) || elements['rkHover']._html.includes(String(G('RSHIPS')[0].mmsi)));
+  check(ds === 'ds_015' ? '배 올림 글: 판정·정답·분류 함께(A3 §2-10)' : '배 올림 글(실해역): 판정만, 정답 문구 없음', ds === 'ds_015'
+    ? ['판정', '정답', '분류'].every(k => elements['rkHover']._html.includes(k)) : (elements['rkHover']._html.includes('판정') && !elements['rkHover']._html.includes('정답')));
+  // A3 4분류(시간 모드) — 배 점 cls 수 = 범례 수 = API viol·truth 로 손으로 센 수 = 정답 판정기 호출의 viol
+  if (ds === 'ds_015') {
+    const codeOne = G('RS').codes.map(c => c.code).find(c => c === 'SLOT_FLOOD') || G('RS').codes[0].code;
+    for (const f of ['T3', 'T5', codeOne]) {
+      G('RM.judge="xgb"'); G('RM.version="G"'); G('RM.hour="12"'); G(`RM.filter=${JSON.stringify(f)}`);
+      await ctx.loadShips();
+      const S = G('RSHIPS'); const n = ctx.clsCounts(S);
+      const A = await RJ('/api/risk_ships?' + ctx.rq({ dataset: ds, site: G('RM.site'), date: 'all', hour: '12', judge: 'xgb', version: 'G', filter: f }));
+      const hand = { tp: 0, fp: 0, fn: 0, tn: 0 };
+      for (const s of A.ships) hand[s.viol ? (s.truth ? 'tp' : 'fp') : (s.truth ? 'fn' : 'tn')]++;
+      const T = await RJ('/api/risk_ships?' + ctx.rq({ dataset: ds, site: G('RM.site'), date: 'all', hour: '12', judge: 'truth', version: 'G', filter: f }));
+      const tmap = new Map(T.ships.map(s => [s.mmsi, s.viol]));
+      const truthAgree = A.ships.every(s => tmap.get(s.mmsi) === s.truth) && T.ships.length === A.ships.length;
+      const leg = elements['rkLegL']._html, legR = elements['rkLegR']._html;
+      const legOk = ['tp', 'fp', 'fn', 'tn'].every(k => new RegExp(k.toUpperCase() + ' <b>' + hand[k].toLocaleString('ko-KR') + '</b>').test(leg));
+      const legROk = legR.includes('정답 위반 <b>' + (hand.tp + hand.fn).toLocaleString('ko-KR') + '</b>');
+      check(`4분류 시간 모드 12시 · XGB G · 필터 ${f}: 배 점 = 범례 = 손 셈 = 정답 판정기 viol`,
+        ['tp', 'fp', 'fn', 'tn'].every(k => n[k] === hand[k]) && S.length === A.ships.length && legOk && legROk && truthAgree && A.n_cls && ['tp', 'fp', 'fn', 'tn'].every(k => A.n_cls[k] === hand[k]),
+        `배 ${A.ships.length} · TP ${hand.tp} · FP ${hand.fp} · FN ${hand.fn} · TN ${hand.tn} (정답 위반 ${hand.tp + hand.fn})`);
+      check(`범례: 오탐·미탐 단위 문구(배 × 시간 창 · 📋 행 단위 F1 과 다름) · 필터 ${f}`, leg.includes('배 ×') && leg.includes('행 단위 F1'));
+    }
+    G('RM.judge="rule"'); G('RM.hour="all"'); G('RM.filter="all"'); await ctx.loadShips();
+  } else {
+    check('실해역: 왼쪽 배 점 2색(pos/neg)·오른쪽 "정답 없음"', G('RSHIPS').every(s => s.truth == null && (s.cls === 'pos' || s.cls === 'neg')) && elements['rkLegR']._html.includes('정답 없음') && elements['rkLegL']._html.includes('정답 없음 — 2색'));
+  }
+  // A3 격자 '없음' · PNG 내보내기(가짜 캔버스 — alert 없이 끝나면 통과)
+  G('RM.layer="none"'); ctx.drawRiskMaps();
+  check('왼쪽 격자 없음: 칸 0 · 범례 "격자 없음"', ctx.sideCells('L').length === 0 && elements['rkLegL']._html.includes('격자 없음') && ctx.cellAt([100, 100], G('MAPS').L) === null);
+  G('RM.layer="snr_med"'); ctx.drawRiskMaps();
+  check('오른쪽 지도: 격자 없음(칸 0) · 칸 hover 없음', ctx.sideCells('R').length === 0 && ctx.cellAt([100, 100], G('MAPS').R) === null);
+  let pngOk = true; try { ctx.exportMapsPng(); } catch (e) { pngOk = false; }
+  check('PNG 내보내기(두 지도 + 4색 범례) 오류 없음', pngOk);
   await ctx.selectShip(G('RSHIPS')[0].mmsi);
   check('배 클릭 → 항적 + 표 거르기', G('RTRACK') && G('RTRACK').length > 0 && G('RT.mmsi') === G('RSHIPS')[0].mmsi, `항적 점 ${G('RTRACK') && G('RTRACK').length}`);
   ctx.clearShip();
@@ -135,7 +172,7 @@ async function followUp(ds) {
       for (const sc of S.cells) { const jc = js.get(sc.ix + ',' + sc.iy); if (!jc) { nf++; continue; } for (const k of Object.keys(sc)) if (!sameVal(sc[k], jc[k])) nf++; }
       check(`분 창 · 갈래 필터 ${f}: 브라우저 = 서버`, nf === 0 && S.n_cells === W.cells.length, `칸 ${S.n_cells} 불일치 ${nf} · 위반 배 ${W.ships.filter(x => x.viol).length}`);
       await ctx.loadRiskMap(false); ctx.drawRiskMaps();
-      check(`시간 모드 · 갈래 필터 ${f}: 집계·범례`, G('RMD').kind && G('RMD').kind.kind === f.split('=')[1] && elements['rkLegR']._html.includes('갈래'), ctx.filterKind(f).nonviol ? '위반 아님 문구: ' + elements['rkLegR']._html.includes('위반 아님') : '');
+      check(`시간 모드 · 갈래 필터 ${f}: 집계·범례(왼쪽)`, G('RMD').kind && G('RMD').kind.kind === f.split('=')[1] && elements['rkLegL']._html.includes('갈래'), ctx.filterKind(f).nonviol ? '위반 아님 문구: ' + elements['rkLegL']._html.includes('위반 아님') : '');
     }
     G('RM.filter="all"'); await ctx.loadRiskMap(false); }
   // 속도 — 집계 함수만(가짜 DOM 이라 그리기는 못 잰다; 실제 브라우저 값은 CHANGES)
@@ -153,6 +190,19 @@ async function followUp(ds) {
   await ctx.openCell(big);
   check('분 모드 칸 상세(브라우저) 배 수 = 창 집계', G('RCELL') && G('RCELL').window && G('RCELL').n_ships === big.n_ships && elements['rkCell']._html.includes('분별'), `칸 (${big.ix},${big.iy}) 배 ${big.n_ships}`);
   check('분 모드 배 점 = 창 안 배', G('RSHIPS').length === W2.ships.length && G('RSHIPS').every(s => typeof s.viol === 'boolean'));
+  // A3 4분류(분 모드) — 창 안 배의 cls 를 요약표 비트에서 따로 세어 대조(판정 비트·정답 비트 OR → 필터 코드 비트와 겹치면 1건↑)
+  { G('RM.judge="xgb"'); G('RM.version="G"'); G('RM.filter="T3"'); ctx.aggWindow();
+    const C = MIN.columns, bits = ctx.filterCodes().reduce((a, c) => a | (1 << MIN.codes.indexOf(c)), 0), lo = ctx.lowerBound(C.minute, G('RWIN').m0), hi = ctx.lowerBound(C.minute, G('RWIN').m1);
+    const J = C['xgb_G'], T = C.truth || null; const per = new Map();
+    for (let i = lo; i < hi; i++) { const mm = C.mmsi[i]; let s = per.get(mm); if (!s) { s = { v: false, t: false }; per.set(mm, s); } if ((J[i] & bits) !== 0) s.v = true; if (T && (T[i] & bits) !== 0) s.t = true; }
+    const hand = { tp: 0, fp: 0, fn: 0, tn: 0, pos: 0, neg: 0 };
+    for (const s of per.values()) hand[T ? (s.v ? (s.t ? 'tp' : 'fp') : (s.t ? 'fn' : 'tn')) : (s.v ? 'pos' : 'neg')]++;
+    const n = ctx.clsCounts(G('RSHIPS')); const keys = T ? ['tp', 'fp', 'fn', 'tn'] : ['pos', 'neg'];
+    check(`4분류 분 모드 ${G('RM.win')}분 창 · XGB G · 필터 T3: 배 점 cls 수 = 요약표에서 따로 센 수`, keys.every(k => n[k] === hand[k]) && per.size === G('RSHIPS').length,
+      keys.map(k => k.toUpperCase() + ' ' + hand[k]).join(' · ') + ` (배 ${per.size})`);
+    ctx.drawRiskMaps();
+    if (T) check('분 모드 범례: 4색 수 · 오른쪽 정답 위반 수', ['tp', 'fp', 'fn', 'tn'].every(k => new RegExp(k.toUpperCase() + ' <b>' + hand[k].toLocaleString('ko-KR') + '</b>').test(elements['rkLegL']._html)) && elements['rkLegR']._html.includes('정답 위반 <b>' + (hand.tp + hand.fn).toLocaleString('ko-KR') + '</b>'));
+    G('RM.judge="rule"'); G('RM.filter="all"'); ctx.aggWindow(); ctx.drawRiskMaps(); }
   check('분 모드 항적(요약표)', ctx.trackFromMinutes(W2.ships[0].mmsi).length > 0);
   // 재생 단추 — 한 번 눌렀다 멈춤
   ctx.togglePlay(); check('재생 단추', G('RPLAY') != null); ctx.stopPlay(); check('재생 멈춤', G('RPLAY') == null);
@@ -181,16 +231,25 @@ async function followUp(ds) {
     const band = elements['rkBand']._html;
     check('데이터 범위 띠', band.includes('구간') && band.includes('위치 조인율') && band.includes('커밋'), band.replace(/<[^>]+>/g, '').slice(0, 120));
     check(ds === 'real' ? '띠: 정답 없음 문구' : '띠: 생성기 RSSI 문구', band.includes(ds === 'real' ? '정답 없음' : '거리+잡음만'));
-    check('범례 왼쪽/오른쪽', elements['rkLegL']._html.includes('진할수록') && elements['rkLegR']._html.includes('판정기'));
+    check('범례 왼쪽(격자·판정기·배 점)/오른쪽(정답)', elements['rkLegL']._html.includes('진할수록') && elements['rkLegL']._html.includes('판정기') && elements['rkLegR']._html.includes('정답'));
+    // A3 조작부: 왼쪽 격자 선택기 하나(없음 + 잡음비 묶음 + 위반 묶음) · 오른쪽 층 선택기 없음 · 왼쪽 판정기에 정답 없음
+    { const c = elements['rkCtl']._html; const judgeSel = (c.match(/왼쪽 판정기 <select[^>]*>([\s\S]*?)<\/select>/) || ['', ''])[1];
+      check('조작부: 왼쪽 격자 묶음(없음·잡음비·위반) · 오른쪽 층 없음 · 왼쪽 판정기에 정답 없음', c.includes('왼쪽 격자') && c.includes('optgroup label="잡음비') && c.includes('optgroup label="위반') && c.includes('value="none"')
+        && !c.includes('오른쪽 층') && !c.includes('왼쪽 층') && judgeSel.includes('value="rule"') && judgeSel.includes('value="knn"') && !judgeSel.includes('value="truth"'),
+        `오탐/미탐 층 ${c.includes('value="fp"') ? '있음' : '없음'}(정답 ${ds === 'ds_015' ? '있음' : '없음'})`);
+      check('조작부: 오탐·미탐 층은 정답 있는 벌에만', (ds === 'ds_015') === c.includes('value="fp"')); }
     check('띠: 코드 15(2026-10-09 재정의)', band.includes('코드 15'));
     if (ds === 'real') check('실해역 배지(대조 불가 · A 경로 미적용 · UNAUTH_CONTROL_MSG)', band.includes('대조 불가') && band.includes('A 경로 미적용') && band.includes('UNAUTH_CONTROL_MSG'));
     check('필터 목록에 속성(갈래) 항목', elements['rkCtl']._html.includes('↳'));
     // 층 전환 — SNR 문턱 미정 문구
-    G(`RM.layerL=${JSON.stringify('snr_low')}`); ctx.drawRiskMaps();
+    ctx.setLayer('snr_low'); await sleep(50);
     check('SNR 문턱 미만 층: 문턱 미정 문구', elements['rkLegL']._html.includes('문턱 미정') || elements['rkLegL']._html.includes('문턱 '), elements['rkLegL']._html.replace(/<[^>]+>/g, '').slice(0, 90));
-    G(`RM.layerL=${JSON.stringify('env_idx')}`); ctx.drawRiskMaps();
+    ctx.setLayer('env_idx'); await sleep(50);
     check('환경 지수 층: X 문턱 표시', elements['rkLegL']._html.includes('X = 4'));
-    G(`RM.layerL=${JSON.stringify('snr_med')}`);
+    check('격자 선택기 → 산점도 x 따라감(setLayer)', G('RM.layerL') === 'env_idx' && G('RM.layerR') === 'viol_rate');
+    ctx.setLayer('viol_rate'); await sleep(50);
+    check('위반 묶음 층(왼쪽 격자 = 위반 비율, 붉은 눈금)', elements['rkLegL']._html.includes('위반 선박 비율') && ctx.layerGroup('viol_rate') === 'R');
+    G(`RM.layer=${JSON.stringify('snr_med')}`); G(`RM.layerL=${JSON.stringify('snr_med')}`);
     // 산점도
     await ctx.loadScatter();
     const sc = elements['rkScatter']._html;
@@ -220,9 +279,9 @@ async function followUp(ds) {
     for (const j of ['xgb', 'knn']) { G(`RM.judge=${JSON.stringify(j)}`); await ctx.loadRiskMap(false); check(`판정기 ${j} 집계`, G('RMD') && G('RMD').judge === j, `${G('RMD').seconds}s`); }
     G(`RM.judge=${JSON.stringify('rule')}`);
     if (ds === 'ds_015') {
-      G(`RM.judge=${JSON.stringify('xgb')}`); G(`RM.layerR=${JSON.stringify('fp')}`); await ctx.loadRiskMap(false); ctx.drawRiskMaps();
-      check('ds_015 오탐 지도 층', G('RMD').cells.some(c => c.fp != null) && elements['rkLegR']._html.includes('오탐'));
-      G(`RM.layerR=${JSON.stringify('viol_rate')}`); G(`RM.judge=${JSON.stringify('rule')}`);
+      G(`RM.judge=${JSON.stringify('xgb')}`); G(`RM.layer=${JSON.stringify('fp')}`); await ctx.loadRiskMap(false); ctx.drawRiskMaps();
+      check('ds_015 오탐 지도 층(왼쪽 격자)', G('RMD').cells.some(c => c.fp != null) && elements['rkLegL']._html.includes('오탐'));
+      G(`RM.layer=${JSON.stringify('snr_med')}`); G(`RM.layerR=${JSON.stringify('viol_rate')}`); G(`RM.judge=${JSON.stringify('rule')}`);
     }
     await followUp(ds);
   }
@@ -236,7 +295,8 @@ async function followUp(ds) {
     if (ds === 'real') check('실해역: 대조 불가 · A 경로 미적용 · 실해역 판정 배지', b.includes('대조 불가') && b.includes('A 경로 미적용') && b.includes('실해역 판정'));
     if (ds === 'real' && model !== 'rule') check('실해역: 룰 일치율·수동 확인 대비', b.includes('일치율') && b.includes('수동 확인 대비'));
     if (ds === 'real') check('실해역: 정답 없음 띠', b.includes('정답 없음'));
-    check('잠정 배지', b.includes('잠정'));
+    // 잠정 배지는 잠정 코드(PROVISIONAL_CODES)가 있을 때만 — 2026-10-27 현재 threats.py 에서 비어 있어 ds_015 는 배지가 없는 것이 맞다
+    { const prov = G('RS').codes.some(c => c.provisional); check(prov ? '잠정 배지' : '잠정 배지 없음(잠정 코드 0)', prov ? b.includes('잠정') : !/pill pending">잠정/.test(b)); }
   }
   console.log(fails ? `\n실패 ${fails}건` : '\n전부 통과');
   process.exit(fails ? 1 : 0);

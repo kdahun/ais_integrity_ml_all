@@ -85,4 +85,4 @@ Write-Host "[run] 군집 조감도는 첫 화면의 🗺 군집 지도 — 투�
 Write-Host "[run] 종료하려면 Ctrl+C"
 Write-Host ""
 
-& $Uvi aisint.apps.console.app:app --app-dir (Join-Path $Repo "src") --port $Port --host 127.0.0.1
+& $Uvi aisint.apps.console.app:app --app-dir (Join-Path $Repo "src") --port $Port --host 0.0.0.0

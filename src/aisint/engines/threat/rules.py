@@ -165,8 +165,8 @@ SLOW_VIOLATION_KINDS = ("CONFIRMED", "TX_WEAK")
 PRIMARY_ORDER = [
     "UNAUTH_CONTROL_MSG", "SLOT_FLOOD", "INTERROGATION_FLOOD",                       # H
     "SPOOF_BASE_STATION", "SPOOF_POSITION_JUMP", "SPOOF_POSITION_RSSI", "SPOOF_STATIC_DATA",
-    "ON_LAND", "CH_ALTERNATION_FAIL",                                              # M (잠정 포함)
-    "SLOT_MAP_VIOLATION", "SLOT_TIMEOUT_BAD",                                      # L ㉠
+    "ON_LAND",                                                                     # M
+    "SLOT_MAP_VIOLATION", "SLOT_TIMEOUT_BAD", "CH_ALTERNATION_FAIL",               # L ㉠ (CH 는 2026-10-12 사용자 확정으로 3→5)
     "REPORT_RATE_FAST", "REPORT_INTERVAL_OFFGRID", "REPORT_RATE_SLOW", "NAV_INPUT_INVALID",   # L ㉡
 ]
 assert sorted(PRIMARY_ORDER) == sorted(CODES)

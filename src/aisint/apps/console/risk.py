@@ -1264,7 +1264,11 @@ def risk_cause(dataset: str, site: int | None, date: str | None, grid: float) ->
 # ── 배 점 · 항적 (시간 모드용 — 분 모드는 브라우저가 요약표에서 만든다) ─────────
 def risk_ships(dataset: str, site: int | None, date: str | None, hour: str | None, judge: str, version: str,
                filt: str | None) -> dict:
-    """선택(날짜·시간대) 안 배마다 마지막 위치 한 점 + 위반 여부·코드·행 수·SNR·잔차·Unknown."""
+    """선택(날짜·시간대) 안 배마다 마지막 위치 한 점 + 위반 여부·코드·행 수·SNR·잔차·Unknown.
+
+    2026-10-27(A3 §1-1): 정답이 있는 벌(has_truth)이면 같은 필터로 정답 `truth`(bool)·`truth_codes` 를 함께 붙이고
+    4분류 `cls`(tp·fp·fn·tn) 를 매긴다 — 단위는 <b>현재 필터 안 · 배 × 선택 창</b>(판정 1건↑ vs 정답 1건↑, 위치 있는 행).
+    실해역(정답 없음)은 truth=None · cls = pos/neg. 📋 표의 행 단위 F1 과 수치가 다른 것이 정상이다."""
     df, meta = load(dataset)
     hod = None if (hour is None or hour == "all") else int(hour)
     cols = _check(df, judge, version, meta)
@@ -1273,6 +1277,7 @@ def risk_ships(dataset: str, site: int | None, date: str | None, hour: str | Non
     if key in _agg_cache:
         return _agg_cache[key]
     t0_ = time.time()
+    has_truth = bool(meta.get("has_truth")) and all(f"y_truth__{c}" in df.columns for c in codes)
     mask = _subset(df, meta, site, date, hod)
     FA = flags_matrix(df, cols, codes, judge, filt)
     order = np.argsort(df.loc[mask, "vsi_time"].to_numpy(), kind="stable")
@@ -1283,19 +1288,38 @@ def risk_ships(dataset: str, site: int | None, date: str | None, hour: str | Non
            "snr_med": ("snr", "median"), "resid_med": ("rssi_resid", "median"), "snr_resid_med": ("snr_resid", "median")}
     for i in range(len(codes)):
         agg[f"f{i}"] = (f"f{i}", "max")
+    if has_truth:
+        # 정답 — 같은 코드 목록·같은 갈래 필터(ktruth_ 는 kind_mask 가 judge="truth" 일 때 truth_<속성> 열을 쓴다)
+        TA = flags_matrix(df, {c: f"y_truth__{c}" for c in codes}, codes, "truth", filt)[mask][order]
+        S = S.assign(**{f"t{i}": TA[:, i] for i in range(len(codes))})
+        for i in range(len(codes)):
+            agg[f"t{i}"] = (f"t{i}", "max")
     if judge == "knn":
         agg["unk"] = (f"knn_unknown_{version}", "mean")
     G = S.groupby("mmsi", sort=False).agg(**agg).reset_index()
     ships = []
+    n_cls = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
     for r in G.itertuples(index=False):
         cl = [codes[i] for i in range(len(codes)) if getattr(r, f"f{i}") > 0]
-        ships.append({"mmsi": int(r.mmsi), "lat": round(float(r.lat), 5), "lon": round(float(r.lon), 5),
-                      "t": str(r.t_last)[11:19], "n_rows": int(r.n_rows), "viol": bool(cl), "codes": cl,
-                      "snr_med": _clean(r.snr_med), "resid_med": _clean(r.resid_med), "snr_resid_med": _clean(r.snr_resid_med),
-                      "unk": _clean(float(r.unk)) if judge == "knn" else None})
+        rec = {"mmsi": int(r.mmsi), "lat": round(float(r.lat), 5), "lon": round(float(r.lon), 5),
+               "t": str(r.t_last)[11:19], "n_rows": int(r.n_rows), "viol": bool(cl), "codes": cl,
+               "snr_med": _clean(r.snr_med), "resid_med": _clean(r.resid_med), "snr_resid_med": _clean(r.snr_resid_med),
+               "unk": _clean(float(r.unk)) if judge == "knn" else None}
+        if has_truth:
+            tl = [codes[i] for i in range(len(codes)) if getattr(r, f"t{i}") > 0]
+            rec["truth"], rec["truth_codes"] = bool(tl), tl
+            rec["cls"] = ("tp" if tl else "fp") if cl else ("fn" if tl else "tn")
+            n_cls[rec["cls"]] += 1
+        else:
+            rec["truth"], rec["truth_codes"], rec["cls"] = None, None, ("pos" if cl else "neg")
+        ships.append(rec)
     res = {"dataset": dataset, "site": site, "date": date or "all", "hour": "all" if hod is None else hod,
            "judge": judge, "version": version, "filter": filt or "all", "ships": ships, "n_ships": len(ships),
-           "n_viol": sum(1 for s in ships if s["viol"]), "seconds": round(time.time() - t0_, 3)}
+           "n_viol": sum(1 for s in ships if s["viol"]), "has_truth": has_truth,
+           "n_truth": sum(1 for s in ships if s["truth"]) if has_truth else None,
+           "n_cls": n_cls if has_truth else None,
+           "unit": "현재 필터 안 · 배 × 선택 창(판정 1건↑ vs 정답 1건↑, 위치 있는 행) — 📋 행 단위 F1 과 다름",
+           "seconds": round(time.time() - t0_, 3)}
     _agg_cache[key] = res
     return res
 

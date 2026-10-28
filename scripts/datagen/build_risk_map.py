@@ -9,6 +9,7 @@
     위치   lat·lon — DB 메시지 표에서 <b>표를 만든 것과 같은 조회</b>(engines/threat/data._build_sql)로
            같은 키(site_id·mmsi·msg_type·vsi_time·vsi_slot·channel)에 붙인다. 위치가 없는 메시지(Msg 5·20·
            질의 등)는 lat·lon 이 비고 `has_pos=False` — 지도에서는 빠지고 표에는 남는다.
+    방향   speed·heading·course — 같은 DB 조회에서 함께(2026-10-27, coast_ui 아이콘 회전). 없음 값(511·360·102.3)은 그대로 둔다.
     세기   rssi·snr·rssi_resid·dist_site_km — ml_table 의 feature 그대로(dist 는 log1p 를 되돌린 km).
     SNR 잔차 snr_resid (2026-10-08 후속 §4(a)) — RSSI 와 같은 방식으로 "거리 대비 SNR 기대값"을 뺀 값.
            `engines/threat/rssi.py` 의 fit_distance_model·residual 을 <b>그대로 호출</b>(인자만 SNR). 적합 행은
@@ -67,7 +68,7 @@ def load_positions(kind: str, since: str | None, until: str | None, site: int) -
         sql = threat_data._build_sql(conn)
         sql = sql.replace("ORDER BY t.mmsi, vsi_time", "")
         df = pd.read_sql(text(f"SELECT q.site_id, q.mmsi, q.msg_type, q.vsi_time, q.vsi_slot, q.channel, "
-                              f"q.sentence_type, q.lat, q.lon, q.vsi_rssi, q.vsi_snr FROM ({sql}) q {win}"),
+                              f"q.sentence_type, q.lat, q.lon, q.vsi_rssi, q.vsi_snr, q.speed, q.heading, q.course FROM ({sql}) q {win}"),
                          conn, params=p)
     eng.dispose()
     df = df[df.sentence_type.fillna("VDM") == "VDM"].drop(columns=["sentence_type"])
@@ -228,6 +229,10 @@ def main() -> int:
         ok &= ~((J["lat"].abs() < 1e-9) & (J["lon"].abs() < 1e-9))
         M["lat"] = J["lat"].where(ok).astype("float32").to_numpy()
         M["lon"] = J["lon"].where(ok).astype("float32").to_numpy()
+        # 선수·침로·속력 (2026-10-27 coast_ui 선박 아이콘 회전용) — DB 값 그대로(AIS 관례: HDG 511·COG 360·SOG 102.3 = 없음).
+        # 화면 쪽이 "없음" 값을 거른다. 위치 없는 행은 NaN.
+        for c in ("speed", "heading", "course"):
+            M[c] = J[c].where(ok).astype("float32").to_numpy() if c in J.columns else np.float32(np.nan)
         matched = J["vsi_rssi"].notna().to_numpy()
         # 조인 검산 — 같은 행이면 RSSI 가 같아야 한다
         rs = (np.abs(J["vsi_rssi"].to_numpy(float) - M["rssi"].to_numpy(float)) < 1e-6) | ~matched

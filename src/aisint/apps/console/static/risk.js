@@ -2,14 +2,21 @@
 // 외부 라이브러리 없음(사내망). 지도는 canvas 에 직접 그린다 — 웹 메르카토르 투영, 배경 타일은
 // 서버가 /api/risk_state 로 알려 준 주소(.env.local AISINT_TILE_URL)에서만 가져오고, 타일이 없으면
 // config/sea_mask.json 의 육지 칸을 회색으로 깐다. 두 지도는 같은 보기(중심·확대)를 공유한다.
+// 2026-10-27(A3, 2026-10-27-risk-map-4color-spec-A3.md §0): 왼쪽 = 모델 판정(격자는 잡음비/위반/없음 중 하나 · 배 점은 정답 대비
+// 4색 TP·FP·FN·TN) · 오른쪽 = 시뮬레이터 정답 배 점만(격자 없음). 판정기·버전은 왼쪽 전용. 오탐·미탐의 단위 = 현재 필터 안 ·
+// 배 × 시간 창(판정 1건↑ vs 정답 1건↑) — 📋 ML 결과의 행 단위 F1 과 수치가 다르다(범례에 명시).
 'use strict';
 const RQ=s=>document.querySelector(s);
 const rfmt=n=>n==null?'–':Number(n).toLocaleString('ko-KR');
 const rpct=v=>v==null?'–':(v*100).toFixed(1)+'%';
 const rnum=(v,d=1)=>v==null?'–':Number(v).toFixed(d);
 let RS=null;                                   // /api/risk_state
-const RM={dataset:'ds_015',site:null,date:'all',grid:1,hour:'all',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
+const RM={dataset:'ds_015',site:null,date:'all',grid:1,hour:'all',layer:'snr_med',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
   mode:'hour',win:10,minute:null,ships:true,alpha:0.55,selShip:null,causeX:'site_ships'};   // 후속: 시간/분 모드·창(분)·분 번호·배 점·칸 진하기·선택 배·원인 x
+// RM.layer = 왼쪽 지도 격자 층('none' | 잡음비 층 | 위반 층, A3 §0-①). RM.layerL/RM.layerR 는 산점도의 x(잡음비 층)·y(위반 층) —
+// 격자 선택기에서 잡음비 층을 고르면 x 가, 위반 층을 고르면 y 가 따라 바뀐다(산점도 머리에서 따로 바꿀 수도 있다).
+const SHIP_COLORS={tp:'#e34948',fp:'#f59e0b',fn:'#8b5cf6',pos:'#e34948'};   // A3 §2-7: TP 빨강 · FP 주황 · FN 보라 · TN/정상 = 검정(밝은 테마)/흰(어두운 테마)
+const CLS_LABEL={tp:'맞게 잡음(TP)',fp:'오탐(FP)',fn:'미탐(FN)',tn:'맞게 정상(TN)',pos:'위반',neg:'정상'};
 let RMD=null, RSC=null, RCELL=null;            // 칸 집계 · 산점도 · 칸 상세
 let RSEL=null;                                 // 산점도 영역 선택 {cells:Set('ix,iy'), hours:Set}
 let RHOV=null;                                 // 마우스 올린 칸 'ix,iy'
@@ -32,9 +39,12 @@ let RTD=null;
 {const q=new URLSearchParams((location.hash.split('?')[1])||'');const d=q.get('dataset');if(d){RM.dataset=d;}
   // 후속: 주소로 처음 상태를 줄 수 있다(스크린샷·검사용) — mode=min&win=10&minute=600&ships=0&alpha=0.55&layer_l=snr_resid_med&judge=knn
   if(q.get('mode'))RM.mode=q.get('mode')==='min'?'min':'hour'; if(q.get('win'))RM.win=+q.get('win'); if(q.get('minute'))RM.minute=+q.get('minute');
-  if(q.get('ships')!=null)RM.ships=q.get('ships')!=='0'; if(q.get('alpha'))RM.alpha=+q.get('alpha'); if(q.get('layer_l'))RM.layerL=q.get('layer_l');
-  if(q.get('layer_r'))RM.layerR=q.get('layer_r'); if(q.get('judge'))RM.judge=q.get('judge'); if(q.get('grid'))RM.grid=+q.get('grid');
+  if(q.get('ships')!=null)RM.ships=q.get('ships')!=='0'; if(q.get('alpha'))RM.alpha=+q.get('alpha');
+  // layer = 왼쪽 격자 층(none|잡음비|위반). 옛 주소의 layer_l / layer_r 도 받는다(layer_l → 격자 층, layer_r → 산점도 y). 모르는 값은 showRisk 가 기본값으로
+  if(q.get('layer'))RM.layer=q.get('layer'); if(q.get('layer_l')){RM.layerL=q.get('layer_l');if(!q.get('layer'))RM.layer=q.get('layer_l');}
+  if(q.get('layer_r'))RM.layerR=q.get('layer_r'); if(q.get('judge'))RM.judge=q.get('judge'); if(q.get('version'))RM.version=q.get('version'); if(q.get('filter'))RM.filter=q.get('filter'); if(q.get('grid'))RM.grid=+q.get('grid');
   if(q.get('hour'))RM.hour=q.get('hour'); if(q.get('mmsi'))RM.selShip=+q.get('mmsi'); if(q.get('sweep'))RM.sweep=+q.get('sweep');   // sweep=N: 분 모드 진입 뒤 슬라이더를 N번 옮겨 다시 그리기 시간을 띠에 남긴다(헤드리스 측정용)
+  if(q.get('shot')==='png')RM.shot='png';   // shot=png: 다 그린 뒤 "지도 두 장 PNG" 결과를 내려받지 않고 화면 맨 위에 붙인다(헤드리스 캡처용, A3 §3-15)
   else{try{const a=localStorage.getItem(ALPHA_KEY);if(a!=null&&isFinite(+a))RM.alpha=Math.min(0.9,Math.max(0.2,+a));}catch(e){}}}
 
 async function rget(url){
@@ -78,14 +88,21 @@ function layerDomain(cells,key){
   return [vals[Math.floor(vals.length*0.05)],vals[Math.floor(vals.length*0.95)]];
 }
 function curCells(){return RM.mode==='min'&&RWIN?RWIN.cells:(RMD?RMD.cells:[]);}            // 지금 그리는 칸 목록(시간 모드 = 서버, 분 모드 = 브라우저 창 집계)
-function sideCells(side){return (side==='L'&&RM.layerL==='pos_effect'&&RMD)?RMD.pos_cells:curCells();}  // 위치 효과 층은 전체 기간 고정 칸
-function cellColor(c,key,side,dom){
+// 층 묶음(A3 §0-①): 'L' = 잡음비(수신 상태, 파란 눈금) · 'R' = 위반(붉은 눈금) · null = 없음. 눈금 색은 묶음을 따른다(지도 쪽이 아니라).
+function layerGroup(key){return key&&RS.layers_l[key]?'L':(key&&RS.layers_r[key]?'R':null);}
+function layerInfo(key){return RS.layers_l[key]||RS.layers_r[key]||null;}
+function sideCells(side){if(side==='R')return [];const key=RM.layer;if(!layerGroup(key))return [];return (key==='pos_effect'&&RMD)?RMD.pos_cells:curCells();}  // 오른쪽은 격자 없음 · 위치 효과 층은 전체 기간 고정 칸
+function cellColor(c,key,grp,dom){
   if(c.thin)return null;
   const v=c[key];if(v==null||!dom)return null;
   let t=(v-dom[0])/((dom[1]-dom[0])||1);t=Math.max(0,Math.min(1,t));
-  if(side==='L'&&!RS.layers_l[key].higher_is_worse)t=1-t;   // SNR·잔차: 낮을수록 나쁨 → 진하게
-  return lerpColor(SCALE[side][0],SCALE[side][1],t);
+  if(grp==='L'&&!RS.layers_l[key].higher_is_worse)t=1-t;   // SNR·잔차: 낮을수록 나쁨 → 진하게
+  return lerpColor(SCALE[grp][0],SCALE[grp][1],t);
 }
+// 배 점 4분류(A3 §1-3): 판정 viol × 정답 truth → tp/fp/fn/tn. 정답 없는 벌(truth==null)은 pos/neg(2색 유지)
+function shipClass(viol,truth){if(truth==null)return viol?'pos':'neg';return viol?(truth?'tp':'fp'):(truth?'fn':'tn');}
+function shipColor(cls,dk){return SHIP_COLORS[cls]||(dk?'#ffffff':'#000000');}
+function clsCounts(ships){const n={tp:0,fp:0,fn:0,tn:0,pos:0,neg:0};for(const s of (ships||[]))n[s.cls]=(n[s.cls]||0)+1;return n;}
 
 // ── 탭 진입 ─────────────────────────────────────────────────────────
 async function showRisk(){
@@ -93,18 +110,25 @@ async function showRisk(){
   catch(e){RQ('#detail').innerHTML=`<p class="hint">위험 해역 상태를 읽지 못했습니다: ${e.message}</p>`;return;}
   const ds=RS.datasets[RM.dataset];
   if(ds&&ds.ready&&ds.sites&&RM.site==null)RM.site=ds.sites[0];
-  RQ('#detail').innerHTML=`<h2>🌊 위험 해역 — 수신 상태 지도와 위반 지도를 나란히</h2>
-    <p class="hint">왼쪽은 <b>수신 상태</b>(SNR·RSSI 잔차), 오른쪽은 <b>위반</b>(룰·XGBoost·kNN 판정). 같은 격자·같은 보기이고, 칸에 마우스를 올리면 양쪽 같은 칸이 강조됩니다.
-    <b>집계는 배 단위</b> — 칸×시간대마다 "그 칸에 있었던 서로 다른 배 수"가 분모이고, 배 ${RS.settings.min_ships}척 미만 칸은 회색(표본 부족). 드래그=이동 · 휠=확대/축소 · 더블클릭=전체 보기 · 칸 클릭=상세.</p>
+  // 옛 값 호환(A3 §2-5): 판정기 '정답지'는 왼쪽 선택지에서 뺐다(오른쪽이 정답 고정) · 모르는 층 이름은 기본값으로 · 정답 없는 벌에서 오탐/미탐 층은 못 고른다
+  if(!RS.judges[RM.judge]||RM.judge==='truth')RM.judge='rule';
+  if(RM.layer!=='none'&&!layerGroup(RM.layer))RM.layer='snr_med';
+  if(!RS.layers_l[RM.layerL])RM.layerL='snr_med'; if(!RS.layers_r[RM.layerR])RM.layerR='viol_rate';
+  if(ds&&!ds.has_truth){if(['fp','fn'].includes(RM.layer))RM.layer='viol_rate';if(['fp','fn'].includes(RM.layerR))RM.layerR='viol_rate';}
+  RQ('#detail').innerHTML=`<h2>🌊 위험 해역 — 왼쪽 모델 판정(정답 대비 4색) · 오른쪽 시뮬레이터 정답</h2>
+    <p class="hint"><b>왼쪽</b>은 고른 판정기(룰·XGBoost·kNN)의 결과 — 격자는 <b>잡음비(수신 상태) / 위반 / 없음</b> 중 하나, 배 점은 정답과 견준 <b>4색</b>(맞게 잡음 빨강 · 오탐 주황 · 미탐 보라 · 맞게 정상 검정/흰).
+    <b>오른쪽</b>은 시뮬레이터 <b>정답</b> 배 점만(격자 없음 — 정답 위반 빨강 · 정상 검정/흰). 두 지도는 같은 보기(이동·확대 연동)이고 배를 클릭하면 양쪽에서 같은 배가 선택됩니다(항적 + 아래 표 거르기).
+    <b>격자 집계는 배 단위</b> — 칸×시간대마다 "그 칸에 있었던 서로 다른 배 수"가 분모이고, 배 ${RS.settings.min_ships}척 미만 칸은 회색(표본 부족). 드래그=이동 · 휠=확대/축소 · 더블클릭=전체 보기 · 왼쪽 칸 클릭=상세.
+    <b>오탐·미탐의 단위</b> = 현재 필터(위협/코드/갈래) 안 · 배 × 시간 창(판정 1건 이상 vs 정답 1건 이상) — 📋 ML 결과 표의 행 단위 F1 과 수치가 다릅니다.</p>
     <div id="rkCtl"></div><div id="rkBand"></div>
     <div class="rmaps">
-      <div class="rmap"><div class="rmhead"><b>수신 상태</b> <span id="rkLegL" class="hint"></span></div><canvas id="rkCvL"></canvas></div>
-      <div class="rmap"><div class="rmhead"><b>위반</b> <span id="rkLegR" class="hint"></span></div><canvas id="rkCvR"></canvas></div>
+      <div class="rmap"><div class="rmhead"><b>모델 판정</b> <span id="rkLegL" class="hint"></span></div><canvas id="rkCvL"></canvas></div>
+      <div class="rmap"><div class="rmhead"><b>정답(시뮬레이터)</b> <span id="rkLegR" class="hint"></span></div><canvas id="rkCvR"></canvas></div>
     </div>
     <div id="rkHover" class="hint" style="min-height:1.4em;margin:4px 0"></div>
-    <div class="btnrow"><button class="mapbtn" onclick="exportMapsPng()">🖼 지도 두 장 PNG</button><button class="mapbtn" onclick="exportCellsCsv()">⬇ 칸 집계 CSV</button><button class="mapbtn" onclick="exportScatterPng()">🖼 산점도 PNG</button></div>
+    <div class="btnrow"><button class="mapbtn" onclick="exportMapsPng()">🖼 지도 두 장 PNG</button><button class="mapbtn" onclick="exportCellsCsv()">⬇ 칸 집계 CSV(왼쪽 칸)</button><button class="mapbtn" onclick="exportScatterPng()">🖼 산점도 PNG</button></div>
     <div class="rbelow">
-      <div class="rsc"><h3>칸×시간대 산점도 <span class="hint">(점 = 칸×시간대 · x = 수신 상태 층 · y = 위반 층 · 영역 드래그 = 그 칸들 강조 + 아래 표 필터 · 분 모드에서는 점 = 창 안 칸)</span></h3><div id="rkScatter"></div></div>
+      <div class="rsc"><h3>칸×시간대 산점도 <span class="hint">(점 = 칸×시간대 · x = 잡음비 층 · y = 위반 층(왼쪽 판정기 기준) · 영역 드래그 = 그 칸들 강조 + 아래 표 필터 · 분 모드에서는 점 = 창 안 칸)</span></h3><div id="rkScatter"></div></div>
       <div class="rcell"><h3>칸 상세 <span class="hint">(지도에서 칸을 클릭)</span></h3><div id="rkCell"><p class="hint">칸을 클릭하면 시간별 SNR·배 수, 잔차 분포, 코드별 위반 배 수, 배 목록이 나옵니다.</p></div></div>
       <div class="rcause"><h3>원인 나누기 — 위치 탓인가, 혼잡 탓인가 <span class="hint">(배×분 단위 · r2 = SNR 잔차 − 위치 효과 · x = 그 분의 배 수)</span></h3><div id="rkCause"><p class="hint">불러오는 중…</p></div></div>
     </div>
@@ -116,10 +140,11 @@ async function showRisk(){
     return;}
   initMaps();
   await loadRiskMap(true);
-  if(RM.mode==='min'){await enterMinuteMode(true);}else{loadShips();}
+  if(RM.mode==='min'){await enterMinuteMode(true);}else{await loadShips();}
   loadScatter();
   loadRiskTable();
   loadCause();
+  if(RM.shot==='png')exportMapsPng();
 }
 
 function renderRiskControls(){
@@ -128,9 +153,12 @@ function renderRiskControls(){
   const sites=(ds.sites||[1]).map(s=>`<option value="${s}" ${s===RM.site?'selected':''}>${s}</option>`).join('');
   const dates=['all',...(ds.days||[])].map(d=>`<option value="${d}" ${d===RM.date?'selected':''}>${d==='all'?'전체':d}</option>`).join('');
   const grids=RS.settings.grids_km.map(g=>`<option value="${g}" ${g===RM.grid?'selected':''}>${g} km</option>`).join('');
-  const lL=Object.entries(RS.layers_l).map(([k,v])=>`<option value="${k}" ${k===RM.layerL?'selected':''}>${v.label}</option>`).join('');
-  const lR=Object.entries(RS.layers_r).filter(([k])=>ds.has_truth||!['fp','fn'].includes(k)).map(([k,v])=>`<option value="${k}" ${k===RM.layerR?'selected':''}>${v.label}</option>`).join('');
-  const judges=Object.entries(RS.judges).filter(([k])=>ds.has_truth||k!=='truth').map(([k,v])=>`<option value="${k}" ${k===RM.judge?'selected':''}>${v}</option>`).join('');
+  // 왼쪽 격자 선택기 하나(A3 §2-5): 없음 · <optgroup 잡음비(수신 상태)> 6층 · <optgroup 위반> 5층(오탐·미탐은 정답 있을 때만)
+  const lOpt=([k,v])=>`<option value="${k}" ${k===RM.layer?'selected':''}>${v.label}</option>`;
+  const layerSel=`<option value="none" ${RM.layer==='none'?'selected':''}>없음 (배 점만)</option>`
+    +`<optgroup label="잡음비(수신 상태)">${Object.entries(RS.layers_l).map(lOpt).join('')}</optgroup>`
+    +`<optgroup label="위반 (왼쪽 판정기 기준)">${Object.entries(RS.layers_r).filter(([k])=>ds.has_truth||!['fp','fn'].includes(k)).map(lOpt).join('')}</optgroup>`;
+  const judges=Object.entries(RS.judges).filter(([k])=>k!=='truth').map(([k,v])=>`<option value="${k}" ${k===RM.judge?'selected':''}>${v}</option>`).join('');   // 정답지는 오른쪽 고정 — 선택지에서 뺌
   const filt=[['all','전체'],...RS.threats.filter(t=>t.codes.length).map(t=>['T'+t.rank,`위협 ${t.rank} ${t.title} (${t.impact})`]),...RS.codes.flatMap(c=>[[c.code,c.code+(c.provisional?' ·잠정':'')],...kindOptions(c.code)])]
     .map(([k,l])=>`<option value="${k}" ${k===RM.filter?'selected':''}>${l}</option>`).join('');
   const hourOpts=['all',...Array.from({length:24},(_,i)=>i)].map(h=>`<option value="${h}" ${String(h)===String(RM.hour)?'selected':''}>${h==='all'?'전체 합산':String(h).padStart(2,'0')+'시'}</option>`).join('');
@@ -146,14 +174,15 @@ function renderRiskControls(){
     <button class="mapbtn" id="rkPlay" style="padding:1px 8px;font-size:12px" onclick="togglePlay()">${RPLAY?'⏸ 멈춤':'▶ 재생(1분/초)'}</button>`}
     <label title="칸 채우기 불투명도 — 이 PC 에 기억">칸 진하기 <input type="range" min="0.2" max="0.9" step="0.01" value="${RM.alpha}" oninput="setAlpha(this.value)" style="vertical-align:middle;width:90px"> <span id="rkAlphaV">${RM.alpha.toFixed(2)}</span></label>
     <label><input type="checkbox" ${RM.ships?'checked':''} onchange="RM.ships=this.checked;drawRiskMaps()"> 배 표시</label>
-    <label>왼쪽 층 <select onchange="RM.layerL=this.value;drawRiskMaps();loadScatter()">${lL}</select></label>
-    <label>오른쪽 층 <select onchange="RM.layerR=this.value;drawRiskMaps();loadScatter()">${lR}</select></label>
-    <label>판정기 <select onchange="RM.judge=this.value;reloadRisk()">${judges}</select></label>
-    <label>버전 <select onchange="RM.version=this.value;reloadRisk()"><option ${RM.version==='G'?'selected':''}>G</option><option ${RM.version==='R'?'selected':''}>R</option></select></label>
+    <label title="왼쪽 지도의 격자 — 잡음비(수신 상태) 묶음 · 위반 묶음(왼쪽 판정기·버전·필터로 집계) · 없음(육지·배 점만)">왼쪽 격자 <select onchange="setLayer(this.value)">${layerSel}</select></label>
+    <label title="왼쪽 지도 전용 — 오른쪽은 정답 고정">왼쪽 판정기 <select onchange="RM.judge=this.value;renderRiskControls();reloadRisk()">${judges}</select></label>
+    <label title="왼쪽 판정기의 모델 버전(G 정답 학습 · R 룰 학습). 룰은 버전 없음">버전 <select onchange="RM.version=this.value;reloadRisk()" ${RM.judge==='rule'?'disabled':''}><option ${RM.version==='G'?'selected':''}>G</option><option ${RM.version==='R'?'selected':''}>R</option></select></label>
     <label>필터 <select onchange="RM.filter=this.value;reloadRisk()">${filt}</select></label>
   </div>`;
 }
 function setHour(v){RM.hour=(+v<0)?'all':String(+v);const s=RQ('#rkHourSel');if(s)s.value=RM.hour;loadRiskMap(false);loadShips();}
+// 왼쪽 격자 층 바꾸기 — 잡음비 층이면 산점도 x, 위반 층이면 산점도 y 도 따라간다(A3 §2-6)
+function setLayer(k){RM.layer=k;const g=layerGroup(k);if(g==='L')RM.layerL=k;if(g==='R')RM.layerR=k;drawRiskMaps();loadScatter();}
 async function reloadRisk(){await loadRiskMap(false);if(RM.mode==='min'){await enterMinuteMode(false);}else{loadShips();}loadScatter();loadRiskTable();loadCause();}
 function setAlpha(v){RM.alpha=Math.min(0.9,Math.max(0.2,+v));const e=RQ('#rkAlphaV');if(e)e.textContent=RM.alpha.toFixed(2);try{localStorage.setItem(ALPHA_KEY,String(RM.alpha));}catch(e){}drawRiskMaps();}
 
@@ -165,7 +194,7 @@ function realBadges(codes){const m=RMD&&RMD.meta;if(!m||!m.real)return '';let s=
   return s;}
 function riskBand(){
   const m=RMD.meta, st=RMD.settings, ds=RS.datasets[RM.dataset];
-  const note=m.real?`<b>정답 없음 — 룰/ML 판정만.</b>`:`<b>생성기 RSSI·SNR 은 거리+잡음만 — 수신 상태 지도가 평평한 것이 정상.</b>`;
+  const note=m.real?`<b>정답 없음 — 룰/ML 판정만(오른쪽 정답 지도 없음 · 왼쪽 배 점 2색).</b>`:`<b>생성기 RSSI·SNR 은 거리+잡음만 — 잡음비 격자가 평평한 것이 정상.</b>`;
   const tiles=tilesOn()?` · 타일 ${tileUrl().split('/styles/')[1]||tileUrl()}`:' · <span style="color:var(--no)">타일 서버 없음 — 육지 격자만 회색</span>';
   RQ('#rkBand').innerHTML=`<div class="band">${note} 데이터 <b>${RMD.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 수신소 ${RM.site} · 행 ${rfmt(m.rows)}(위치 있는 행 ${rfmt(m.rows_with_pos)}) · 선박 ${rfmt(m.n_mmsi)}척(위치 ${rfmt(m.mmsi_with_pos)}) · 위치 조인율 ${rpct(m.latlon_rate_all)} (위치 메시지 ${rpct(m.latlon_rate_pos)})<br>
     표 만든 시각 ${m.created} · 커밋 ${m.commit||'?'} · 예측 G ${m.preds&&m.preds.G?m.preds.G.created:'없음'} / R ${m.preds&&m.preds.R?m.preds.R.created:'없음'}${tiles} · <b>${m.code_scheme||'코드 '+(m.n_codes||'?')}</b>${m.real?realBadges(RS.codes.map(c=>c.code)):''}<br>
@@ -190,7 +219,7 @@ function initMaps(){
       if(drag){const dx=p[0]-drag[0],dy=p[1]-drag[1];if(Math.hypot(dx,dy)>2)moved=true;
         VIEW.lon=x2lon(lon2x(VIEW.lon,VIEW.z)-dx,VIEW.z);VIEW.lat=y2lat(lat2y(VIEW.lat,VIEW.z)-dy,VIEW.z);drag=p;drawRiskMaps();return;}
       const sh=shipAt(p,M);const sk=sh?sh.mmsi:null;
-      const c=cellAt(p,M);const key=c?c.ix+','+c.iy:null;
+      const c=side==='L'?cellAt(p,M):null;const key=c?c.ix+','+c.iy:null;     // 오른쪽은 격자가 없다 — 칸 hover·클릭 없음, 배는 양쪽 같게(A3 §2-8)
       if(key!==RHOV||sk!==RHOVS){RHOV=key;RHOVS=sk;drawRiskMaps();if(sh)hoverShip(sh);else hoverText(c);}};
     cv.onmouseleave=()=>{drag=null;if(RHOV||RHOVS){RHOV=null;RHOVS=null;drawRiskMaps();hoverText(null);}};
     cv.onmouseup=()=>{drag=null;};
@@ -198,7 +227,7 @@ function initMaps(){
       VIEW.z=nz;const q=toScreen(g[0],g[1],M);
       VIEW.lon=x2lon(lon2x(VIEW.lon,nz)+(q[0]-p[0]),nz);VIEW.lat=y2lat(lat2y(VIEW.lat,nz)+(q[1]-p[1]),nz);drawRiskMaps();};
     cv.ondblclick=()=>{fitBounds(RMD&&(denseBounds(RMD)||RMD.bounds),M);drawRiskMaps();};
-    cv.onclick=e=>{if(moved)return;const p=pos(e);const sh=shipAt(p,M);if(sh){selectShip(sh.mmsi);return;}const c=cellAt(p,M);if(c)openCell(c);};
+    cv.onclick=e=>{if(moved)return;const p=pos(e);const sh=shipAt(p,M);if(sh){selectShip(sh.mmsi);return;}if(side!=='L')return;const c=cellAt(p,M);if(c)openCell(c);};
   }
 }
 function cellRect(c,M){
@@ -206,7 +235,7 @@ function cellRect(c,M){
   const a=toScreen(lat1,lon0,M),b=toScreen(lat0,lon1,M);return [a[0],a[1],b[0]-a[0],b[1]-a[1]];
 }
 function cellAt(p,M){
-  if(!RMD)return null;const g=RMD.grid,[lat,lon]=toGeo(p[0],p[1],M);
+  if(!RMD||(M&&M.side==='R')||RM.layer==='none')return null;const g=RMD.grid,[lat,lon]=toGeo(p[0],p[1],M);
   const ix=Math.floor((lon-g.lon0)/g.dlon),iy=Math.floor((lat-g.lat0)/g.dlat);
   return curCells().find(c=>c.ix===ix&&c.iy===iy)||null;
 }
@@ -217,7 +246,10 @@ function shipAt(p,M){                           // 반지름 6 px 안의 가장 
 }
 function hoverShip(s){
   const el=RQ('#rkHover');if(!el)return;
-  el.innerHTML=`배 <b>${s.mmsi}</b>${s.viol?' <span style="color:var(--pos)">위반</span>':' 정상'}${s.unk?' · <span class="hint">kNN Unknown</span>':''} · 코드 ${s.codes.join(', ')||'—'} · ${RM.mode==='min'?'창 안':'선택 안'} 행 ${rfmt(s.n_rows)} · SNR 중앙 ${rnum(s.snr_med,1)} dB · RSSI 잔차 ${rnum(s.resid_med,1)} · SNR 잔차 ${rnum(s.snr_resid_med,1)} · 마지막 ${s.t||''} <span class="hint">(클릭 = 표 거르기 + 항적)</span>`;
+  // A3 §2-10: 판정·정답·분류를 함께. 정답 없는 벌은 판정만
+  const cls=s.cls||shipClass(s.viol,s.truth),col=SHIP_COLORS[cls]||null;
+  const truthPart=s.truth==null?'':` · 정답 ${s.truth?'<span style="color:var(--pos)">위반</span>':'정상'}${s.truth_codes&&s.truth_codes.length?' ('+s.truth_codes.join(', ')+')':''} · 분류 <b style="${col?'color:'+col:''}">${CLS_LABEL[cls]}</b>`;
+  el.innerHTML=`배 <b>${s.mmsi}</b> · ${RS.judges[RM.judge]}${RM.judge==='rule'?'':' '+RM.version} 판정 ${s.viol?'<span style="color:var(--pos)">위반</span>':'정상'}${s.unk?' <span class="hint">(kNN Unknown)</span>':''} · 코드 ${s.codes.join(', ')||'—'}${truthPart} · ${RM.mode==='min'?'창 안':'선택 안'} 행 ${rfmt(s.n_rows)} · SNR 중앙 ${rnum(s.snr_med,1)} dB · RSSI 잔차 ${rnum(s.resid_med,1)} · SNR 잔차 ${rnum(s.snr_resid_med,1)} · 마지막 ${s.t||''} <span class="hint">(클릭 = 표 거르기 + 항적)</span>`;
 }
 async function selectShip(m){
   RM.selShip=m;filterTableByMmsi(m);
@@ -229,10 +261,12 @@ function clearShip(){RM.selShip=null;RTRACK=null;RT.mmsi=null;drawRiskMaps();loa
 function hoverText(c){
   const el=RQ('#rkHover');if(!el)return;
   if(!c){el.textContent='';return;}
-  const L=RS.layers_l[RM.layerL],R=RS.layers_r[RM.layerR];
+  const LY=layerInfo(RM.layer),L=RS.layers_l[RM.layerL],R=RS.layers_r[RM.layerR];
   const pe=posEffectOf(c.ix,c.iy);
   const v=(k,u)=>k==='pos_effect'?rnum(pe,2)+' dB':(u==='%'?rpct(c[k]):rnum(c[k],2)+(u?' '+u:''));
-  el.innerHTML=`칸 (${c.ix},${c.iy}) · 배 <b>${c.n_ships}</b>척${c.thin?' <span style="color:var(--no)">표본 부족</span>':''} · 행 ${rfmt(c.n_rows)} · ${L.label} <b>${v(RM.layerL,L.unit)}</b> · ${R.label} <b>${v(RM.layerR,R.unit)}</b>${RM.layerL!=='pos_effect'&&pe!=null?` · 위치 효과 ${rnum(pe,2)} dB`:''}`
+  const main=LY?`${LY.label} <b>${v(RM.layer,LY.unit)}</b>`:'';
+  const others=[RM.layer!==RM.layerL?`${L.label} ${v(RM.layerL,L.unit)}`:'',RM.layer!==RM.layerR?`${R.label} ${v(RM.layerR,R.unit)}`:''].filter(Boolean).join(' · ');
+  el.innerHTML=`칸 (${c.ix},${c.iy}) · 배 <b>${c.n_ships}</b>척${c.thin?' <span style="color:var(--no)">표본 부족</span>':''} · 행 ${rfmt(c.n_rows)} · ${main}${others?' · '+others:''}${RM.layer!=='pos_effect'&&pe!=null?` · 위치 효과 ${rnum(pe,2)} dB`:''}`
     +(c.truth_rate!=null?` · 정답 위반 배 비율 ${rpct(c.truth_rate)}`:'')+(c.unknown!=null?` · Unknown ${rpct(c.unknown)}`:'');
 }
 // 테마별 타일 — 다크는 AISINT_TILE_URL(dark-matter), 라이트는 AISINT_TILE_URL_LIGHT(positron)가 있고 살아 있으면 그것
@@ -268,23 +302,28 @@ function drawBackground(M){
     ctx.fillStyle=css.color;ctx.font='12px sans-serif';ctx.fillText('타일 서버 없음 — 육지 격자(회색)만 표시',8,H-8);
   }
 }
+function hasTruth(){return !!(RMD&&RMD.meta&&RMD.meta.has_truth);}
+function judgeLabel(){return `${RS.judges[RM.judge]}${RM.judge==='rule'?'':' '+RM.version}`;}
 function drawRiskMaps(){
   if(!RMD||!MAPS.L)return;
-  const css=getComputedStyle(document.body);
-  for(const side of ['L','R']){
-    const M=MAPS[side],ctx=M.ctx,key=side==='L'?RM.layerL:RM.layerR;
-    const cells=sideCells(side);
-    const dom=layerDomain(cells,key);
+  const css=getComputedStyle(document.body),dk=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const normalCol=dk?'#fff':'#000',truthOk=hasTruth();
+  const sw=(bg,extra='')=>`<span class="rsw" style="background:${bg};border-radius:50%${extra}"></span>`;
+  const selPart=RM.selShip?` · 선택 배 <b>${RM.selShip}</b> <a href="#" onclick="gotoTable();return false" title="아래 표가 이 배로 걸러져 있습니다">↓ 표</a> <a href="#" onclick="clearShip();return false">×</a>`:'';
+  const n=clsCounts(RSHIPS);
+  const unitNote=`<b>오탐·미탐 = 현재 필터 안 · 배 × ${RM.mode==='min'?RM.win+'분 창':(RM.hour==='all'?'선택 창(전체 합산)':'1h 시간대')}</b>(판정 1건↑ vs 정답 1건↑) — 📋 행 단위 F1 과 다름`;
+  // ── 왼쪽: 격자(고른 층) + 모델 판정 배 점 4색 ──
+  {
+    const M=MAPS.L,ctx=M.ctx,key=RM.layer,grp=layerGroup(key),cells=sideCells('L');
+    const dom=grp?layerDomain(cells,key):null;
     drawBackground(M);
     for(const c of cells){const [x,y,w,h]=cellRect(c,M);if(x+w<0||y+h<0||x>M.W||y>M.H)continue;
-      const col=cellColor(c,key,side,dom);
+      const col=cellColor(c,key,grp,dom);
       ctx.fillStyle=col||'rgb(128,128,128)';ctx.globalAlpha=col?RM.alpha:THIN_ALPHA;ctx.fillRect(x,y,w,h);ctx.globalAlpha=1;
       if(RSEL&&RSEL.cells.has(c.ix+','+c.iy)){ctx.strokeStyle='#2a78d6';ctx.lineWidth=2;ctx.strokeRect(x+1,y+1,w-2,h-2);}
       if(RHOV===c.ix+','+c.iy){ctx.strokeStyle=css.color;ctx.lineWidth=2.5;ctx.strokeRect(x,y,w,h);}}
     drawShips(M);
-    // 수신소 표시
-    const sc=M.W/2;ctx.fillStyle=css.color;ctx.font='11px sans-serif';
-    const legend=RQ('#rkLeg'+side),LY=side==='L'?RS.layers_l[key]:RS.layers_r[key];
+    const legend=RQ('#rkLegL'),LY=layerInfo(key);
     if(legend){
       let extra='';
       if(key==='snr_low')extra=` — ${RS.settings.snr_note}`;
@@ -292,14 +331,31 @@ function drawRiskMaps(){
       if(key==='impact')extra=' — 임시 가중치 H=3·M=2·L=1';
       if(key==='unknown'&&RM.judge!=='knn')extra=' — kNN 판정기일 때만';
       if(key==='pos_effect')extra=` — <b>전체 기간 고정</b>(창을 움직여도 안 변함) · 배 ${RMD.pos_effect_n_ships}척`;
-      if(RM.mode==='min'&&key!=='pos_effect')extra+=' · <b>분 모드 = 배별 분 중앙값의 중앙값</b>';
-      const K=filterKind();if(K&&side==='R')extra+=` · 갈래 <b>${K.attr}=${kindLabel(K.code,K.kind)}</b>${K.nonviol?' (<b>위반 아님</b> — 환경 지표·판정 불가. 위반 색이 아니라 "해당 갈래 배 비율")':''}`;
-      if(side==='R')extra+=realBadges(filterCodes());
-      legend.innerHTML=`${LY.label} (${LY.desc})${extra} · 판정기 ${RS.judges[RM.judge]} ${RM.version} ${RM.filter!=='all'?'· 필터 '+RM.filter:''} · 진하기 ${RM.alpha.toFixed(2)}<br>`
-        +(dom?`<span class="rsw" style="background:${lerpColor(SCALE[side][0],SCALE[side][1],0)}"></span>${LY.unit==='%'?rpct(side==='L'&&!LY.higher_is_worse?dom[1]:dom[0]):rnum(side==='L'&&!LY.higher_is_worse?dom[1]:dom[0],1)+' '+LY.unit}
-            → <span class="rsw" style="background:${lerpColor(SCALE[side][0],SCALE[side][1],1)}"></span>${LY.unit==='%'?rpct(side==='L'&&!LY.higher_is_worse?dom[0]:dom[1]):rnum(side==='L'&&!LY.higher_is_worse?dom[0]:dom[1],1)+' '+LY.unit} (진할수록 나쁨)`:'값 없음')
-        +` · <span class="rsw" style="background:rgba(128,128,128,.45)"></span>표본 부족(배 &lt; ${RS.settings.min_ships})`
-        +(RM.ships?` · 배 점: <span class="rsw" style="background:#e34948;border-radius:50%"></span>위반 <span class="rsw" style="background:${window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'#fff':'#000'};border-radius:50%"></span>정상 <span class="rsw" style="border:2px solid #999;border-radius:50%;width:8px;height:8px"></span>kNN Unknown${RM.selShip?` · 선택 배 <b>${RM.selShip}</b> <a href="#" onclick="gotoTable();return false" title="아래 표가 이 배로 걸러져 있습니다">↓ 표</a> <a href="#" onclick="clearShip();return false">×</a>`:''}`:'');
+      if(RM.mode==='min'&&grp&&key!=='pos_effect')extra+=' · <b>분 모드 = 배별 분 중앙값의 중앙값</b>';
+      const K=filterKind();if(K)extra+=` · 갈래 <b>${K.attr}=${kindLabel(K.code,K.kind)}</b>${K.nonviol?' (<b>위반 아님</b> — 환경 지표·판정 불가. 위반 색이 아니라 "해당 갈래 배 비율")':''}`;
+      extra+=realBadges(filterCodes());
+      const scale=!grp?'격자 없음(배 점만)':(dom?`${sw(lerpColor(SCALE[grp][0],SCALE[grp][1],0),';border-radius:2px')}${LY.unit==='%'?rpct(grp==='L'&&!LY.higher_is_worse?dom[1]:dom[0]):rnum(grp==='L'&&!LY.higher_is_worse?dom[1]:dom[0],1)+' '+LY.unit}
+            → ${sw(lerpColor(SCALE[grp][0],SCALE[grp][1],1),';border-radius:2px')}${LY.unit==='%'?rpct(grp==='L'&&!LY.higher_is_worse?dom[0]:dom[1]):rnum(grp==='L'&&!LY.higher_is_worse?dom[0]:dom[1],1)+' '+LY.unit} (진할수록 나쁨)`:'값 없음')
+          +` · <span class="rsw" style="background:rgba(128,128,128,.45)"></span>표본 부족(배 &lt; ${RS.settings.min_ships})`;
+      const ships=!RM.ships?'':(truthOk
+        ?` · 배 점(정답 대비): ${sw(SHIP_COLORS.tp)}맞게 잡음 TP <b>${rfmt(n.tp)}</b> ${sw(SHIP_COLORS.fp)}오탐 FP <b>${rfmt(n.fp)}</b> ${sw(SHIP_COLORS.fn)}미탐 FN <b>${rfmt(n.fn)}</b> ${sw(normalCol)}맞게 정상 TN <b>${rfmt(n.tn)}</b>척 ${sw('transparent',';border:2px solid #999;width:8px;height:8px')}kNN Unknown${selPart}<br>${unitNote}`
+        :` · 배 점: ${sw(SHIP_COLORS.pos)}위반 <b>${rfmt(n.pos)}</b> ${sw(normalCol)}정상 <b>${rfmt(n.neg)}</b>척 ${sw('transparent',';border:2px solid #999;width:8px;height:8px')}kNN Unknown (정답 없음 — 2색)${selPart}`);
+      legend.innerHTML=`격자 ${grp?`<b>${LY.label}</b> (${LY.desc})`:'<b>없음</b>'}${extra} · 판정기 <b>${judgeLabel()}</b>${RM.filter!=='all'?' · 필터 <b>'+RM.filter+'</b>':''} · 진하기 ${RM.alpha.toFixed(2)}<br>${scale}${ships}`;
+    }
+  }
+  // ── 오른쪽: 격자 없이 배경 + 정답 배 점(빨강/검정). 정답 없는 벌은 띠만 ──
+  {
+    const M=MAPS.R,ctx=M.ctx;
+    drawBackground(M);
+    if(truthOk)drawShips(M);
+    else{ctx.fillStyle=dk?'rgba(0,0,0,.55)':'rgba(255,255,255,.75)';ctx.fillRect(0,M.H/2-22,M.W,44);ctx.fillStyle=css.color;ctx.font='bold 14px sans-serif';ctx.textAlign='center';
+      ctx.fillText('정답 없음 — 왼쪽 지도만 (실해역은 시뮬레이터 정답지가 없습니다)',M.W/2,M.H/2+5);ctx.textAlign='start';}
+    const legend=RQ('#rkLegR');
+    if(legend){
+      legend.innerHTML=truthOk
+        ?`<b>정답지(생성 벌)</b> · 격자 없음${RM.filter!=='all'?' · 필터 <b>'+RM.filter+'</b>':''}${RM.mode==='min'?' · '+RM.win+'분 창':''}<br>`
+          +(RM.ships?`배 점: ${sw(SHIP_COLORS.pos)}정답 위반 <b>${rfmt(n.tp+n.fn)}</b> ${sw(normalCol)}정답 정상 <b>${rfmt(n.fp+n.tn)}</b>척 (같은 필터 — 왼쪽과 같은 배 집합)${selPart}`:'배 점 꺼짐')
+        :`<b>정답 없음 — 왼쪽 지도만.</b> 실해역은 시뮬레이터 정답지가 없어 오른쪽 배 점·격자를 그리지 않습니다(왼쪽 격자의 위반 묶음이 판정 결과를 보여 줍니다).`;
     }
   }
 }
@@ -318,20 +374,28 @@ function posEffectOf(ix,iy){const v=RPOS.get(ix+','+iy);return v==null?null:v;}
 async function loadShips(){
   RSHIPS=null;if(RM.mode==='min')return;
   try{const d=await rget('/api/risk_ships?'+rq({dataset:RM.dataset,site:RM.site,date:RM.date,hour:RM.hour,judge:RM.judge,version:RM.version,filter:RM.filter}));
-    RSHIPS=d.ships.map(s=>({...s,unk:s.unk!=null&&s.unk>=0.5}));}catch(e){RSHIPS=null;}
+    // 서버가 viol(판정)·truth(정답, 실해역은 null)·cls 를 준다 — cls 는 여기서도 같은 식으로 다시 매겨 둔다(A3 §1-3)
+    RSHIPS=d.ships.map(s=>({...s,unk:s.unk!=null&&s.unk>=0.5,cls:shipClass(s.viol,s.truth)}));}catch(e){RSHIPS=null;}
   if(RM.selShip!=null&&RSHIPS&&RSHIPS.some(s=>s.mmsi===RM.selShip))selectShip(RM.selShip);
   drawRiskMaps();
 }
+// 배 점 — 왼쪽(M.side 'L') = 판정 vs 정답 4색(tp 빨강·fp 주황·fn 보라·tn 검정/흰, 정답 없으면 위반 빨강·정상 검정/흰) ·
+// 오른쪽('R') = 정답 2색(정답 위반 빨강·정답 정상 검정/흰). kNN Unknown 회색 고리·선택 배 파란 고리·항적은 양쪽 같다(A3 §2-7·§2-8).
 function drawShips(M){
   if(!RM.ships||!RSHIPS)return;const ctx=M.ctx,dk=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const normal=dk?'#ffffff':'#000000',viol='#e34948';
+  const normal=dk?'#ffffff':'#000000',right=M.side==='R';
   if(RTRACK&&RTRACK.length>1&&RM.selShip!=null){ctx.beginPath();RTRACK.forEach((p,i)=>{const q=toScreen(p[0],p[1],M);if(i)ctx.lineTo(q[0],q[1]);else ctx.moveTo(q[0],q[1]);});
     ctx.strokeStyle='#2a78d6';ctx.lineWidth=2;ctx.globalAlpha=.9;ctx.stroke();ctx.globalAlpha=1;}
-  for(const s of RSHIPS){const q=toScreen(s.lat,s.lon,M);if(q[0]<-6||q[1]<-6||q[0]>M.W+6||q[1]>M.H+6)continue;
+  // 정상(검정/흰) 점을 먼저, 색 점(TP·FP·FN / 위반)을 나중에 그려 색 점이 묻히지 않게
+  const order=RSHIPS.slice().sort((a,b)=>{const ka=right?(a.truth?1:0):(a.cls==='tn'||a.cls==='neg'?0:1),kb=right?(b.truth?1:0):(b.cls==='tn'||b.cls==='neg'?0:1);return ka-kb;});
+  for(const s of order){const q=toScreen(s.lat,s.lon,M);if(q[0]<-6||q[1]<-6||q[0]>M.W+6||q[1]>M.H+6)continue;
     const r=(s.mmsi===RM.selShip||s.mmsi===RHOVS)?5.5:3.5;
-    ctx.beginPath();ctx.arc(q[0],q[1],r,0,Math.PI*2);ctx.fillStyle=s.viol?viol:normal;ctx.fill();
+    const cls=s.cls||shipClass(s.viol,s.truth);
+    const col=right?(s.truth?SHIP_COLORS.pos:normal):shipColor(cls,dk);
+    const colored=col!==normal;
+    ctx.beginPath();ctx.arc(q[0],q[1],r,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();
     if(s.unk){ctx.strokeStyle='#999';ctx.lineWidth=1.8;ctx.stroke();}
-    else{ctx.strokeStyle=s.viol?'rgba(0,0,0,.35)':(dk?'rgba(0,0,0,.6)':'rgba(255,255,255,.7)');ctx.lineWidth=0.8;ctx.stroke();}
+    else{ctx.strokeStyle=colored?'rgba(0,0,0,.35)':(dk?'rgba(0,0,0,.6)':'rgba(255,255,255,.7)');ctx.lineWidth=0.8;ctx.stroke();}
     if(s.mmsi===RM.selShip){ctx.strokeStyle='#2a78d6';ctx.lineWidth=2;ctx.beginPath();ctx.arc(q[0],q[1],r+3,0,Math.PI*2);ctx.stroke();}}
 }
 
@@ -406,7 +470,10 @@ function scatterFromWindow(){                  // 분 모드 — 점 = 창 안 �
 function drawScatter(){
   const box=RQ('#rkScatter'),P=RSC.points.filter(p=>!p.thin),L=RS.layers_l[RM.layerL],R=RS.layers_r[RM.layerR];
   if(!box)return;
-  if(!P.length){box.innerHTML=`<p class="hint">표본 충분(배 ≥ ${RS.settings.min_ships})한 ${RSC.window?'창 안 칸':'칸×시간대'}이 없습니다.</p>`;return;}
+  // 축 선택(A3 §2-6): x = 잡음비 층, y = 위반 층 — 왼쪽 격자 선택기와 따로 바꿀 수 있다
+  const axisSel=`<div class="rctl" style="margin:0 0 4px"><label>x <select onchange="RM.layerL=this.value;loadScatter()">${Object.entries(RS.layers_l).map(([k,v])=>`<option value="${k}" ${k===RM.layerL?'selected':''}>${v.label}</option>`).join('')}</select></label>
+    <label>y <select onchange="RM.layerR=this.value;loadScatter()">${Object.entries(RS.layers_r).filter(([k])=>hasTruth()||!['fp','fn'].includes(k)).map(([k,v])=>`<option value="${k}" ${k===RM.layerR?'selected':''}>${v.label}</option>`).join('')}</select></label> <span class="hint">판정기 ${judgeLabel()}${RM.filter!=='all'?' · 필터 '+RM.filter:''}</span></div>`;
+  if(!P.length){box.innerHTML=axisSel+`<p class="hint">표본 충분(배 ≥ ${RS.settings.min_ships})한 ${RSC.window?'창 안 칸':'칸×시간대'}이 없습니다.</p>`;return;}
   const W=560,H=360,ml=56,mr=14,mt=12,mb=40;
   const xs=P.map(p=>p.x),ys=P.map(p=>p.y);
   const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(0,...ys),y1=Math.max(...ys,1e-9);
@@ -415,7 +482,7 @@ function drawScatter(){
     return `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="${Math.min(9,2+Math.sqrt(p.n_ships))}" fill="${sel?'var(--no)':'var(--accent)'}" opacity="${sel?.9:.45}"><title>칸 (${p.ix},${p.iy}) ${RSC.window?p.hour:p.hour+'시'} · 배 ${p.n_ships}척 · ${L.label} ${L.unit==='%'?rpct(p.x):rnum(p.x,2)} · ${R.label} ${R.unit==='%'?rpct(p.y):rnum(p.y,2)}</title></circle>`;}).join('');
   const fx=v=>L.unit==='%'?rpct(v):rnum(v,1),fy=v=>R.unit==='%'?rpct(v):rnum(v,2);
   const ticks=[0,.25,.5,.75,1].map(t=>`<text x="${X(x0+(x1-x0)*t)}" y="${H-mb+16}" text-anchor="middle" class="sub">${fx(x0+(x1-x0)*t)}</text><text x="${ml-6}" y="${Y(y0+(y1-y0)*t)+4}" text-anchor="end" class="sub">${fy(y0+(y1-y0)*t)}</text>`).join('');
-  box.innerHTML=`<div class="mchart"><svg id="rkScSvg" viewBox="0 0 ${W} ${H}" role="img" style="cursor:crosshair;user-select:none">
+  box.innerHTML=axisSel+`<div class="mchart"><svg id="rkScSvg" viewBox="0 0 ${W} ${H}" role="img" style="cursor:crosshair;user-select:none">
     <line class="axis" x1="${ml}" y1="${mt}" x2="${ml}" y2="${H-mb}"/><line class="axis" x1="${ml}" y1="${H-mb}" x2="${W-mr}" y2="${H-mb}"/>${ticks}${pts}
     <text x="${(ml+W-mr)/2}" y="${H-6}" text-anchor="middle">${L.label}${L.unit?' ('+L.unit+')':''}</text>
     <text transform="translate(12,${(mt+H-mb)/2}) rotate(-90)" text-anchor="middle">${R.label}${R.unit?' ('+R.unit+')':''}</text>
@@ -442,16 +509,27 @@ function riskCaption(){
   const m=RMD.meta;
   const when=RM.mode==='min'?`분 모드 ${minuteLabel()} (배별 분 중앙값의 중앙값)`:`${RM.date==='all'?'전체 날짜':RM.date} ${RM.hour==='all'?'전체 합산':RM.hour+'시'}`;
   const nships=RM.mode==='min'&&RWIN?RWIN.ships.length:RMD.n_ships;
-  return `${RMD.label} · ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 수신소 ${RM.site} · 격자 ${RM.grid} km · ${when} · 왼쪽 ${RS.layers_l[RM.layerL].label} / 오른쪽 ${RS.layers_r[RM.layerR].label} (${RS.judges[RM.judge]} ${RM.version}, 필터 ${RM.filter}) · 배 ${rfmt(nships)}척 · 최소 배 ${RS.settings.min_ships} · 진하기 ${RM.alpha.toFixed(2)}${RM.ships?' · 배 점':''} · 커밋 ${m.commit||'?'} · ${new Date().toISOString().slice(0,16).replace('T',' ')}`;
+  const LY=layerInfo(RM.layer),n=clsCounts(RSHIPS);
+  const cls=!RM.ships?'':(hasTruth()?` · 배 점 4색(정답 대비, 배×창 단위 — 📋 행 단위 F1 과 다름): TP ${rfmt(n.tp)} · FP ${rfmt(n.fp)} · FN ${rfmt(n.fn)} · TN ${rfmt(n.tn)}척`:` · 배 점: 위반 ${rfmt(n.pos)} · 정상 ${rfmt(n.neg)}척(정답 없음)`);
+  return `${RMD.label} · ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 수신소 ${RM.site} · 격자 ${RM.grid} km · ${when} · 왼쪽 격자 ${LY?LY.label:'없음'} · 왼쪽 판정기 ${judgeLabel()} · 오른쪽 ${hasTruth()?'정답(시뮬레이터)':'정답 없음'} · 필터 ${RM.filter} · 배 ${rfmt(nships)}척${cls} · 최소 배 ${RS.settings.min_ships} · 진하기 ${RM.alpha.toFixed(2)} · 커밋 ${m.commit||'?'} · ${new Date().toISOString().slice(0,16).replace('T',' ')}`;
 }
-function download(name,url){const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();}
+function download(name,url){
+  if(RM.shot){const d=RQ('#detail');const im=document.createElement('img');im.src=url;im.alt=name;im.style.maxWidth='100%';im.style.border='1px solid var(--line)';d.insertBefore(im,d.firstChild);return;}   // 헤드리스 캡처용
+  const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();}
 function exportMapsPng(){
   if(!RMD)return;const L=MAPS.L,R=MAPS.R,dpr=window.devicePixelRatio||1;
-  const c=document.createElement('canvas');c.width=(L.W+R.W+30)*dpr;c.height=(L.H+70)*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);
-  const css=getComputedStyle(document.body);x.fillStyle=css.getPropertyValue('--bg')||'#fff';x.fillRect(0,0,c.width,c.height);
-  x.fillStyle=css.color;x.font='bold 13px sans-serif';x.fillText('수신 상태 — '+RS.layers_l[RM.layerL].label,10,18);x.fillText('위반 — '+RS.layers_r[RM.layerR].label,L.W+30,18);
+  const c=document.createElement('canvas');c.width=(L.W+R.W+30)*dpr;c.height=(L.H+92)*dpr;const x=c.getContext('2d');x.scale(dpr,dpr);
+  const css=getComputedStyle(document.body),dk=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;x.fillStyle=css.getPropertyValue('--bg')||'#fff';x.fillRect(0,0,c.width,c.height);
+  const LY=layerInfo(RM.layer);
+  x.fillStyle=css.color;x.font='bold 13px sans-serif';x.fillText(`모델 판정(${judgeLabel()}) — 격자 ${LY?LY.label:'없음'}`,10,18);x.fillText(hasTruth()?'정답(시뮬레이터) — 격자 없음':'정답 없음 — 왼쪽 지도만',L.W+30,18);
   try{x.drawImage(L.cv,10,26,L.W,L.H);x.drawImage(R.cv,L.W+30,26,R.W,R.H);}catch(e){alert('타일 이미지가 다른 출처라 PNG 로 담지 못했습니다(타일 서버 CORS). 타일 없이 다시 시도하세요.');return;}
-  x.font='11px sans-serif';wrapText(x,riskCaption(),10,L.H+44,L.W+R.W+10,14);
+  // 배 점 범례(4색 / 2색)를 그림에 직접 찍는다(A3 §2-11) — HTML 범례는 캔버스에 안 들어가므로
+  if(RM.ships){const n=clsCounts(RSHIPS),normal=dk?'#fff':'#000';let px=14;const y=L.H+40;
+    const items=hasTruth()?[[SHIP_COLORS.tp,`맞게 잡음 TP ${rfmt(n.tp)}`],[SHIP_COLORS.fp,`오탐 FP ${rfmt(n.fp)}`],[SHIP_COLORS.fn,`미탐 FN ${rfmt(n.fn)}`],[normal,`맞게 정상 TN ${rfmt(n.tn)}`]]:[[SHIP_COLORS.pos,`위반 ${rfmt(n.pos)}`],[normal,`정상 ${rfmt(n.neg)}`]];
+    x.font='11px sans-serif';
+    for(const [col,lab] of items){x.beginPath();x.arc(px,y-4,4.5,0,Math.PI*2);x.fillStyle=col;x.fill();x.strokeStyle='rgba(128,128,128,.8)';x.lineWidth=.8;x.stroke();x.fillStyle=css.color;x.fillText(lab,px+8,y);px+=x.measureText(lab).width+26;}
+    if(hasTruth()){x.fillStyle=css.color;x.fillText('← 왼쪽 배 점(정답 대비) · 오른쪽 배 점 = 정답 위반 빨강/정상 검정·흰 · 단위 = 필터 안 배×창(📋 행 단위 F1 과 다름)',px,y);}}
+  x.font='11px sans-serif';wrapText(x,riskCaption(),10,L.H+60,L.W+R.W+10,14);
   try{download(`risk_map_${RM.dataset}_${RM.grid}km_${RM.mode==='min'?'m'+RM.minute+'_w'+RM.win:RM.hour}.png`,c.toDataURL('image/png'));}
   catch(e){alert('PNG 저장 실패: '+e.message+' — 타일 서버가 CORS 를 허용하지 않으면 타일 없이 저장하세요.');}
 }
@@ -473,7 +551,7 @@ function exportCellsCsv(){
   if(!RMD)return;const g=RMD.grid,keys=['ix','iy','n_ships','n_rows','snr_med','snr_low','resid_med','env_idx','snr_resid_med','pos_effect','viol_rate','impact','unknown','fp','fn','truth_rate','thin'];
   const rows=curCells().map(c=>[c.ix,c.iy,(g.lat0+(c.iy+0.5)*g.dlat).toFixed(5),(g.lon0+(c.ix+0.5)*g.dlon).toFixed(5),...keys.slice(2).map(k=>k==='pos_effect'?posEffectOf(c.ix,c.iy):c[k])]);
   const blob=new Blob([csvOf(rows,['ix','iy','lat_center','lon_center',...keys.slice(2)])+'\n# '+riskCaption()],{type:'text/csv;charset=utf-8'});
-  download(`risk_cells_${RM.dataset}_${RM.grid}km_${RM.mode==='min'?'m'+RM.minute+'_w'+RM.win:RM.hour}_${RM.judge}${RM.version}.csv`,URL.createObjectURL(blob));
+  download(`risk_cells_${RM.dataset}_${RM.grid}km_${RM.mode==='min'?'m'+RM.minute+'_w'+RM.win:RM.hour}_${RM.judge}${RM.judge==='rule'?'':RM.version}.csv`,URL.createObjectURL(blob));
 }
 function exportSelCsv(){
   if(!RSEL||!RSC)return;const rows=RSC.points.filter(p=>RSEL.cells.has(p.ix+','+p.iy)&&RSEL.hours.has(p.hour)).map(p=>[p.ix,p.iy,p.hour,p.n_ships,p.x,p.y]);
@@ -601,9 +679,10 @@ function aggWindowCells(m0,m1){
     if(!K||(vi&&!K.nonviol))for(const ci of codesIdx){if((j>>ci)&1){if(w[ci]>s.imp)s.imp=w[ci];}}
     if(T&&violOf(T[i],KT?KT[i]:0))s.truth=true;
     if(U)s.unk+=U[i];
-    // 배 점용 — 창 안 마지막 분의 위치(행은 분 오름차순)
-    let L=last.get(mm);if(!L){L={mmsi:mm,n_rows:0,snr:[],res:[],sres:[],bits:0,unk:0,lat,lon,minute:minute[i],kviol:false};last.set(mm,L);}
+    // 배 점용 — 창 안 마지막 분의 위치(행은 분 오름차순). 정답(truth 비트·갈래)도 같이 모은다(A3 §1-2: 배 점에 판정·정답 둘 다 보존)
+    let L=last.get(mm);if(!L){L={mmsi:mm,n_rows:0,snr:[],res:[],sres:[],bits:0,tbits:0,unk:0,lat,lon,minute:minute[i],kviol:false,ktruth:false};last.set(mm,L);}
     L.lat=lat;L.lon=lon;L.minute=minute[i];L.n_rows+=C.n_rows[i];L.bits|=j;if(U)L.unk+=U[i];if(vi)L.kviol=true;
+    if(T){L.tbits|=T[i];if(violOf(T[i],KT?KT[i]:0))L.ktruth=true;}
     if(C.snr_med[i]!=null)L.snr.push(C.snr_med[i]);if(C.rssi_resid_med[i]!=null)L.res.push(C.rssi_resid_med[i]);if(C.snr_resid_med[i]!=null)L.sres.push(C.snr_resid_med[i]);
   }
   const cells=new Map();
@@ -627,8 +706,10 @@ function aggWindowCells(m0,m1){
   }
   const t0=new Date(RMIN.t0);
   const shipsOut=[...last.values()].map(L=>{const t=new Date(t0.getTime()+L.minute*60000);
-    return {mmsi:L.mmsi,lat:L.lat,lon:L.lon,t:String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0'),n_rows:L.n_rows,viol:K?L.kviol:((L.bits&bits)!==0),
+    const viol=K?L.kviol:((L.bits&bits)!==0),truth=T?(K?L.ktruth:((L.tbits&bits)!==0)):null;
+    return {mmsi:L.mmsi,lat:L.lat,lon:L.lon,t:String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0'),n_rows:L.n_rows,viol,
       codes:codesIdx.filter(ci=>(L.bits>>ci)&1).map(ci=>RMIN.codes[ci]),snr_med:medianOf(L.snr),resid_med:medianOf(L.res),snr_resid_med:medianOf(L.sres),
+      truth,truth_codes:T?codesIdx.filter(ci=>(L.tbits>>ci)&1).map(ci=>RMIN.codes[ci]):null,cls:shipClass(viol,truth),
       unk:U?(L.unk/L.n_rows>=0.5):false,unk_rate:U?L.unk/L.n_rows:null};});
   return {cells:out,ships:shipsOut,m0,m1,n_rows:out.reduce((a,c)=>a+c.n_rows,0),n_ship_minutes:hi-lo};
 }

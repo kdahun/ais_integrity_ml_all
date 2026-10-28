@@ -148,8 +148,8 @@
 | 9 | `SPOOF_POSITION_RSSI` | SPOOF_POSITION_RSSI·SPOOF_ASM_RSSI(asm 엔진)·(GHOST_FLEET 집단판) | 3 스푸핑(M) | 모든 메시지 잔차, 창 유의성 + ML | `pos_kind`·`group_kind` | 가능 |
 | 10 | `SPOOF_POSITION_JUMP` | SPOOF_CLONE·SPOOF_TELEPORT | 3 스푸핑(M) | 룰(허용 거리식) + ML | `jump_kind` | 가능 |
 | 11 | `SPOOF_STATIC_DATA` | 그대로 | 3 스푸핑(M) | 룰 + ML | — | 가능 |
-| 12 | `ON_LAND` | 그대로 | 3 (잠정) | 룰 + ML | — | 가능 |
-| 13 | `CH_ALTERNATION_FAIL` | CH_ALTERNATION_FAIL·동결 CH_NO_ALTERNATION·CH_SINGLE_CHANNEL(참고) | 3 (잠정) | 룰(유실 없는 쌍) + ML | — | 가능 |
+| 12 | `ON_LAND` | 그대로 | 3 (2026-10-12 확정) | 룰 + ML | — | 가능 |
+| 13 | `CH_ALTERNATION_FAIL` | CH_ALTERNATION_FAIL·동결 CH_NO_ALTERNATION·CH_SINGLE_CHANNEL(참고) | **5 ㉠ 오작동(L)** (2026-10-12 확정, 3(잠정)에서 이동) | 룰(유실 없는 쌍) + ML | — | 가능 |
 | 14 | `SLOT_MAP_VIOLATION` | SLOT_NUM_MISMATCH·SLOT_NUM_OFFSET_SYNC·SLOT_SYNC_OFFSET_DIST·SLOT_RESELECT_OUT_OF_SI·INTRUSION_OFFENSE·FATDMA_INTRUSION | 5 ㉠ 오작동(L) | 룰 + ML | `kind` 6종 | 가능(선박 침범은 수신소 1곳 한계) |
 | 15 | `SLOT_TIMEOUT_BAD` | TIMEOUT_NOT_DECREMENTED·TIMEOUT_REINIT_OUT_OF_RANGE·TIMEOUT_DIST_BAD | 5 ㉠(L) | 룰(다음 프레임 들린 때만) + ML | `kind` 2종 | 가능 |
 | — | (제거) | GHOST_FLEET · SLOT_CHAIN_BAD · INTRUSION_HABITUAL 등 선박 통계 | | | | |
@@ -164,3 +164,7 @@
 - 확정 추가: §5 선박 사칭·채널(SPOOF_POSITION_RSSI 확장·SPOOF_POSITION_JUMP·CH_ALTERNATION_FAIL 쌍 방식).
 - 확정 추가: §6 슬롯·통신상태·침범(9코드 → SLOT_MAP_VIOLATION·SLOT_TIMEOUT_BAD, hold 7 → 환경성 유실).
 - **29코드 전부 리뷰 완료.** 새 코드 목록은 §7.
+
+## 8. 잠정 배정 확정 (2026-10-12)
+
+- ON_LAND → 위협 3 스푸핑(M) 그대로(육지에서 선박 형식으로 송신 = 가짜 선박). CH_ALTERNATION_FAIL → 위협 5 ㉠ 오작동 장비(L)(송신부 한쪽 고장·오설정). `threats.py` PROVISIONAL_CODES 는 비었다 — 15코드 전부 확정.

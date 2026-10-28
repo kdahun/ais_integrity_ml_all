@@ -486,8 +486,10 @@ function drawMap(m,focusId){
   // 조작: 드래그=3D 회전 · Shift+드래그=이동 · 휠=확대/축소 · 더블클릭=원위치
   const pos=e=>{const r=cv.getBoundingClientRect();
     return[(e.clientX-r.left)*W/r.width,(e.clientY-r.top)*H/r.height];};
+  // 투영은 W/2+…+ox 꼴이라 커서 좌표를 화면 중앙 기준으로 옮겨 계산해야 커서 아래 점이 고정된다
   cv.onwheel=e=>{e.preventDefault();const[px,py]=pos(e),k=e.deltaY<0?1.25:0.8;
-    ox=px-(px-ox)*k;oy=py-(py-oy)*k;zoom*=k;render();};
+    const cx=px-W/2,cy=py-H/2;
+    ox=cx-(cx-ox)*k;oy=cy-(cy-oy)*k;zoom*=k;render();};
   let drag=null,moved=false;
   cv.onmousedown=e=>{e.preventDefault();drag=pos(e);moved=false;};
   cv.onmousemove=e=>{if(!drag)return;const p=pos(e);
