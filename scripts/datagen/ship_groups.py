@@ -17,6 +17,9 @@
   · 나누기는 해시(md5) 순서로 결정적이고, 희귀한 라벨(정답지 anomaly_types ∪ vessel_labels)부터 그 라벨을 가진
     단위를 번갈아 배정한다(2026-10-01 A/B 규칙·`restratify` 와 같은 방식) — 사칭 대상·피해 배가 한쪽에 몰리지 않게.
   · `--eval-share 0` 이면 양쪽에 나오는 단위는 전부 A(= 지시서 §1-2 글자 그대로: 평가 벌에서 제외).
+  · `--stations both`(기본, 2026-10-28 A4 ②): 정식 국(화이트리스트 adjacent=1 기지국 MMSI)은 가족 분할에서 빼고 무리 S 로 두어
+    학습·평가 양쪽에 다 넣는다 — 국은 항적 가족이 아니고, 등록 국의 정당한 Msg 4/20/22/23(음성)이 학습에 없으면 XGB 가
+    UNAUTH_CONTROL_MSG 를 못 배운다(A2 CHANGES §5 UNAUTH 78.2). `--stations split` 이면 전처럼 배와 같이 나눈다.
 
 산출 `output/datagen/ship_groups.json` — build_ml_table.py `--groups` 가 읽는다. 벌별·무리별 배 수와 라벨별 A/B 수를 함께 적는다.
 """
@@ -88,7 +91,15 @@ def assign(shared: list, labels: dict, share: float) -> dict:
     return out
 
 
-def build(train_runs: list[str], eval_runs: list[str], unit: str, share: float) -> dict:
+def station_units() -> set:
+    """정식 국 = 화이트리스트 adjacent=1 MMSI (config/base_station_whitelist.csv). 파일이 없으면 빈 집합."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from aisint.engines.threat.whitelist import load_whitelist
+    wl = load_whitelist()
+    return set() if wl is None else {int(m) for m in wl.loc[wl.adjacent == 1, "mmsi"]}
+
+
+def build(train_runs: list[str], eval_runs: list[str], unit: str, share: float, stations: str = "both") -> dict:
     runs = train_runs + eval_runs
     per = {r: load_run(r) for r in runs}
     key = (lambda r, m: int(per[r].loc[m, "family"])) if unit == "family" else (lambda r, m: int(m))
@@ -98,18 +109,21 @@ def build(train_runs: list[str], eval_runs: list[str], unit: str, share: float) 
             u = key(r, m)
             (in_train if r in train_runs else in_eval).add(u)
             labels.setdefault(u, set()).update(per[r].loc[m, "lab"])
-    shared = sorted(in_train & in_eval)
-    grp = {u: "A" for u in in_train - in_eval}
-    grp.update({u: "F" for u in in_eval - in_train})
+    # 정식 국(S) — 가족 분할 밖, 학습·평가 양쪽 (2026-10-28 A4 ②)
+    st = (station_units() & (in_train | in_eval)) if stations == "both" else set()
+    shared = sorted((in_train & in_eval) - st)
+    grp = {u: "A" for u in in_train - in_eval - st}
+    grp.update({u: "F" for u in in_eval - in_train - st})
     grp.update(assign(shared, labels, share))
+    grp.update({u: "S" for u in st})
     # 벌별 표: 무리별 배(MMSI) 수 · 그 벌에서 남는 배 수
     table = {}
     family_of = {}
     for r in runs:
-        gs = {"A": 0, "B": 0, "F": 0}
+        gs = {"A": 0, "B": 0, "F": 0, "S": 0}
         for m in per[r].index:
             gs[grp[key(r, m)]] += 1
-        keep = {"A", "F"} if r in train_runs else {"B", "F"}
+        keep = {"A", "F", "S"} if r in train_runs else {"B", "F", "S"}
         table[r] = {"ships": int(len(per[r])), "synthetic": int((per[r].family != per[r].index).sum()),
                     **gs, "kept": sum(v for k, v in gs.items() if k in keep), "keep_groups": sorted(keep)}
         family_of[r] = {str(m): int(f) for m, f in per[r].family.items() if int(f) != int(m)}
@@ -118,9 +132,11 @@ def build(train_runs: list[str], eval_runs: list[str], unit: str, share: float) 
         labels_by_group[x] = {g: sum(1 for u in shared if x in labels[u] and grp[u] == g) for g in "AB"}
     return {"unit": unit, "eval_share": share, "train_runs": train_runs, "eval_runs": eval_runs,
             "created": datetime.datetime.now().isoformat(timespec="seconds"),
-            "n_units": {"train_only(A)": len(in_train - in_eval), "eval_only(F)": len(in_eval - in_train),
+            "stations": {"mode": stations, "mmsi": sorted(st),
+                         "rule": "정식 국(화이트리스트 adjacent=1)은 가족 분할 밖 무리 S — 학습·평가 양쪽 (2026-10-28 A4 ②)"},
+            "n_units": {"train_only(A)": len(in_train - in_eval - st), "eval_only(F)": len(in_eval - in_train - st),
                         "shared": len(shared), "shared_A": sum(1 for u in shared if grp[u] == "A"),
-                        "shared_B": sum(1 for u in shared if grp[u] == "B")},
+                        "shared_B": sum(1 for u in shared if grp[u] == "B"), "stations(S)": len(st)},
             "by_run": table, "labels_by_group": labels_by_group,
             "family_of": family_of, "groups": {str(u): g for u, g in sorted(grp.items())}}
 
@@ -132,14 +148,16 @@ def main() -> int:
     ap.add_argument("--eval", default="ds_011")
     ap.add_argument("--unit", choices=("family", "mmsi"), default="family")
     ap.add_argument("--eval-share", type=float, default=0.5, help="양쪽에 나오는 단위 중 평가(B)로 보낼 비율")
+    ap.add_argument("--stations", choices=("both", "split"), default="both",
+                    help="정식 국(화이트리스트 adjacent=1): both = 가족 분할 밖 무리 S 로 학습·평가 양쪽(기본, 2026-10-28 A4 ②) · split = 전처럼 배와 같이 나눔")
     ap.add_argument("--out", type=Path, default=OUT / "ship_groups.json")
     a = ap.parse_args()
-    doc = build(a.train.split(","), a.eval.split(","), a.unit, a.eval_share)
+    doc = build(a.train.split(","), a.eval.split(","), a.unit, a.eval_share, a.stations)
     a.out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"단위 {a.unit} · 평가 비율 {a.eval_share} · 단위 수 {doc['n_units']}")
-    print(f"\n  {'벌':8s} {'배':>6s} {'합성':>6s} {'A':>6s} {'B':>6s} {'F':>6s} {'남김':>6s}  남기는 무리")
+    print(f"단위 {a.unit} · 평가 비율 {a.eval_share} · 정식 국 {a.stations} {doc['stations']['mmsi']} · 단위 수 {doc['n_units']}")
+    print(f"\n  {'벌':8s} {'배':>6s} {'합성':>6s} {'A':>6s} {'B':>6s} {'F':>6s} {'S':>4s} {'남김':>6s}  남기는 무리")
     for r, t in doc["by_run"].items():
-        print(f"  {r:8s} {t['ships']:>6,} {t['synthetic']:>6,} {t['A']:>6,} {t['B']:>6,} {t['F']:>6,} {t['kept']:>6,}  {'+'.join(t['keep_groups'])}")
+        print(f"  {r:8s} {t['ships']:>6,} {t['synthetic']:>6,} {t['A']:>6,} {t['B']:>6,} {t['F']:>6,} {t['S']:>4,} {t['kept']:>6,}  {'+'.join(t['keep_groups'])}")
     print(f"\n  라벨별 공유 단위 A/B: " + ", ".join(f"{k} {v['A']}/{v['B']}" for k, v in doc["labels_by_group"].items()))
     print(f"\n저장 {a.out}")
     return 0

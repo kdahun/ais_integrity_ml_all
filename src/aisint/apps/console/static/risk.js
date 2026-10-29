@@ -11,7 +11,7 @@ const rfmt=n=>n==null?'–':Number(n).toLocaleString('ko-KR');
 const rpct=v=>v==null?'–':(v*100).toFixed(1)+'%';
 const rnum=(v,d=1)=>v==null?'–':Number(v).toFixed(d);
 let RS=null;                                   // /api/risk_state
-const RM={dataset:'ds_015',site:null,date:'all',grid:1,hour:'all',layer:'snr_med',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
+const RM={dataset:'ds_024',site:null,date:'all',grid:1,hour:'all',layer:'snr_med',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
   mode:'hour',win:10,minute:null,ships:true,alpha:0.55,selShip:null,causeX:'site_ships'};   // 후속: 시간/분 모드·창(분)·분 번호·배 점·칸 진하기·선택 배·원인 x
 // RM.layer = 왼쪽 지도 격자 층('none' | 잡음비 층 | 위반 층, A3 §0-①). RM.layerL/RM.layerR 는 산점도의 x(잡음비 층)·y(위반 층) —
 // 격자 선택기에서 잡음비 층을 고르면 x 가, 위반 층을 고르면 y 가 따라 바뀐다(산점도 머리에서 따로 바꿀 수도 있다).
@@ -840,7 +840,7 @@ function exportCausePng(){
 
 
 // ── 📋 ML 결과 (위협 종별 집계, §f) ────────────────────────────────
-// 2026-10-09: 기본 ds_015(평가) · 실해역
+// 2026-10-09: 기본 ds_015(평가) · 실해역 → 2026-10-28 A4: 기본 ds_024(평가), ds_015 는 비교용으로 남김
 const RSM={dataset:RM.dataset,version:'G',model:'xgb'};let RSMD=null;
 async function showSummary(){
   try{ if(!RS)RS=await rget('/api/risk_state'); }catch(e){RQ('#detail').innerHTML=`<p class="hint">${e.message}</p>`;return;}

@@ -180,7 +180,7 @@ def main() -> int:
     ap.add_argument("--known-bad-run", default=None,
                     help="생성기 알려진 라벨 결함 목록의 벌 이름 (기본: 평가표 meta 의 truth, 없으면 건너뜀)")
     ap.add_argument("--eval-groups", default=None,
-                    help="정식 채점에 쓸 배 무리(grp 열, 예 B,F). 기본: 평가표 meta 의 groups_kept 가 B,F 가 아니고 표에 A 가 섞여 있으면 B,F. "
+                    help="정식 채점에 쓸 배 무리(grp 열, 예 B,F,S). 기본: 표에 A(학습쪽 가족)가 섞여 있으면 B,F,S(S = 정식 국, 양쪽). "
                          "주면 전체 배 집계(all_ships)를 나란히 낸다")
     ap.add_argument("--out", type=Path, default=OUT / "model_compare.json")
     ap.add_argument("--note", default=None, help="채점 원장(eval_scoring_log.jsonl)에 남길 사유 — 재채점일 때 반드시 적는다")
@@ -191,14 +191,14 @@ def main() -> int:
     em0 = (lambda m: json.loads(m.read_text(encoding="utf-8")) if m.exists() else {})(a.eval_table.with_suffix(".meta.json"))
     if a.known_bad_run is None:
         a.known_bad_run = em0.get("truth") or "ds_008"
-    # 정식 평가 무리 — 표에 grp 열이 있고 평가 무리 밖(A = 학습쪽 가족)이 섞여 있으면 B+F 만 정식(2026-10-08 A2 조건 ③)
+    # 정식 평가 무리 — 표에 grp 열이 있고 평가 무리 밖(A = 학습쪽 가족)이 섞여 있으면 B+F(+S 정식 국, 2026-10-28 A4 ②) 만 정식(2026-10-08 A2 조건 ③)
     eval_groups = None
     if "grp" in E_full.columns:
         present = set(E_full.grp.unique())
         if a.eval_groups:
             eval_groups = set(a.eval_groups.split(","))
-        elif present - {"B", "F"}:
-            eval_groups = {"B", "F"}
+        elif present - {"B", "F", "S"}:
+            eval_groups = {"B", "F", "S"} & present
     PRIMARY = E_full.grp.isin(eval_groups).to_numpy() if eval_groups else np.ones(len(E_full), dtype=bool)
     B_ONLY = (E_full.grp == "B").to_numpy() if ("grp" in E_full.columns and (E_full.grp == "F").any()) else None
     E = E_full                     # 예측은 전체 행에 한 번 — 채점만 PRIMARY(정식)·전체(참고)로 두 번 집계

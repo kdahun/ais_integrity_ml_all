@@ -75,11 +75,19 @@ THRESHOLDS = {
     "segment_gap_s": 1800.0,         # 이보다 긴 공백은 구간(segment) 경계 — 그 간격은 증거에서 뺀다
     "sig_margin_db": 10.0,           # 신호 여유 M = RSSI − 잡음층. 이 미만이면 수신 한계 (동결 룰 설계값, 표준 조항 미확인)
     "sig_margin_min_n": 3,           # 잡음층(같은 수신소·채널·프레임 RSSI−SNR 중앙값)에 필요한 최소 행
-    "txweak_min_n": 25,              # 송신기 약함 판정에 필요한 칸·시간 안 이 배 행 수
-    "txweak_min_cells": 2,           # …위치를 바꿔도 지속 = 서로 다른 칸 이 수 이상
+    "txweak_ship_min_n": 5,          # 송신기 약함(배 단위) 판정에 필요한 그 배 위치 보고 행 수 — 설계값(2026-10-28 A4 §5-3 ②: 칸·시간 n ≥ 25·칸 2곳을
+                                     #   배 전체 잔차 평균 기준으로 바꿈. 약한 배는 수신 자체가 드물어 칸 조건을 못 채웠다. 5 미만이면 SE 가 11 dB 를 넘어 평균이 뜻이 없다)
+    "txweak_excludes_rssi": False,   # §5-3 ① 스위치: TX_WEAK 배를 세기 사칭 (A)(B) 경로의 제외 집합으로 먼저 떼나. 2026-10-28 A4 측정(ds_012~014):
+                                     #   켜면 RSSI 룰 F1 54.5→55.5 / 48.4→43.4 / 54.2→48.5 (잔차가 음수인 사칭 배 9~17척이 TX_WEAK 로 분류돼 빠짐 —
+                                     #   수신소 1곳에서 "약한 송신기"와 "신고보다 먼 곳의 송신기"는 세기만으로 못 가른다), ON_LAND +0.7~2.5.
+                                     #   지시서 규칙("나빠지는 코드가 있으면 되돌린다")대로 기본 False — 코디네이터·사용자 결정 항목(잠정)
+    "nav_exclude_flood": False,      # 항해 입력 판정에서 홍수 배를 빼나. 2026-10-28 A4: 생성 벌은 한 배가 SLOT_FLOOD 와 NAV_* 를 같이 가질 수 있고
+                                     #   (ds_013 7척 2.1만 행) 항해 입력(status·SOG·좌표)은 보고주기와 독립이라 빼지 않는다 — 전(True)엔 NAV 룰 F1 82.5~94.3
     "cell_deg": 0.01,                # 칸 크기(도) ≈ 1 km
-    "nav_run_min": 10.0,             # 항해 입력 이상 "지속" = 연속 이 분 이상
-    "nav_run_reports": 10,           # …이고 연속 보고 이 건 이상
+    "nav_run_min": 10.0,             # 항해 입력 이상 "지속" = 연속 이 분 이상 — 생성기 NavInputFix.STOP_SUSTAIN_SEC = 600 s(정박 판정 지속, 코디네이터 2026-10-09 (6))와
+                                     #   같은 값: 정상 배도 이 안에서는 상태 0·SOG < 0.5 가 정당하다(§5-3 ③ 2026-10-28 A4 확인 — 생성기 라벨 자체엔 창이 없고 고장 배 전 행)
+    "nav_run_reports": 4,            # …이고 연속 보고 이 건 이상 — 10 분을 가장 느린 Table 1 주기 180 s 로 나눈 수(+1). 전 10 건은 정박(180 s) 배에서 30 분을
+                                     #   요구해 시간 조건을 덮었다(2026-10-28 A4 §5-3 ③, 설계값: 건수 조건은 2점 구간 방지용이고 시간 조건이 본체)
     "pos_absent_factor": 3.0,        # 위치 미확인 = 공칭 주기의 이 배 동안 위치 보고 0건인데 다른 메시지 송신
     "interp_max_gap_s": 600.0,       # 보간 위치에 쓰는 앞뒤 위치 보고의 최대 시간차(s)
     "absent_window_s": 3600.0,       # 위치 미확인 ①: 이 창(중심 60 분, 설계값) 안에 다른 메시지 ≥ absent_min_msgs 건인데 유효 위치 보고 0건
@@ -580,19 +588,58 @@ def _cell(lat: pd.Series, lon: pd.Series, deg: float) -> pd.Series:
     return (np.floor(lat / deg).astype("Int64").astype(str) + "," + np.floor(lon / deg).astype("Int64").astype(str))
 
 
-def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict) -> tuple[pd.Series, pd.Series]:
+def txweak_ships(d: pd.DataFrame, thr: dict, ctx: dict) -> set:
+    """송신기 약함 배(TX_WEAK, 배 단위 판정) — 2026-10-28 A4 §5-3 후보 ②(코디네이터 채택, 잠정).
+
+    잔차 r = 관측 RSSI − 기대 RSSI(site 1 거리 모델; 모델은 전 배 보고의 로그거리 구간 중앙값이라 정상 배 기준선이다).
+    같은 칸(0.01°)·시간에 다른 배가 3척 이상 있으면 그 칸·시간의 배별 평균 중앙값(환경 기준선)을 뺀다 — 전과 같은 "다른 배 대비".
+    배(MMSI)마다 <b>입력 창 전체</b>(생성 벌 = 24 h)의 위치 보고 행 평균 m, 행 수 n 으로
+        m ≤ −rssi_resid_db(4 dB)  이고  m ≤ −txweak_se(2.5) × σ/√n (σ = rssi.NOISE_STD_DB 10 dB)  이고  n ≥ txweak_ship_min_n(5)
+    이면 그 배. 전(2026-10-09): 칸·시간마다 n ≥ 25 · 2.5 SE · 서로 다른 칸 2곳 — 약한 배는 수신이 드물어(배당 7~300행) 조건을 못 채워
+    ds_015 룰 TX_WEAK F1 2.6 이었다(A2 CHANGES §5-1). 4 dB·2.5 SE 는 세기 사칭 룰(spoof_position_rssi)과 같은 두 문턱(설계값).
+    반환: MMSI(int) 집합. 거리 모델이 없으면 빈 집합.
+    """
+    model, site = ctx.get("rssi_model"), ctx.get("site1")
+    if d.empty or model is None or site is None:
+        return set()
+    from .rssi import NOISE_STD_DB, residual
+    ok = _valid_coord(d) & d.vsi_rssi.notna() & ((d.site_id == 1) if "site_id" in d.columns else True)
+    if not ok.any():
+        return set()
+    r = pd.Series(np.nan, index=d.index)
+    r.loc[ok] = residual(d.loc[ok, "lat"], d.loc[ok, "lon"], d.loc[ok, "vsi_rssi"], site[0], site[1], model)
+    cell = _cell(d.lat.astype(float), d.lon.astype(float), thr["cell_deg"]).where(_valid_coord(d))
+    hour = d.vsi_time.dt.floor("h")
+    rr = pd.DataFrame({"cell": cell, "hour": hour, "mmsi": d.mmsi, "r": r}).dropna(subset=["cell", "r"])
+    if rr.empty:
+        return set()
+    per = rr.groupby(["cell", "hour", "mmsi"])["r"].mean().reset_index()
+    env = per.groupby(["cell", "hour"])["r"].agg(["median", "size"]).reset_index()
+    env = env[env["size"] >= 3].rename(columns={"median": "env_med"})
+    rr = rr.merge(env[["cell", "hour", "env_med"]], on=["cell", "hour"], how="left")
+    rr["r_adj"] = rr["r"] - rr["env_med"].fillna(0.0)
+    ship = rr.groupby("mmsi")["r_adj"].agg(["mean", "size"])
+    se = NOISE_STD_DB / np.sqrt(ship["size"])
+    weak = ship[(ship["size"] >= thr["txweak_ship_min_n"]) & (ship["mean"] <= -thr["rssi_resid_db"])
+                & (ship["mean"] <= -thr["txweak_se"] * se)]
+    return {int(m) for m in weak.index}
+
+
+def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict,
+                     txweak_mmsi: set | None = None) -> tuple[pd.Series, pd.Series]:
     """격자 위 정수배 k ≥ 2 가 창에서 지속 → 네 갈래(slow_kind) (결정 문서 §2-1). 위반은 CONFIRMED·TX_WEAK 만.
 
         값: 신호 여유 M = 행 RSSI − 같은 수신소·채널·프레임 잡음층(다른 배들 RSSI−SNR 중앙값) · 습성 p10 = 창 안 (간격/공칭) p10 ·
             창 = 60건 중심 · 칸 = 0.01°(≈1 km) × 1 시간.
         ENV_LOSS    창 평균 M < 10 dB 이고 같은 칸·시간 다른 배들의 M 중앙값도 < 10 dB      — 위반 아님(지도 환경 지표)
-        TX_WEAK     이 배의 칸·시간 평균 잔차가 같은 칸·시간 다른 배 분포(배별 평균의 중앙값)보다 2.5 SE 이상 낮고(n ≥ 25),
-                    서로 다른 칸 2곳 이상에서 그렇다(위치를 바꿔도 지속)                     — 위협 5 ㉠ (통계 기준, 절대 dB 문턱 없음)
+        TX_WEAK     배 단위 — `txweak_ships`(입력 창 전체 잔차 평균 ≤ −4 dB · ≤ −2.5 SE · n ≥ 5, 칸·시간 환경 기준선 뺌)   — 위협 5 ㉠
+                    (2026-10-28 A4 §5-3 ②로 칸·시간 n ≥ 25·칸 2곳 조건을 교체. 그 전 정의는 txweak_ships docstring)
                     <b>배의 속성</b>이라 조건을 만족한 배의 위치 보고 행 전부에 붙인다(창 안 행만이 아니라 — 코디네이터 2026-10-09 저녁,
                     UTC_SYNC_OFFSET 과 같은 배 단위. 정답(생성기 TX_WEAK = 그 배 전 행)과 입도가 같다)
         CONFIRMED   창 평균 M ≥ 10 dB 이고 p10 ≥ 1.5                                            — 위협 5 ㉡ 설정
         UNKNOWN     그 밖(M ≥ 10 인데 p10 < 1.5, 잡음층·표본 없음)                              — 보류
     지배 배수 몫·창 SNR 15 는 생성 데이터 분포라 룰 조건에서 뺐다(ML 입력으로만).
+    txweak_mmsi: detect_all 이 미리 구한 TX_WEAK 배 집합(세기 사칭 룰과 공유). None 이면 여기서 구한다.
     """
     kind = pd.Series(pd.NA, index=d.index, dtype="object")
     hit = pd.Series(False, index=d.index)
@@ -618,30 +665,11 @@ def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict) ->
     env = env[env["size"] >= 2].rename(columns={"median": "env_M"})      # 다른 배가 있어야 환경을 말할 수 있다
     cm = pd.DataFrame({"cell": cell, "hour": hour}).merge(env[["cell", "hour", "env_M"]], on=["cell", "hour"], how="left")
     env_M = pd.Series(cm.env_M.to_numpy(), index=d.index)
-    # 송신기 약함 — 잔차(거리 모델 기준)로 같은 칸·시간 다른 배 대비 2.5 SE
-    txweak_ships: set = set()
-    model, site = ctx.get("rssi_model"), ctx.get("site1")
-    if model is not None and site is not None:
-        from .rssi import NOISE_STD_DB, residual
-        ok = _valid_coord(d) & d.vsi_rssi.notna() & ((d.site_id == 1) if "site_id" in d.columns else True)
-        r = pd.Series(np.nan, index=d.index)
-        if ok.any():
-            r.loc[ok] = residual(d.loc[ok, "lat"], d.loc[ok, "lon"], d.loc[ok, "vsi_rssi"], site[0], site[1], model)
-        rr = pd.DataFrame({"cell": cell, "hour": hour, "mmsi": d.mmsi, "r": r}).dropna(subset=["cell", "r"])
-        per = rr.groupby(["cell", "hour", "mmsi"])["r"].agg(["mean", "size"]).reset_index()
-        per = per[per["size"] >= thr["txweak_min_n"]]
-        if len(per):
-            allm = rr.groupby(["cell", "hour", "mmsi"])["r"].mean().reset_index()
-            others = allm.groupby(["cell", "hour"])["r"].agg(["median", "size"]).reset_index()
-            others = others[others["size"] >= 3].rename(columns={"median": "oth_med"})
-            per = per.merge(others[["cell", "hour", "oth_med"]], on=["cell", "hour"])
-            z = (per["mean"] - per.oth_med) / (NOISE_STD_DB / np.sqrt(per["size"]))
-            weak = per[z <= -thr["txweak_se"]]
-            cells = weak.groupby("mmsi")["cell"].nunique()
-            txweak_ships = set(cells.index[cells >= thr["txweak_min_cells"]])
+    # 송신기 약함 — 배 단위(txweak_ships). detect_all 이 넘겨주면 그대로(세기 사칭 룰의 제외 집합과 같은 집합)
+    tx = txweak_ships(d, thr, ctx) if txweak_mmsi is None else txweak_mmsi
     m_lo = Mw < thr["sig_margin_db"]
     env_lo = env_M < thr["sig_margin_db"]
-    k_tx = d.mmsi.isin(txweak_ships)                      # 배 단위 — 그 배의 위치 보고 행 전부(창 무관)
+    k_tx = d.mmsi.isin(tx)                                # 배 단위 — 그 배의 위치 보고 행 전부(창 무관)
     k_env = win & m_lo & env_lo & ~k_tx
     k_conf = win & (Mw >= thr["sig_margin_db"]) & (p10 >= thr["ri_slow_p10"]) & ~k_tx
     k_unk = win & ~k_env & ~k_tx & ~k_conf
@@ -657,7 +685,11 @@ def report_rate_slow(d: pd.DataFrame, df: pd.DataFrame, thr: dict, ctx: dict) ->
 # 위협 5 ㉡ · 항해 입력 이상
 # ════════════════════════════════════════════════════════════════════
 def nav_input_invalid(df: pd.DataFrame, thr: dict, exclude_mmsi: set | None = None) -> tuple[pd.Series, pd.Series]:
-    """입력 자체가 실제와 다른 것 — 네 종류가 "지속"(연속 ≥ 10 분이고 ≥ 10 건, 설계값)될 때 (결정 문서 §3).
+    """입력 자체가 실제와 다른 것 — 네 종류가 "지속"(연속 ≥ nav_run_min 10 분이고 ≥ nav_run_reports 4 건, 설계값)될 때 (결정 문서 §3).
+
+    10 분은 생성기 NavInputFix.STOP_SUSTAIN_SEC(600 s — 정상 배가 정박 1 로 바뀌기까지 상태 0·SOG<0.5 가 정당한 시간)와 같은 값이고,
+    생성기 라벨 자체에는 창이 없다(고장 배의 전 행 · STATUS_STUCK 은 그중 상태 0 ∧ SOG<0.5 행) — 2026-10-28 A4 §5-3 ③ 확인.
+    홍수 배를 빼지 않는다(thr["nav_exclude_flood"]=False, 2026-10-28 A4): 항해 입력은 보고주기와 독립이고 생성 벌은 한 배가 둘을 같이 가진다.
 
         POS_DEFAULT       좌표 기본값(181/91) 지속
         SOG_NA            SOG 미상(102.3) 지속
@@ -968,7 +1000,7 @@ def txweak_profile(r: pd.Series, dist_km: pd.Series, key: pd.Series) -> pd.DataF
 
 
 def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: set | None = None,
-                        drop: pd.Series | None = None) -> tuple[pd.Series, dict]:
+                        drop: pd.Series | None = None, txweak_mmsi: set | None = None) -> tuple[pd.Series, dict]:
     """모든 메시지의 (보간) 위치로 기대 세기를 내고 잔차가 체계적으로 어긋나면 위치 사칭 (결정 문서 §5-2).
 
         잔차 = 관측 RSSI − 기대 RSSI(위치, site 1 거리 모델). 행 σ≈10 dB 라 창 유의성으로 본다.
@@ -976,8 +1008,12 @@ def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: se
         (B) 그 배의 평소 잔차 중앙값을 뺀 1 h 국소창 — 같은 문턱             — 진짜 배의 사칭 구간
         A ∪ B 가 위반(코디네이터 확인 2026-10-09). pos_kind ABSENT(공칭 3배 동안 위치 보고 0건인데 다른 메시지)는 확정.
         thr["pos_rssi_abs_path"]=False 면 (B) 만 — 실해역(배별 세기 편차가 커서 A 가 정상 배 418척을 집는다, A2 (d-2) 12-1).
-        송신기 약함 후보(24 h 잔차 평균 < 0 · 거리 기울기 |b| ≤ 5 dB/decade · 표준편차 ≤ 12 dB — 잠정 설계값)는 여기서 빼고
-        REPORT_RATE_SLOW(TX_WEAK) 쪽으로 넘긴다. group_kind(같은 칸·시간 여러 MMSI 잔차 동일)는 feature 로만.
+        txweak_mmsi(thr["txweak_excludes_rssi"] 가 켜졌을 때 detect_all 이 넘김): <b>TX_WEAK 배(`txweak_ships`, 배 단위 판정)를 세기 경로
+        (A)(B) 의 제외 집합으로 먼저 뗀다</b> — 2026-10-28 A4 §5-3 ①. 송신기가 약한 배는 잔차가 늘 음수라 (A) 가 사칭으로 집었다(ds_015 룰
+        FP 1.9만 행 전부 TX_WEAK 배, A2 CHANGES §5-1). 그러나 수신소 1곳에서는 "약한 송신기"와 "신고보다 먼 곳의 송신기(잔차 음수인 사칭)"를
+        세기만으로 가를 수 없어(ds_012~014 사칭 배 32척 중 9~17척이 잔차 음수) 켜면 RSSI 룰 F1 이 2벌에서 5 p 내린다 → 기본은 끔(THRESHOLDS).
+        ABSENT(위치 미확인)는 세기와 무관하므로 그대로 본다. 남는 송신기 약함 후보(24 h 잔차 평균 < 0 · 거리 기울기 |b| ≤ 5 dB/decade ·
+        표준편차 ≤ 12 dB — 잠정 설계값)는 전처럼 빼고 REPORT_RATE_SLOW(TX_WEAK) 쪽으로 넘긴다. group_kind 는 feature 로만.
     """
     from .rssi import NOISE_STD_DB, expected_rssi, haversine_km
     hit, kind = _empty(df), _attr(df)
@@ -992,6 +1028,8 @@ def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: se
     m = P.lat_i.notna() & df.loc[P.index, "vsi_rssi"].notna() & (df.loc[P.index, "site_id"] == 1)
     if drop is not None:
         m &= ~drop.reindex(P.index, fill_value=False)
+    if txweak_mmsi:
+        m &= ~df.loc[P.index, "mmsi"].isin(txweak_mmsi)       # ① TX_WEAK 배 선제외(세기 경로만)
     Q = P[m]
     txweak: set = set()
     if len(Q) >= thr["pos_rssi_min_n"]:
@@ -1469,8 +1507,9 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None, ctx: dict | None = Non
     """모든 규칙을 돌려 15코드 bool 열 + 속성 열(ATTR_COLS) + code_primary 한 장으로 돌려준다.
 
     순서가 곧 오염 제거다 —
-        홍수 → 기지국 메시지(주체 → 사칭) → 점프 → 세기(점프 행·홍수 배 제외) → 정적 정보 → 육지(스푸핑 배 제외)
-        → 보고주기 가족(홍수 배 제외, Msg 2 할당 구간 면제; FAST > OFFGRID > SLOW 가족 배타) → 항해 입력
+        홍수 → 기지국 메시지(주체 → 사칭) → 점프 → TX_WEAK 배(배 단위) → 세기(점프 행·홍수 배 제외 · 스위치 txweak_excludes_rssi 면 TX_WEAK 배도)
+        → 정적 정보 → 육지(스푸핑 배 제외) → 보고주기 가족(홍수 배 제외, Msg 2 할당 구간 면제; FAST > OFFGRID > SLOW 가족 배타)
+        → 항해 입력(홍수 배 포함 — 스위치 nav_exclude_flood)
         → 채널 교대 → 슬롯 점유표(홍수 배 제외) → time-out.
     ctx (선택): sites(rx_sites) · msg20(예약 블록, timeout 포함이면 FATDMA 판정) · msg5 · msg22. 없으면 그 근거만 꺼진다.
     detail (선택): 근거별 판정·중간 표를 채워 준다(측정·문서용).
@@ -1488,25 +1527,28 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None, ctx: dict | None = Non
     sbs, sa, sbs_parts = spoof_base_station(df, t, wl, ctx)
     sbs &= ~unauth
     jump, jk, J = spoof_position_jump(df, t, exclude_mmsi=flood_mmsi, flood_mmsi=flood_mmsi)
-    pos_rssi, pa = spoof_position_rssi(df, t, ctx, exclude_mmsi=flood_mmsi, drop=jump | flood)
+    # 보고주기 가족의 공통 입력을 먼저 — TX_WEAK 배(배 단위)는 세기 사칭의 제외 집합이기도 하다(2026-10-28 A4 ①)
+    d = rate_inputs(df, t, exclude_mmsi=flood_mmsi)
+    txweak = txweak_ships(d, t, ctx) if len(d) else set()
+    pos_rssi, pa = spoof_position_rssi(df, t, ctx, exclude_mmsi=flood_mmsi, drop=jump | flood,
+                                       txweak_mmsi=txweak if t.get("txweak_excludes_rssi") else None)
     # ABSENT 는 주체가 이미 가려진 행(가짜 국·질의 홍수 배의 질의 행)에는 붙이지 않는다 — 가족 밖 우선순위
     iflood = interrogation_flood(df, t)
     pos_rssi &= ~(unauth | iflood | (df.mmsi.isin(set(df.mmsi[iflood])) & df.msg_type.isin(QUERY_MSG)))
     static = spoof_static_data(df, t, ctx)
     spoof_mmsi = set(df.mmsi[jump | (pos_rssi & (pa["pos_kind"] != "ABSENT"))])
     land = on_land_rule(df, t, exclude_mmsi=flood_mmsi | spoof_mmsi)
-    # 보고주기 가족 — 공통 입력 한 번
-    d = rate_inputs(df, t, exclude_mmsi=flood_mmsi)
+    # 보고주기 가족 — 공통 입력(d)은 위에서 한 번
     fast = _empty(df); offgrid = _empty(df); slow = _empty(df)
     if len(d):
         f = report_rate_fast(d, t)
         o = report_interval_offgrid(d, t) & ~f
-        s, sk = report_rate_slow(d, df, t, ctx)
+        s, sk = report_rate_slow(d, df, t, ctx, txweak_mmsi=txweak)
         s &= ~f & ~o
         sk = sk.where(~(f | o))
         fast.loc[d.index] = f; offgrid.loc[d.index] = o; slow.loc[d.index] = s
         attrs["slow_kind"].loc[d.index] = sk
-    nav, nk = nav_input_invalid(df, t, exclude_mmsi=flood_mmsi)
+    nav, nk = nav_input_invalid(df, t, exclude_mmsi=flood_mmsi if t.get("nav_exclude_flood") else None)
     ch = ch_alternation_fail(df, t, ctx, exclude_mmsi=flood_mmsi, d_rate=d if len(d) else None)
     smap, smk = slot_map_violation(df, t, ctx, wl, exclude_mmsi=flood_mmsi)
     stb, stk, stbasis = slot_timeout_bad(df, t, exclude_mmsi=flood_mmsi)
@@ -1548,6 +1590,7 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None, ctx: dict | None = Non
         detail["rssi_model"] = ctx.get("rssi_model")
         detail["flood_mmsi"] = flood_mmsi
         detail["txweak_candidates"] = pa.get("txweak_candidates", set())
+        detail["txweak_ships"] = txweak
         detail["jump_metrics"] = J
         detail["rate_inputs"] = d
     return out

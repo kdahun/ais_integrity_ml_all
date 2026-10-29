@@ -44,7 +44,8 @@ from aisint.engines.threat import rssi as RS  # noqa: E402  — 호출만, 수�
 from aisint.engines.threat import rules as R  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
-DATASETS = {"ds_015": {"key": "ds015", "db": dbenv.DATAGEN},          # 2026-10-09 A2 평가 벌 (학습 ds_012~014 · 15코드)
+DATASETS = {"ds_015": {"key": "ds015", "db": dbenv.DATAGEN},          # 2026-10-09 A2 평가 벌 (학습 ds_012~014 · 15코드) — 항목은 남김
+            "ds_024": {"key": "ds024", "db": dbenv.DATAGEN},          # 2026-10-28 A4 평가 벌 (학습 ds_016~023 · 15코드 · 룰 §5-3 ②③)
             "real": {"key": "real", "db": dbenv.REAL}}
 KEY = ["site_id", "mmsi", "msg_type", "vsi_time", "vsi_slot", "channel"]
 POS_MSG = (1, 2, 3, 4, 11, 18, 19)          # 좌표가 있는 메시지 종류(엔진 조회 기준 1·2·3·4·11)

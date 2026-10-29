@@ -56,7 +56,12 @@ def _window(ap):
                     help="ship_groups.py 산출 JSON(항적 가족 단위 A/B/F). 주면 --group-runs 대신 이것으로 무리를 정하고 "
                          "표에 run·ship_family 열을 넣으며 train/valid 분할도 가족 단위로 한다")
     ap.add_argument("--keep-groups",
-                    help="표에 남길 무리 (기본: train=A,F · eval=B,F)")
+                    help="표에 남길 무리 (기본: train=A,F,S · eval=B,F,S — S 는 정식 국, 2026-10-28 A4 ②)")
+    # 2026-10-28 A4 ③(잠정) — 생성기 TX_WEAK 라벨은 배 속성이라 그 배의 모든 메시지(Msg 5·12·10·6 …)에 붙지만 REPORT_RATE_SLOW 룰·feature 는
+    # 위치 보고 행만 본다. 비위치 행은 어떤 판정기도 볼 수 없는 행이라 정답을 위치 보고 행으로 좁힌다(그 행의 SLOW 정답 0·slow_kind 비움).
+    ap.add_argument("--slow-pos-only", dest="slow_pos_only", action="store_true", default=True,
+                    help="REPORT_RATE_SLOW(TX_WEAK 갈래) 정답을 위치 보고 행(Msg 1/2/3/18/19/27)으로 좁힌다 (기본 켬, 2026-10-28 A4 ③ 잠정)")
+    ap.add_argument("--no-slow-pos-only", dest="slow_pos_only", action="store_false", help="위 보정을 끈다(전 회차와 같은 정답)")
     ap.add_argument("--valid-share", type=float, default=0.25,
                     help="train 표에서 valid 로 보낼 MMSI 비율 (기본 0.25)")
     # 2026-10-08 ML 통합 §1 — 동결 룰베이스 EVENT9 를 학습 목표로. run_rules.py --out-dir 산출을 읽는다.
@@ -73,7 +78,7 @@ def _window(ap):
 
 _WIN = (_window(argparse.ArgumentParser(description=__doc__.splitlines()[0])).parse_args()
         if __name__ == "__main__" else
-        argparse.Namespace(since=None, until=None, site="1", name=None, real=False))
+        argparse.Namespace(since=None, until=None, site="1", name=None, real=False, slow_pos_only=True))
 
 # 실해역 모드의 화이트리스트 — 룰(detect_all)·feature 가 같은 파일을 보게 환경변수로 준다.
 # 이미 창에서 AISINT_BASE_WHITELIST 를 줬으면 그 값이 이긴다(envfile 규칙과 같다).
@@ -140,6 +145,8 @@ LABEL_EXCLUDE = {"FATDMA_INTRUSION", "RI_TOO_FAST", "SLOT_NUM_OFFSET_SYNC"}
 THREAT_CODES = list(threat_rules.CODES)
 
 KEY_TIME = ["site_id", "mmsi", "vsi_time"]
+# 위치 보고 메시지(SLOW 정답을 좁힐 때의 "위치 보고 행") — Class A 1/2/3 · Class B 18/19 · 장주기 27
+SLOW_POS_MSG = (1, 2, 3, 18, 19, 27)
 KEY_FRAME = ["site_id", "mmsi", "frame", "channel", "vsi_slot"]
 
 
@@ -850,6 +857,16 @@ def main_threat19(a) -> int:
     T = pd.concat([T, rule_frame(flags.loc[F.index]), truth_labels(V, a.truth), env_loss_truth(V, a.truth)], axis=1)
     env = (T["truth_env_loss_n"] > 0) & T["truth_slow_kind"].isna()
     T.loc[env, "truth_slow_kind"] = "ENV_LOSS"
+    # 2026-10-28 A4 ③(잠정): TX_WEAK 정답을 위치 보고 행으로 좁힌다 — 비위치 행(Msg 5·12·10·6 …)의 SLOW 정답 0·slow_kind 비움
+    n_slow_strip = 0
+    if getattr(a, "slow_pos_only", True):
+        m_tx = (T["truth_slow_kind"] == "TX_WEAK").fillna(False).to_numpy() & ~T["msg_type"].isin(SLOW_POS_MSG).to_numpy()
+        n_slow_strip = int(m_tx.sum())
+        if n_slow_strip:
+            T.loc[m_tx, "y_truth__REPORT_RATE_SLOW"] = 0
+            T.loc[m_tx, "truth_slow_kind"] = pd.NA
+            print(f"  정답 보정(--slow-pos-only): TX_WEAK 비위치 행 {n_slow_strip:,}행의 REPORT_RATE_SLOW 정답을 뗌 "
+                  f"(메시지 종류 {T.loc[m_tx, 'msg_type'].value_counts().to_dict()} · 배 {T.loc[m_tx, 'mmsi'].nunique()}) — 2026-10-28 A4 ③ 잠정")
     # 2026-10-09: 옛 벌의 GHOST_FLEET 배는 제외 집합(학습·채점에서 그 배 행을 뺀다)
     n_ex = int(T.truth_exclude.sum())
     if n_ex:
@@ -892,18 +909,18 @@ def main_threat19(a) -> int:
         T["ship_family"] = T["mmsi"].astype("int64")
         T["grp"] = T["mmsi"].map(lambda m: grp["groups"].get(str(int(m)), "F"))
     keep = set(a.keep_groups.split(",")) if a.keep_groups else (
-        {"A", "F"} if a.role == "train" else {"B", "F"})
+        {"A", "F", "S"} if a.role == "train" else {"B", "F", "S"})
     print(f"\n  배 무리 ({'+'.join(grp['runs'])}, 단위 {grp.get('unit', 'mmsi')}) 공유 {grp['n_shared']} · "
           f"한쪽에만 {grp['n_only']} · 이 표에 남기는 무리 {sorted(keep)}")
-    print(f"  {'코드 (정답 양성 행)':28s} {'A':>9s} {'B':>9s} {'F':>9s}   (무리 나누기 전 이 구간 전체)")
+    print(f"  {'코드 (정답 양성 행)':28s} {'A':>9s} {'B':>9s} {'F':>9s} {'S':>7s}   (무리 나누기 전 이 구간 전체 · S = 정식 국)")
     by_grp, by_grp_m = {}, {}
     for c in CODES_ALL:
         n = T.groupby("grp")[f"y_truth__{c}"].sum()
         nm = T[T[f"y_truth__{c}"] > 0].groupby("grp")["mmsi"].nunique()
-        by_grp[c] = {g_: int(n.get(g_, 0)) for g_ in "ABF"}
-        by_grp_m[c] = {g_: int(nm.get(g_, 0)) for g_ in "ABF"}
-        print(f"  {c:28s} {by_grp[c]['A']:>9,} {by_grp[c]['B']:>9,} {by_grp[c]['F']:>9,}   "
-              f"배 {by_grp_m[c]['A']}/{by_grp_m[c]['B']}/{by_grp_m[c]['F']}")
+        by_grp[c] = {g_: int(n.get(g_, 0)) for g_ in "ABFS"}
+        by_grp_m[c] = {g_: int(nm.get(g_, 0)) for g_ in "ABFS"}
+        print(f"  {c:28s} {by_grp[c]['A']:>9,} {by_grp[c]['B']:>9,} {by_grp[c]['F']:>9,} {by_grp[c]['S']:>7,}   "
+              f"배 {by_grp_m[c]['A']}/{by_grp_m[c]['B']}/{by_grp_m[c]['F']}/{by_grp_m[c]['S']}")
     T = T[T.grp.isin(keep)].copy()
 
     if a.role == "train":
@@ -938,6 +955,7 @@ def main_threat19(a) -> int:
         "role": a.role, "rows": len(T), "features": list(F.columns), "codes": CODES_ALL,
         "threat_codes": THREAT_CODES, "rule_codes": [c for c in CODES_ALL if c not in THREAT_CODES],
         "attr_cols": list(threat_rules.ATTR_COLS), "excluded_ghost_rows": n_ex,
+        "slow_pos_only": bool(getattr(a, "slow_pos_only", True)), "slow_pos_only_stripped_rows": n_slow_strip,
         "truth_kinds": {c: {a_: {str(k): int(v) for k, v in T[f"truth_{a_}"].value_counts().items()}
                             for a_ in threat_rules.ATTR_OF_CODE.get(c, ())} for c in CODES_ALL},
         "rule_kinds": {c: {a_: {str(k): int(v) for k, v in T[f"rule_{a_}"].value_counts().items()}

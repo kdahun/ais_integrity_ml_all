@@ -1,4 +1,6 @@
 // 📊 모델 성능 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08 ML 통합: 28코드 · 핵심 feature 표 · 2026-10-09 A2: 15코드 · 속성(kind) 참고 표).
+// 정답 있는 평가 벌 — 두 번째 인자로 바꿀 수 있다(기본 ds_024, 2026-10-28 A4)
+const TRUTH_DS = process.argv[3] || 'ds_024';
 //
 //   node tests/datagen_view/compare_render_check.js [http://127.0.0.1:8799]
 //
@@ -71,7 +73,7 @@ function check(name, ok, info = '') { console.log((ok ? '  ✔ ' : '  ✘ ') + n
     check(`버전 ${v}: 15코드`, codes.length === 15 && out.includes('15코드'), `${codes.length}`);
     check(`버전 ${v}: 머리글에 코드 수`, out.includes(`${codes.length}코드`));
     check(`버전 ${v}: hold 제외 안내`, out.includes('hold'));
-    check(`버전 ${v}: 띠 — 학습 ds_012·ds_013·ds_014 · 평가 ds_015 · 채점 횟수 · 코드 15`, out.includes('평가 ds_015') && out.includes('시험지 채점') && out.includes('코드 15(2026-10-09 재정의)'), (out.match(/학습 [^<]*/) || [''])[0].slice(0, 120));
+    check(`버전 ${v}: 띠 — 학습 벌 · 평가 ${TRUTH_DS} · 채점 횟수 · 코드 15`, out.includes(`평가 ${TRUTH_DS}`) && out.includes('시험지 채점') && out.includes('코드 15(2026-10-09 재정의)'), (out.match(/학습 [^<]*/) || [''])[0].slice(0, 120));
     const kr = api[v].kind_rows || [];
     check(`버전 ${v}: 속성(kind)별 F1 참고 표`, kr.length > 0 && out.includes('속성(갈래)별 F1') && out.includes('위반 아님'), `kind 행 ${kr.length}`);
     const f1cells = (out.match(/class="f1/g) || []).length;

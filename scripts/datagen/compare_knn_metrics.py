@@ -322,7 +322,7 @@ def main() -> int:
     ap.add_argument("--eval-table", type=Path, default=OUT / "ml_table_ds011.parquet",
                     help="평가표 — 판정·채점에만 (기본 ds_011)")
     ap.add_argument("--eval-groups", default=None,
-                    help="정식 채점 무리(grp 열, 예 B,F). 기본: 표에 A 가 섞여 있으면 B,F (compare_models 와 같다)")
+                    help="정식 채점 무리(grp 열, 예 B,F,S). 기본: 표에 A 가 섞여 있으면 B,F,S (compare_models 와 같다 · S = 정식 국)")
     ap.add_argument("--min-pos", type=int, default=30,
                     help="train 양성이 이보다 적은 코드는 학습 불가 — train_knn.py 와 같은 기준")
     ap.add_argument("--out", type=Path, default=OUT / "knn_metric_compare.json")
@@ -362,7 +362,7 @@ def main() -> int:
     # 정식 평가 무리 — 학습쪽 가족(A)이 섞인 표면 B+F 만 (2026-10-08 A2; compare_models 와 같은 규칙)
     if "grp" in E.columns:
         present = set(E.grp.unique())
-        groups = set(a.eval_groups.split(",")) if a.eval_groups else ({"B", "F"} if present - {"B", "F"} else None)
+        groups = set(a.eval_groups.split(",")) if a.eval_groups else ({"B", "F", "S"} & present if present - {"B", "F", "S"} else None)
         if groups:
             n0 = len(E)
             E = E[E.grp.isin(groups)].reset_index(drop=True)
