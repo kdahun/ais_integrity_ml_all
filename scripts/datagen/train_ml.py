@@ -246,6 +246,11 @@ def main_versioned(a) -> int:
                "train_pos_mmsi": int(pos_m), "winsorize": {f: list(b) for f, b in bounds.items()},
                "hold_group": MF.HOLD_GROUP.get(c), "hold_policy": "exclude" if a.target == "rule" else "include",
                "hold_excluded": {"train": int((tr.to_numpy() & held).sum()), "valid": int((va.to_numpy() & held).sum())}}
+        if c in MF.RULE_ONLY:
+            rec.update(trained=False, rule_only=True, reason=MF.RULE_ONLY[c])
+            print(f"  {c:28s} 양성 {pos:>7,} — 룰 전담 (ML 끔)")
+            report.append(rec)
+            continue
         if pos < a.min_pos:
             rec.update(trained=False, reason=f"train 양성 {pos}행 < {a.min_pos}")
             print(f"  {c:28s} 양성 {pos:>7,} — 학습 불가 ({rec['reason']})")

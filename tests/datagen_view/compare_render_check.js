@@ -1,6 +1,6 @@
 // 📊 모델 성능 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08 ML 통합: 28코드 · 핵심 feature 표 · 2026-10-09 A2: 15코드 · 속성(kind) 참고 표).
 // 정답 있는 평가 벌 — 두 번째 인자로 바꿀 수 있다(기본 ds_024, 2026-10-28 A4)
-const TRUTH_DS = process.argv[3] || 'ds_024';
+const TRUTH_DS = process.argv[3] || 'ds_033';
 //
 //   node tests/datagen_view/compare_render_check.js [http://127.0.0.1:8799]
 //
@@ -88,6 +88,14 @@ function check(name, ok, info = '') { console.log((ok ? '  ✔ ' : '  ✘ ') + n
       check(`버전 ${v}: feature 선택 전 안내`, out.includes('SHAP') || out.includes('select_features'));
     }
     if (v === 'R') check('버전 R: 룰 따라 하기 표', out.includes('룰 판정을 얼마나 따라 하나'));
+    // 2026-10-30 A6: 룰 전담(meta.rule_only) — ML 칸이 "룰 전담" · 룰 칸은 F1 그대로 · 평균에서 뺀다
+    { const ro = Object.keys(api[v].meta.rule_only || {});
+      if (ro.length) {
+        const ml = api[v].rows.filter(r => ro.includes(r.code) && r.model !== 'rule');
+        check(`버전 ${v}: 룰 전담 ML 칸 ${ro.join(',')}`, out.includes('룰 전담') && ml.length > 0 && ml.every(r => r.rule_only && !r.trained), `ML 행 ${ml.length}`);
+        const avg = api[v].meta.averages || {};
+        check(`버전 ${v}: 평균 코드 수 = 14(룰 전담 제외)`, ['xgb', 'knn'].every(m => (avg[`${v}_${m}`] || {}).n === codes.length - ro.length), ['xgb', 'knn'].map(m => (avg[`${v}_${m}`] || {}).n).join('/'));
+      } else check(`버전 ${v}: 룰 전담 코드 없음(옛 채점)`, !out.includes('룰 전담')); }
   }
   console.log(fails ? `\n실패 ${fails}` : '\n전부 통과');
   process.exit(fails ? 1 : 0);

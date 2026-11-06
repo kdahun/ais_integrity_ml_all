@@ -52,6 +52,12 @@ CODES = TH.ml_codes()
 THREAT_CODES = list(R.CODES)
 RULE_CODES = [c for c in CODES if c not in THREAT_CODES]           # 2026-10-09: 비어 있다
 REFERENCE_RULE_CODES = list(TH.REFERENCE_RULE_CODES)
+# 룰 전담 코드 — ML(XGB·kNN, G·R) 은 학습·판정하지 않고 화면·위험 지도·위험군에는 룰 값을 쓴다(사용자 결정 2026-10-30 ①-A).
+# SPOOF_BASE_STATION: 사칭 대상이 정식 국 3곳뿐이라 train 2척·학습/평가에 같은 MMSI(정식 국 S 양쪽) — 배울 수 없고 외울 뿐이며,
+# 실해역에서 일본 기지국 3곳(431…)을 사칭으로 잡았다(A5 §7-2). 학습 코드 목록에서 빼는 곳은 전부 이 표 하나를 본다.
+RULE_ONLY: dict[str, str] = {
+    "SPOOF_BASE_STATION": "룰 전담(사용자 결정 2026-10-30) — 사칭 대상이 정식 국 3곳뿐이라 학습 불가, ML 판정 끔",
+}
 # 코드 속성 열(kind) — 학습표에 rule_<속성>·truth_<속성> 으로 들어간다. feature 금지(정답 유도 열).
 ATTR_COLS = list(R.ATTR_COLS)
 

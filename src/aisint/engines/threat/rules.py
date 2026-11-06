@@ -83,6 +83,8 @@ THRESHOLDS = {
                                      #   지시서 규칙("나빠지는 코드가 있으면 되돌린다")대로 기본 False — 코디네이터·사용자 결정 항목(잠정)
     "nav_exclude_flood": False,      # 항해 입력 판정에서 홍수 배를 빼나. 2026-10-28 A4: 생성 벌은 한 배가 SLOT_FLOOD 와 NAV_* 를 같이 가질 수 있고
                                      #   (ds_013 7척 2.1만 행) 항해 입력(status·SOG·좌표)은 보고주기와 독립이라 빼지 않는다 — 전(True)엔 NAV 룰 F1 82.5~94.3
+    "fatdma_all_pos": True,          # INTRUSION_FATDMA 를 선박 위치 보고 전부(Msg 1·2·3, 홍수 배 포함)에서 보나. 2026-10-30 A6: 예약 칸 송신은 접속 방식·
+                                     #   홍수와 무관한 물리적 사실(§A2-3.3.4.3.1) — 전(False = SOTDMA·홍수 제외)엔 ds_016 정답 509행 중 445행이 예약 칸 안인데 60행만 적중
     "cell_deg": 0.01,                # 칸 크기(도) ≈ 1 km
     "nav_run_min": 10.0,             # 항해 입력 이상 "지속" = 연속 이 분 이상 — 생성기 NavInputFix.STOP_SUSTAIN_SEC = 600 s(정박 판정 지속, 코디네이터 2026-10-09 (6))와
                                      #   같은 값: 정상 배도 이 안에서는 상태 0·SOG < 0.5 가 정당하다(§5-3 ③ 2026-10-28 A4 확인 — 생성기 라벨 자체엔 창이 없고 고장 배 전 행)
@@ -1259,9 +1261,12 @@ def slot_map_violation(df: pd.DataFrame, thr: dict, ctx: dict, wl: pd.DataFrame 
                             예고 10건 창에서 미이행 비율 ≥ 0.5 인 미이행 행
         RESELECT_OUT_OF_SI  time-out 0 의 재선택 편차 |offset − 2250| > 0.2·NI 인 비율이 t0 16건 창에서 ≥ 0.25 인 창의 t0 행
                             (절대 하한 30 슬롯 삭제; 위반 배는 NS 를 사이에 두고 큰 값·작은 값을 오가므로 창으로 본다)
-        INTRUSION_VESSEL    다른 배가 time-out T 로 점유를 선언한 (채널, 슬롯)을 그 T 프레임 안에 썼다
-        INTRUSION_FATDMA    정식 국 Msg 20 이 예약한 (채널, 슬롯, 프레임) — 송신 슬롯 기준 상대 offset, timeout 분 동안 유효
-    홍수 배는 뺀다. 우선순위는 위 순서.
+        INTRUSION_VESSEL    다른 배가 time-out T ≥ 1 로 점유를 선언한 (채널, 슬롯)을 그 T 프레임 안에 썼다(같은 수신소에 들린 선언).
+                            둘 다 선언했으면 늦게 점유를 시작한 쪽이 침범(2026-10-30 A6 — 사용자 정의 "이전 프레임에 다른 배가
+                            이미 예약해 둔 슬롯에 끼어든 배")
+        INTRUSION_FATDMA    정식 국 Msg 20 이 예약한 (채널, 슬롯, 프레임) — 송신 슬롯 기준 상대 offset, timeout 분 동안 유효.
+                            선박 위치 보고 전부(Msg 1·2·3, 홍수 배 포함 — 2026-10-30 A6, 스위치 fatdma_all_pos)
+    홍수 배는 뺀다(FATDMA 만 예외). 우선순위는 위 순서.
     """
     hit, kind = _empty(df), _attr(df)
     S = _sotdma_rows(df, exclude_mmsi)
@@ -1310,6 +1315,9 @@ def slot_map_violation(df: pd.DataFrame, thr: dict, ctx: dict, wl: pd.DataFrame 
         rate = _roll(hidev, Z.mmsi, thr["reselect_window"], min_periods=max(4, thr["reselect_window"] // 3))
         put(Z.index[rate.notna() & (rate >= thr["reselect_rate"])], "RESELECT_OUT_OF_SI")
     # ── INTRUSION_VESSEL — 남이 선언한 점유
+    # 사용자 정의(2026-10-30): "이전 프레임에 다른 배가 이미 예약해 둔 슬롯에 끼어든 배". 예약 = SOTDMA 통신상태 time-out T ≥ 1
+    # (§A2-3.3.7.2.2 — T 는 이 슬롯을 앞으로 더 쓸 프레임 수, 0 이면 이번이 마지막) → 선언 프레임 f 의 다음 f+1 … f+T 가 살아 있는 프레임.
+    # 같은 수신소에 들린 선언만 본다(들리는 배 — 생성기 지시서 B §2 ④-1 과 같은 조건).
     src = S[S.to >= 1]
     if len(src):
         T = src.to.to_numpy()
@@ -1317,16 +1325,22 @@ def slot_map_violation(df: pd.DataFrame, thr: dict, ctx: dict, wl: pd.DataFrame 
         offs = np.arange(T.sum()) - np.repeat(np.cumsum(T) - T, T) + 1
         own = pd.DataFrame({"site_id": rep_.site_id.astype(int).to_numpy(), "owner": rep_.mmsi.to_numpy(),
                             "channel": rep_.channel.astype(str).to_numpy(), "slot": rep_.slot.to_numpy(),
-                            "frame": rep_.frame.to_numpy() + pd.to_timedelta(offs, unit="m")}).drop_duplicates()
+                            "frame": rep_.frame.to_numpy() + pd.to_timedelta(offs, unit="m"),
+                            "decl": rep_.frame.to_numpy()})
+        # 한 (국·채널·슬롯·살아 있는 프레임)에 같은 주인의 선언이 여럿이면(매 프레임 T−1 로 다시 선언) 가장 이른 선언 = 그 점유의 시작
+        own = own.groupby(["site_id", "owner", "channel", "slot", "frame"], as_index=False)["decl"].min()
         rows = S[["site_id", "mmsi", "channel", "slot", "frame"]].reset_index(names="r_i")
         rows["site_id"] = rows.site_id.astype(int); rows["channel"] = rows.channel.astype(str)
         mm = rows.merge(own, on=["site_id", "channel", "slot", "frame"])
         mm = mm[mm.owner != mm.mmsi]
-        # 자기도 그 자리를 앞서 선언했으면(두 선언이 겹침) 침범자는 늦게 선언한 쪽 — 여기서는 "선언 없이 쓴 행"만 침범으로
+        # 자기도 그 자리를 선언해 두었으면(두 선언이 겹침) 침범자는 <b>늦게 선언한 쪽</b>이다. 2026-10-30 A6 전에는 자기 선언이 있으면
+        # 무조건 침범이 아니라고 봐, 끼어든 배가 다음 프레임부터 자기 time-out 을 실으면(정상 SOTDMA 동작) 피해 배의 선언이 살아 있는
+        # 동안에도 놓쳤다. 이제 자기 점유 시작(decl)이 남의 점유 시작보다 늦으면 침범, 같거나 이르면(자기가 먼저 임자) 아니다.
         if len(mm):
-            self_own = own.rename(columns={"owner": "mmsi"})
-            mine = rows.merge(self_own, on=["site_id", "mmsi", "channel", "slot", "frame"])
-            mm = mm[~mm.r_i.isin(set(mine.r_i))]
+            self_own = own.rename(columns={"owner": "mmsi", "decl": "self_decl"})
+            mm = mm.merge(self_own, on=["site_id", "mmsi", "channel", "slot", "frame"], how="left")
+            first_other = mm.groupby("r_i")["decl"].transform("min")
+            mm = mm[mm.self_decl.isna() | (mm.self_decl > first_other)]
             if len(mm):
                 put(pd.Index(mm.r_i.unique()), "INTRUSION_VESSEL")
     # ── INTRUSION_FATDMA — 정식 국 Msg 20 예약
@@ -1356,7 +1370,16 @@ def slot_map_violation(df: pd.DataFrame, thr: dict, ctx: dict, wl: pd.DataFrame 
                     res.extend((site, r.channel, sl, fr) for sl in slots)
         if res:
             R_ = pd.DataFrame(res, columns=["site_id", "channel", "slot", "frame"]).drop_duplicates()
-            rows = S[["site_id", "channel", "slot", "frame"]].reset_index(names="r_i")
+            # 2026-10-30 A6: 예약 칸 송신은 접속 방식·홍수 여부와 무관한 물리적 사실(§A2-3.3.4.3.1 "should not use FATDMA reserved
+            # slots") — SOTDMA 행(S, 홍수 배 제외)만 보던 것을 선박 위치 보고 전부(Msg 1·2·3, 홍수 배 포함)로. ds_016 정답 509행 중
+            # Msg 3 305행·홍수 배 397행을 전에는 못 봤다(CHANGES §1). 생성기도 홍수 배의 예약 칸 송신에 FATDMA 라벨을 붙인다.
+            P = df[df.msg_type.isin(POS_MSG) & df.vsi_slot.notna() & df.channel.isin(("A", "B"))
+                   & (df.mmsi >= SHIP_MMSI_MIN) & _vdm(df)]
+            if thr.get("fatdma_all_pos", True):
+                rows = pd.DataFrame({"site_id": (P.site_id if "site_id" in P.columns else pd.Series(1, index=P.index)),
+                                     "channel": P.channel, "slot": P.vsi_slot.astype(int), "frame": P.frame}).reset_index(names="r_i")
+            else:
+                rows = S[["site_id", "channel", "slot", "frame"]].reset_index(names="r_i")
             rows["site_id"] = rows.site_id.astype(int); rows["channel"] = rows.channel.astype(str)
             mm = rows.merge(R_, on=["site_id", "channel", "slot", "frame"])
             if len(mm):

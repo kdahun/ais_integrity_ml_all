@@ -74,19 +74,19 @@ FEATURE_JSON = config.OUTPUT / "datagen" / "ml_features_percode.json"   # select
 # 학습·평가 전이면 화면에 그대로 보여 줄 명령 — docs/datagen/2026-10-01-model-compare-RUN.md 와 같다
 RUN_COMMANDS = [
     "# 설정은 저장소 뿌리 .env.local 에서 읽는다 — 없으면: Copy-Item .env.example .env.local",
-    "# 전체 순서(학습 ds_016~023 · 평가 ds_024 · 15코드 · 2026-10-28 A4)는 docs/datagen/2026-10-28-retrain-ds016-024-RUN.md — 요지:",
-    "./venv/Scripts/python.exe scripts/datagen/ship_groups.py --train ds_016,ds_017,ds_018,ds_019,ds_020,ds_021,ds_022,ds_023 --eval ds_024 --unit family --eval-share 0.6 --stations both",
-    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds024 --truth ds_024 --role eval "
-    "--since '2020-03-30 09:00' --until '2020-03-31 09:00' --groups output/datagen/ship_groups.json --rules-dir none --keep-groups A,B,F,S",
-    "./venv/Scripts/python.exe scripts/datagen/merge_ml_tables.py --tables ds016,ds017,ds018,ds019,ds020,ds021,ds022,ds023 --name train",
+    "# 전체 순서(학습 ds_025~032 · 평가 ds_033 · 15코드 · 2026-10-30 A6)는 docs/datagen/2026-10-30-retrain-ds025-033-RUN.md — 요지:",
+    "./venv/Scripts/python.exe scripts/datagen/ship_groups.py --train ds_025,ds_026,ds_027,ds_028,ds_029,ds_030,ds_031,ds_032 --eval ds_033 --unit family --eval-share 0.6 --stations both",
+    "./venv/Scripts/python.exe scripts/datagen/build_ml_table.py --name ds033 --truth ds_033 --role eval "
+    "--since '2020-04-08 09:00' --until '2020-04-09 09:00' --groups output/datagen/ship_groups.json --rules-dir none --keep-groups A,B,F,S",
+    "./venv/Scripts/python.exe scripts/datagen/merge_ml_tables.py --tables ds025,ds026,ds027,ds028,ds029,ds030,ds031,ds032 --name train",
     "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target truth --table output/datagen/ml_table_train.parquet --refit-all",
     "./venv/Scripts/python.exe scripts/datagen/train_ml.py --target rule --table output/datagen/ml_table_train.parquet --refit-all",
     "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target truth --table output/datagen/ml_table_train.parquet --metric cosine "
-    "--eval-table output/datagen/ml_table_ds024.parquet",
+    "--eval-table output/datagen/ml_table_ds033.parquet",
     "./venv/Scripts/python.exe scripts/datagen/train_knn.py --target rule --table output/datagen/ml_table_train.parquet --metric cosine "
-    "--eval-table output/datagen/ml_table_ds024.parquet",
+    "--eval-table output/datagen/ml_table_ds033.parquet",
     "./venv/Scripts/python.exe scripts/datagen/compare_models.py --train-table output/datagen/ml_table_train.parquet "
-    "--eval-table output/datagen/ml_table_ds024.parquet --note 'A5 재학습 2026-10-29 (ds_016~023 → ds_024, A4 이어받기)'",
+    "--eval-table output/datagen/ml_table_ds033.parquet --note 'A6 재학습 2026-10-30 (ds_025~032 → ds_033)'",
 ]
 
 
@@ -234,8 +234,8 @@ def _feature_summary() -> dict | None:
 KNN_METRICS_JSON = config.OUTPUT / "datagen" / "knn_metric_compare.json"
 # 결과가 없으면 화면에 보여 줄 명령 — docs/datagen/2026-10-06-knn-metric-compare-RUN.md 와 같다
 KNN_METRICS_COMMANDS = [
-    "# 학습표·평가표(ml_table_train/ds024)는 모델 성능 탭 때 만든 것을 그대로 쓴다",
-    "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py --fresh --eval-table output/datagen/ml_table_ds024.parquet",
+    "# 학습표·평가표(ml_table_train/ds033)는 모델 성능 탭 때 만든 것을 그대로 쓴다",
+    "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py --fresh --eval-table output/datagen/ml_table_ds033.parquet",
     "# 오래 걸리면 공식 하나씩 (결과 파일에 합쳐진다):",
     "./venv/Scripts/python.exe scripts/datagen/compare_knn_metrics.py --metrics nca",
 ]
@@ -273,7 +273,7 @@ def risk_state():
 
 
 @app.get("/api/risk_map")
-def risk_map(dataset: str = "ds_024", site: int | None = None, date: str | None = "all",
+def risk_map(dataset: str = "ds_033", site: int | None = None, date: str | None = "all",
              grid: float = RK.DEFAULT_GRID, hour: str | None = "all", judge: str = "rule",
              version: str = "G", filter: str | None = "all"):
     """칸 집계 JSON — 왼쪽(수신 상태)·오른쪽(위반) 층 값을 칸마다 한 번에. 캐시: 표 mtime + 파라미터."""
@@ -281,7 +281,7 @@ def risk_map(dataset: str = "ds_024", site: int | None = None, date: str | None 
 
 
 @app.get("/api/risk_scatter")
-def risk_scatter(dataset: str = "ds_024", site: int | None = None, date: str | None = "all",
+def risk_scatter(dataset: str = "ds_033", site: int | None = None, date: str | None = "all",
                  grid: float = RK.DEFAULT_GRID, judge: str = "rule", version: str = "G",
                  filter: str | None = "all", layer_l: str = "snr_med", layer_r: str = "viol_rate"):
     """칸×시간대 산점도 점."""
@@ -296,7 +296,7 @@ def risk_cell(dataset: str, ix: int, iy: int, site: int | None = None, date: str
 
 
 @app.get("/api/risk_table")
-def risk_table(dataset: str = "ds_024", version: str = "G", judge: str | None = "any", threat: str | None = "all",
+def risk_table(dataset: str = "ds_033", version: str = "G", judge: str | None = "any", threat: str | None = "all",
                code: str | None = "all", p_min: float | None = None, p_max: float | None = None,
                date: str | None = "all", hour: str | None = "all", grid: float = RK.DEFAULT_GRID,
                cell: str | None = None, mmsi: int | None = None, diff_only: bool = False,
@@ -324,7 +324,7 @@ class RiskReview(BaseModel):
 
 
 @app.get("/api/risk_review")
-def risk_review_get(dataset: str = "ds_024"):
+def risk_review_get(dataset: str = "ds_033"):
     """확인 표시 현재 값 — 같은 키(mmsi·code·hour)의 마지막 줄."""
     rv = RK.review_latest(dataset)
     return {"dataset": dataset, "n": len(rv), "items": [r for r in rv.values()]}
@@ -337,21 +337,21 @@ def risk_review_post(r: RiskReview):
 
 
 @app.get("/api/risk_summary")
-def risk_summary(dataset: str = "ds_024", version: str = "G", model: str = "xgb"):
+def risk_summary(dataset: str = "ds_033", version: str = "G", model: str = "xgb"):
     """위협 종별 집계(§f)."""
     return RK.risk_summary(dataset, version, model)
 
 
 # ── 후속 2026-10-08: 분 단위 창(브라우저 집계) · 위치/혼잡 원인 나누기 · 배 점 ───────────
 @app.get("/api/risk_minutes")
-def risk_minutes(dataset: str = "ds_024", site: int | None = None, date: str | None = "all"):
+def risk_minutes(dataset: str = "ds_033", site: int | None = None, date: str | None = "all"):
     """배×분 요약표 — 열 배열 JSON(GZip). 데이터·수신소·날짜가 바뀔 때만 받고, 창 집계는 브라우저가 한다.
     본문은 서버가 직렬화해 캐시해 둔 bytes 그대로."""
     return Response(content=RK.risk_minutes_json(dataset, site, date), media_type="application/json")
 
 
 @app.get("/api/risk_window")
-def risk_window(dataset: str = "ds_024", site: int | None = None, date: str | None = "all",
+def risk_window(dataset: str = "ds_033", site: int | None = None, date: str | None = "all",
                 grid: float = RK.DEFAULT_GRID, m0: int = 0, m1: int = 10, judge: str = "rule",
                 version: str = "G", filter: str | None = "all"):
     """분 창 [m0, m1) 칸 집계 — 브라우저와 같은 요약표·같은 정의로 서버가 계산(검사용, 반올림 없음)."""
@@ -359,13 +359,13 @@ def risk_window(dataset: str = "ds_024", site: int | None = None, date: str | No
 
 
 @app.get("/api/risk_cause")
-def risk_cause(dataset: str = "ds_024", site: int | None = None, date: str | None = "all", grid: float = RK.DEFAULT_GRID):
+def risk_cause(dataset: str = "ds_033", site: int | None = None, date: str | None = "all", grid: float = RK.DEFAULT_GRID):
     """원인 나누기 — 위치 효과(전체 기간 칸 중앙값) vs 혼잡(그 분 배 수) 설명 몫, 구간별 중앙값·사분위, 시간대 선."""
     return RK.risk_cause(dataset, site, date, float(grid))
 
 
 @app.get("/api/risk_ships")
-def risk_ships(dataset: str = "ds_024", site: int | None = None, date: str | None = "all", hour: str | None = "all",
+def risk_ships(dataset: str = "ds_033", site: int | None = None, date: str | None = "all", hour: str | None = "all",
                judge: str = "rule", version: str = "G", filter: str | None = "all"):
     """배 점(시간 모드) — 선택 안 배마다 마지막 위치·위반·코드·SNR·잔차."""
     return RK.risk_ships(dataset, site, date, hour, judge, version, filter)

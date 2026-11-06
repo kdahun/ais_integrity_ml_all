@@ -282,7 +282,9 @@ def main() -> int:
                                  **{k: None for k in metrics(np.zeros(1), np.zeros(1))}})
                     continue
                 if p is None:
-                    rows.append({**base, "trained": False,
+                    # 룰 전담(MF.RULE_ONLY, 사용자 결정 2026-10-30) — ML 은 학습·판정하지 않는다. 화면은 "룰 전담"으로, 평균에서 뺀다.
+                    ro = {"rule_only": True} if (c in MF.RULE_ONLY or info[c].get("rule_only")) else {}
+                    rows.append({**base, "trained": False, **ro,
                                  "reason": info[c].get("reason", "학습 불가"),
                                  "n_true": int(act.sum()), **{k: None for k in (
                                      "n_pred", "tp", "fp", "fn", "tn", "accuracy",
@@ -373,7 +375,8 @@ def main() -> int:
         return f"{x * 100:5.1f}" if x is not None else "    —"
     print(f"\n{'코드':28s} {'정답':>7s} │ {'룰 F1':>6s} │ {'G xgb':>6s} {'G knn':>6s} │ {'R xgb':>6s} {'R knn':>6s}")
     by = {(r["version"], r["model"], r["code"]): r for r in rows}
-    doc["meta"]["structural_untrained"] = {c: n for c, n in STRUCTURAL_UNTRAINED.items() if c in codes}
+    doc["meta"]["structural_untrained"] = {c: n for c, n in STRUCTURAL_UNTRAINED.items() if c in codes and c not in MF.RULE_ONLY}
+    doc["meta"]["rule_only"] = {c: n for c, n in MF.RULE_ONLY.items() if c in codes}
     avg = {}
     for key in (("-", "rule"), ("G", "xgb"), ("G", "knn"), ("R", "xgb"), ("R", "knn")):
         vals = [(rule_rows[c] if key[1] == "rule" else by[(key[0], key[1], c)]) for c in codes]

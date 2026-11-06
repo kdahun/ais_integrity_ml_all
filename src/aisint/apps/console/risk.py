@@ -55,10 +55,12 @@ REVIEW_JSONL = OUT / "risk_review.jsonl"
 # 2026-10-09 코드 재정의 2(A2): 데이터 선택은 ds_015(평가) · 실해역 뿐 — ds_011·ds_008 은 코드 체계(29코드)가 달라 목록에서 뺐다
 # (옛 결과 파일은 output/datagen/_backup_20261009/).
 # 2026-10-28 A4: ds_024(학습 ds_016~023, 룰 §5-3 ②③·정식 국 양쪽·TX_WEAK 입도) 추가 — ds_015 항목은 비교용으로 남김
-DATASETS = {"ds_024": {"key": "ds024", "label": "생성 데이터 ds_024 (평가 — 학습 ds_016~023 · 코드 15 · A4)"},
+# 2026-10-30 A6: ds_033(학습 ds_025~032, SPOOF_BASE_STATION 룰 전담 · 생성기 정답 3건 수정) 추가 — ds_024·ds_015 는 비교용으로 남김
+DATASETS = {"ds_033": {"key": "ds033", "label": "생성 데이터 ds_033 (평가 — 학습 ds_025~032 · 코드 15 · A6)"},
+            "ds_024": {"key": "ds024", "label": "생성 데이터 ds_024 (평가 — 학습 ds_016~023 · 코드 15 · A4)"},
             "ds_015": {"key": "ds015", "label": "생성 데이터 ds_015 (평가 — 학습 ds_012~014 · 코드 15 · A2)"},
             "real": {"key": "real", "label": "부산 실해역"}}
-TRUTH_DATASETS = ("ds_024", "ds_015")      # 정답지가 있는 벌
+TRUTH_DATASETS = ("ds_033", "ds_024", "ds_015")      # 정답지가 있는 벌
 CODES = TH.ml_codes()            # 위협 엔진 15코드 (2026-10-09 코드 재정의 — 동결 룰베이스 EVENT9 는 참고 열)
 # 코드별 속성(kind) 열 — 룰 판정의 rule_<속성>, 정답의 truth_<속성>. 화면 필터는 "CODE:속성=값" (2026-10-09 A2 (d)-11)
 KIND_ATTRS = {c: tuple(a) for c, a in R.ATTR_OF_CODE.items()}
@@ -497,6 +499,8 @@ def band_meta(meta: dict) -> dict:
             # 실해역: SPOOF_POSITION_RSSI (A) 절대 잔차 경로 미적용 배지 · SPOOF_BASE_STATION 대조 불가(VDO 없음) 배지 (A2 (d)-11·12-1)
             "pos_rssi_abs_path": meta.get("pos_rssi_abs_path", True),
             "sbs_vdo_na": meta.get("sbs_vdo_na"),
+            # 룰 전담 코드(2026-10-30 ①-A) — 지도용 표가 그 코드의 ML 칸에 룰 값을 실었다(build_risk_map). 화면은 "룰 전담" 배지
+            "rule_only": meta.get("rule_only") or {},
             "snr_fit": _snr_fit_summary(meta.get("snr_fit")),
             "preds": {v: (p and {"created": p.get("created"), "commit": p.get("commit"),
                                  "knn_unknown_rate": p.get("knn_unknown_rate")})

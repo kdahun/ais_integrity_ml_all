@@ -74,6 +74,7 @@ SOURCES: dict[str, dict] = {
                                                 "조건은 평균 ≤ −rssi_resid_db 이고 ≤ −txweak_se·SE (세기 사칭 룰과 같은 두 문턱). 전: 칸·시간 n ≥ 25 · 칸 2곳"},
     "txweak_excludes_rssi": {"kind": "설계값", "src": "스위치(2026-10-28 A4 §5-3 ①, 기본 False): TX_WEAK 배를 세기 사칭 (A)(B) 제외 집합으로. ds_012~014 에서 켜면 RSSI 룰 F1 "
                                                   "+1.0/−5.0/−5.7 (잔차 음수인 사칭 배가 TX_WEAK 로 분류) · ON_LAND +2.5/+0.7/+1.9 → 되돌림, 사용자 결정 항목"},
+    "fatdma_all_pos": {"kind": "표준", "src": "스위치(2026-10-30 A6, 기본 True): INTRUSION_FATDMA 를 선박 위치 보고 전부(Msg 1·2·3·홍수 배 포함)에서 — ITU-R M.1371 §A2-3.3.4.3.1 예약 칸 사용 금지는 접속 방식과 무관"},
     "nav_exclude_flood": {"kind": "설계값", "src": "스위치(2026-10-28 A4, 기본 False): 항해 입력 판정에서 홍수 배를 빼나 — 항해 입력은 보고주기와 독립. 생성 벌은 한 배가 SLOT_FLOOD 와 NAV 를 같이 가진다(ds_013 7척 2.1만 행)"},
     "cell_deg": {"kind": "설계값", "src": "칸 0.01° ≈ 1 km (build_risk_map 과 같은 격자)"},
     "nav_run_min": {"kind": "설계값", "src": "항해 입력 이상 '지속' = 연속 10 분 이상 — 생성기 NavInputFix.STOP_SUSTAIN_SEC 600 s(정박 판정 지속, 코디네이터 2026-10-09 (6))와 같은 값. 생성기 라벨엔 창이 없음(고장 배 전 행) — 2026-10-28 A4 §5-3 ③",

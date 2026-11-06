@@ -203,8 +203,9 @@ def main_add(a, T: pd.DataFrame, X: pd.DataFrame, cfg: dict) -> int:
         P = [f for f in pool if f not in hand]
         rec = {"code": c, "train_pos": pos, "valid_pos": vpos, "hand": hand, "candidates": hand + P,
                "hold_excluded": int((tr & hj).sum() + (va & hj).sum())}
-        if pos < a.min_pos or vpos == 0:
-            rec.update(trained=False, reason=(f"train 양성 {pos}행 < {a.min_pos}" if pos < a.min_pos else "valid 양성 0"),
+        if pos < a.min_pos or vpos == 0 or c in MF.RULE_ONLY:
+            rec.update(trained=False, reason=(MF.RULE_ONLY[c] if c in MF.RULE_ONLY else
+                                              f"train 양성 {pos}행 < {a.min_pos}" if pos < a.min_pos else "valid 양성 0"),
                        kept=hand, added=[], shap_share={}, winsorize={"adopted": False, "bounds": {}}, f1_hand=None)
             per[c] = rec
             print(f"  {c:28s} 학습 불가 — {rec['reason']} (손 목록 {len(hand)}개 그대로)")
@@ -326,8 +327,9 @@ def main_filter(a, T: pd.DataFrame, cfg: dict) -> int:
         pos, vpos = int(y[trc].sum()), int(y[vac].sum())
         rec = {"code": c, "train_pos": pos, "valid_pos": vpos, "candidates": cands,
                "hold_excluded": int((tr & hj).sum() + (va & hj).sum())}
-        if pos < a.min_pos:
-            rec.update(trained=False, reason=f"train 양성 {pos}행 < {a.min_pos}", kept=MF.xgb_features(cfg, c),
+        if pos < a.min_pos or c in MF.RULE_ONLY:
+            rec.update(trained=False, reason=(MF.RULE_ONLY[c] if c in MF.RULE_ONLY else f"train 양성 {pos}행 < {a.min_pos}"),
+                       kept=MF.xgb_features(cfg, c),
                        shap_share={}, cutoff=None, winsorize={"adopted": False, "bounds": {}})
             per[c] = rec
             print(f"  {c:28s} 학습 불가 — {rec['reason']}")

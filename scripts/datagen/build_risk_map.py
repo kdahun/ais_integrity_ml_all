@@ -46,10 +46,12 @@ from aisint.engines.threat import rules as R  # noqa: E402
 OUT = ROOT / "output" / "datagen"
 DATASETS = {"ds_015": {"key": "ds015", "db": dbenv.DATAGEN},          # 2026-10-09 A2 평가 벌 (학습 ds_012~014 · 15코드) — 항목은 남김
             "ds_024": {"key": "ds024", "db": dbenv.DATAGEN},          # 2026-10-28 A4 평가 벌 (학습 ds_016~023 · 15코드 · 룰 §5-3 ②③)
+            "ds_033": {"key": "ds033", "db": dbenv.DATAGEN},          # 2026-10-30 A6 평가 벌 (학습 ds_025~032 · SBS 룰 전담 · 생성기 정답 3건 수정)
             "real": {"key": "real", "db": dbenv.REAL}}
 KEY = ["site_id", "mmsi", "msg_type", "vsi_time", "vsi_slot", "channel"]
 POS_MSG = (1, 2, 3, 4, 11, 18, 19)          # 좌표가 있는 메시지 종류(엔진 조회 기준 1·2·3·4·11)
 from aisint.risk import threats as TH  # noqa: E402
+from ml_features import RULE_ONLY  # noqa: E402  — 룰 전담 코드(2026-10-30): ML 칸에 룰 값을 싣는다
 CODES = TH.ml_codes()            # 위협 엔진 15코드 (2026-10-09) — 표에 없는 코드는 아래서 뺀다
 ATTR_COLS = list(R.ATTR_COLS)   # 속성(kind) 열 — rule_<속성>·truth_<속성>·code_primary 를 지도용 표에 같이 싣는다(화면 kind 필터·배지)
 VERSIONS = ("G", "R")
@@ -195,6 +197,15 @@ def main() -> int:
         P = pd.read_parquet(pf)
         assert len(P) == len(T) and (P["row"].to_numpy() == M["row"]).all(), f"{pf.name} 행이 표와 다르다"
         for c in CODES:
+            if c in RULE_ONLY:
+                # 룰 전담(사용자 결정 2026-10-30 ①-A) — ML 은 판정하지 않으므로 위험 지도·위험군 판정에는 룰 값을 쓴다.
+                # 화면은 meta.rule_only 를 보고 이 코드의 ML 칸을 "룰 전담"으로 표시한다.
+                rv = M[f"y_rule__{c}"]
+                M[f"xgb_{v}__{c}"] = rv.astype("int8")
+                M[f"xgb_p_{v}__{c}"] = rv.astype("float32")
+                M[f"knn_{v}__{c}"] = rv.astype("int8")
+                M[f"knn_p_{v}__{c}"] = rv.astype("float32")
+                continue
             M[f"xgb_{v}__{c}"] = P[f"xgb__{c}"].astype("int8").to_numpy()
             M[f"xgb_p_{v}__{c}"] = P[f"xgb_p__{c}"].astype("float32").to_numpy()
             M[f"knn_{v}__{c}"] = P[f"knn__{c}"].astype("int8").to_numpy()
@@ -290,6 +301,7 @@ def main() -> int:
             "days": sorted(str(d) for d in hours.dt.date.unique()),
             "rows_with_pos": int(M["has_pos"].sum()), "mmsi_with_pos": int(M.loc[M["has_pos"], "mmsi"].nunique()),
             "join": join, "preds": preds_meta, "codes": CODES,
+            "rule_only": {c: n for c, n in RULE_ONLY.items() if c in CODES},
             "rule_positives": {c: int(M[f"y_rule__{c}"].sum()) for c in CODES},
             "rule_mmsi": {c: int(M.loc[M[f"y_rule__{c}"] > 0, "mmsi"].nunique()) for c in CODES},
             "rssi_resid_threshold_db": R.THRESHOLDS["rssi_resid_db"],

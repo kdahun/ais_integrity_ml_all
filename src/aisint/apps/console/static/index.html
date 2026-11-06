@@ -552,6 +552,7 @@ function compareTable(C){
     const n=(row.rule||{}).n_true;
     return `<tr><td style="text-align:left"><b>${c}</b></td><td>${n!=null?fmt(n):'–'}</td>`+MODELS.map(([k],i)=>{
       const r=row[k];
+      if(r&&r.rule_only)return `<td colspan="4" class="untrained rule-only" title="${r.reason||''}">룰 전담 <span class="hint">— ML 판정 끔(사용자 결정 2026-10-30) · 화면·위험 지도는 룰 값 · 평균에서 제외</span></td>`;
       if(!r||!r.trained)return `<td colspan="4" class="untrained" title="${(r&&r.reason)||''}">학습 불가${r&&r.reason?' — '+r.reason:''}</td>`;
       if(r.structural_untrained)return `<td colspan="4" class="untrained" title="${r.structural_note||''}">학습 불가(구조적) <span class="hint">참고 F1 ${pct(r.f1)} — 외운 것 · 평균에서 제외</span></td>`;
       const hl=best>0&&f1s[i]===best?' hl':'';
@@ -582,7 +583,7 @@ function featureTable(C){
   if(!F.ready)return `<h2>핵심 feature (SHAP)</h2><p class="hint">${F.message||''}</p>`;
   const m=F.meta||{};
   const rows=F.rows.map(r=>{
-    if(!r.trained)return `<tr><td style="text-align:left"><b>${r.code}</b></td><td colspan="5" class="untrained">학습 불가${r.reason?' — '+r.reason:''}</td></tr>`;
+    if(!r.trained)return `<tr><td style="text-align:left"><b>${r.code}</b></td><td colspan="5" class="untrained">${((C.meta||{}).rule_only||{})[r.code]?'룰 전담':'학습 불가'}${r.reason?' — '+r.reason:''}</td></tr>`;
     const top=r.top.map(t=>`<span title="${(F.desc||{})[t.feature]||''}">${t.feature}${(F.forward||[]).includes(t.feature)?'▶':''} <b>${(t.share*100).toFixed(1)}%</b></span>`).join(' · ');
     return `<tr><td style="text-align:left"><b>${r.code}</b></td><td>${r.n_kept} / ${r.n_candidates}${r.reverted?' <span class="pill pending" title="거른 뒤 valid F1 이 0.5%p 넘게 떨어져 전부 사용">되돌림</span>':''}</td><td>${r.kept_share!=null?(r.kept_share*100).toFixed(1):'–'}</td><td style="text-align:left">${top}</td><td>${pct(r.f1_all)} → ${pct(r.f1_final)}</td><td>${r.winsor?'절단':'–'}</td></tr>`;}).join('');
   return `<h2>핵심 feature 상위 5 + SHAP 몫 <span class="hint">(후보 전부 넣고 XGBoost TreeSHAP 으로 거름 · cutoff ${m.cutoff!=null?(m.cutoff*100).toFixed(0)+'%':'–'} · 버전 ${m.version||'–'} 기준 · ${m.created||''})</span></h2>
@@ -594,7 +595,7 @@ function fidelityTable(C){
   if(CMPVER!=='R'||!C.fidelity||!C.fidelity.length)return'';
   const by={};C.fidelity.forEach(f=>{(by[f.code]=by[f.code]||{})[f.model]=f;});
   const rows=Object.entries(by).map(([c,v])=>`<tr><td style="text-align:left">${c}</td><td>${fmt((v.xgb||v.knn).n_rule)}</td>`
-    +['xgb','knn'].map(k=>v[k]?`<td>${fmt(v[k].n_pred)}</td><td>${pct(v[k].f1_vs_rule)}</td>`:`<td colspan="2" class="untrained">학습 불가</td>`).join('')+`</tr>`).join('');
+    +['xgb','knn'].map(k=>v[k]?`<td>${fmt(v[k].n_pred)}</td><td>${pct(v[k].f1_vs_rule)}</td>`:`<td colspan="2" class="untrained">${((C.meta||{}).rule_only||{})[c]?'룰 전담':'학습 불가'}</td>`).join('')+`</tr>`).join('');
   return `<h2>버전 R — 룰 판정을 얼마나 따라 하나</h2>
     <p class="hint">정답 대신 <b>룰 판정</b>을 기준으로 잰 F1 — 버전 R 은 룰을 배웠으므로 높을수록 잘 따라 한 것입니다.</p>
     <table class="cmp"><thead><tr><th style="text-align:left">코드</th><th>룰 판정 행</th><th>XGBoost 예측</th><th>F1 (vs 룰)</th><th>kNN 예측</th><th>F1 (vs 룰)</th></tr></thead><tbody>${rows}</tbody></table>`;

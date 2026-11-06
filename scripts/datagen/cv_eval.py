@@ -97,7 +97,7 @@ def xgb_fold(T: pd.DataFrame, pool: np.ndarray, test: np.ndarray, target: str, c
         trc, vac = tr & ~held, va & ~held
         y = T[f"y_{target}__{c}"].astype(int).to_numpy()
         pos, vpos = int(y[trc].sum()), int(y[vac].sum())
-        if pos < a.min_pos:
+        if pos < a.min_pos or c in MF.RULE_ONLY:      # 룰 전담(2026-10-30) — train_ml 과 같이 학습하지 않는다
             preds[c] = None
             continue
         spw_auto = max(1.0, (int(trc.sum()) - pos) / max(pos, 1))
@@ -124,7 +124,10 @@ def knn_fold(T: pd.DataFrame, pool: np.ndarray, test: np.ndarray, target: str, c
     tr = pool & (T.split == "train").to_numpy()
     va = pool & (T.split == "valid").to_numpy()
     ycols = [f"y_{target}__{c}" for c in codes]
-    Y = T[ycols].to_numpy(np.float32)
+    Y = T[ycols].to_numpy(np.float32, copy=True)
+    for j, c in enumerate(codes):                   # 룰 전담(2026-10-30) — train_knn.train 과 같이 클래스에서 뺀다
+        if c in MF.RULE_ONLY:
+            Y[:, j] = 0
     H = TK.held_matrix(T, codes) if target == "rule" else np.zeros((len(T), len(codes)), dtype=bool)
     ref_i, n_pos, _, _ = TK.select_reference(Y, tr, codes, held=H)
     # 겹의 학습 풀에서 값이 하나도 없는 열(예: vdo_gap_ms — 기지국 행에만 값)은 중앙값 대치가 NaN 이 돼 멈춘다 → 그 열만 0 으로 채운다

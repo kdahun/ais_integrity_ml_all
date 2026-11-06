@@ -44,11 +44,13 @@ repG = {c["code"]: c for c in json.load(open(OUT / "models_G" / "report.json", e
 repR = {c["code"]: c for c in json.load(open(OUT / "models_R" / "report.json", encoding="utf-8"))["codes"]}
 mc = json.load(open(OUT / "model_compare.json", encoding="utf-8"))
 mt = json.load(open(OUT / "ml_table_train.meta.json", encoding="utf-8"))
-me = json.load(open(OUT / "ml_table_ds015.meta.json", encoding="utf-8"))
 CODES = MF.CODES
 FEATS = MF.FEATURES
 T = R.THRESHOLDS
 EVAL_NAME = (mc["meta"].get("eval") or {}).get("truth") or "ds_015"
+me = json.load(open(OUT / f"ml_table_{EVAL_NAME.replace('_', '')}.meta.json", encoding="utf-8"))
+TRAIN_RUNS = mt.get("runs") or []
+RULE_ONLY = set(mc["meta"].get("rule_only") or getattr(MF, "RULE_ONLY", ()) or ())
 N_SCORED = (mc["meta"].get("eval_scorings") or {}).get("count")
 
 # ── ds_015 F1 (코드별) · kind 별 ─────────────────────────────────────
@@ -95,7 +97,7 @@ def thr_src(*names):
 # ── 코드별 손 설명 (한글 이름, 판정 정의 한 줄, 관련 문턱) — 결정 문서 §7 · A1 CHANGES §1 ──
 DESC = {
  "UNAUTH_CONTROL_MSG": ("비인가 제어 메시지", "기지국 전용 메시지(4/16/20/22/23)의 주체가 선박 형식 MMSI 이거나 등록 목록 밖·관할 밖 국 — 결정적. 속성 sender_kind·ctrl_msg_type·ctrl_pattern(RESERVATION_SQUAT = Msg 4 없이 Msg 20 ≥ 3 프레임). 실해역도 판정", thr("reservation_min_frames")),
- "SPOOF_BASE_STATION": ("정식 국 사칭", "등록 국(adjacent=1) MMSI 의 VDM 이 ① VDO 짝 없음 ② Msg 4 좌표 ≥ 2 km ③ Msg 20 드문 배치. VDO 없는 국(실해역 전부)은 VDO_NA = 대조 불가(위반 아님). 세기 근거는 ML 입력으로만", thr("vdo_tol_s", "station_pos_km", "m20_min_n", "m20_rare_max_count")),
+ "SPOOF_BASE_STATION": ("정식 국 사칭", "【룰 전담 — ML 판정 끔, 2026-10-30 사용자 결정】 사칭 대상이 정식 국 3곳뿐이라 학습·평가에 같은 MMSI 가 나와 ML 이 배울 수 없음. 등록 국(adjacent=1) MMSI 의 VDM 이 ① VDO 짝 없음 ② Msg 4 좌표 ≥ 2 km ③ Msg 20 드문 배치. VDO 없는 국(실해역 전부)은 VDO_NA = 대조 불가(위반 아님). 세기 근거는 ML 입력으로만", thr("vdo_tol_s", "station_pos_km", "m20_min_n", "m20_rare_max_count")),
  "SLOT_FLOOD": ("슬롯 홍수(DOS)", "위치 보고 간격 < 1.6 s(2 s − 지터 여유 20%) 비율 ≥ 0.5(60건 창) 또는 프레임당 위치 보고 > Rr 30 — SOG·상태 무관", thr("slot_flood_per_frame", "flood_dt_s", "flood_dt_tol", "flood_window", "flood_rate")),
  "INTERROGATION_FLOOD": ("질의 홍수(DOS)", "한 국의 프레임당 질의(6/10/12/15) > 2 — 질의 행만(응답 행은 피해자 국, 라벨 없음)", thr("interrogation_per_frame")),
  "REPORT_RATE_FAST": ("과속 보고(설정)", "자기 공칭 격자 밖 비율 ≥ 0.5 인 60건 창에서, 간격이 자기 공칭보다 빠른 다른 Table 1 주기(±20%)에 맞는 행", thr("table1_periods", "grid_dev", "ri_window", "ri_rate")),
@@ -107,7 +109,7 @@ DESC = {
  "SPOOF_STATIC_DATA": ("정적 정보 사칭", "(i) 한국 MID + 외국 ITU 접두 호출부호 (ii) 선명·치수 24 h 가짓수 ≥ 3(목적지 제외). 양성은 그 배의 위치 보고·Msg 5 전부", thr("static_callsign_min", "static_distinct_min", "static_change_window")),
  "ON_LAND": ("육상 송신", "항행 격자 밖 좌표가 그 배 좌표의 60% 넘게(스푸핑 판정 배 제외)", thr("land_ratio")),
  "CH_ALTERNATION_FAIL": ("채널 교대 실패", "유실 없는 쌍(간격 = 공칭 ±20%)이 같은 채널 — 배 단위 쌍 ≥ 20·비율 ≥ 0.3 이면 그 쌍의 두 행. Msg 22 단일 채널 지정 면제", thr("ch_pair_min", "ch_same_share", "grid_dev")),
- "SLOT_MAP_VIOLATION": ("슬롯 점유표 위반(오작동)", "UTC_SYNC_OFFSET(배 단위, 37.5 배수 비율 ≥ 0.3·n ≥ 20) > NUM_MISMATCH(행) > OFFSET_NOT_KEPT(예고 자리 미이행 ≥ 0.5, 다음 프레임 들림) > RESELECT_OUT_OF_SI(|offset − 2250| > 0.2·NI 비율 ≥ 0.25) > INTRUSION_VESSEL > INTRUSION_FATDMA(정식 국 Msg 20, 상대 offset)", thr("sync_unit", "sync_unit_tol", "sync_min_msgs", "sync_same_ratio", "promise_window", "promise_fail_rate", "reselect_dev_rel", "reselect_window", "reselect_rate")),
+ "SLOT_MAP_VIOLATION": ("슬롯 점유표 위반(오작동)", "UTC_SYNC_OFFSET(배 단위, 37.5 배수 비율 ≥ 0.3·n ≥ 20) > NUM_MISMATCH(행) > OFFSET_NOT_KEPT(예고 자리 미이행 ≥ 0.5, 다음 프레임 들림) > RESELECT_OUT_OF_SI(|offset − 2250| > 0.2·NI 비율 ≥ 0.25) > INTRUSION_VESSEL(앞 프레임에 다른 배가 time-out ≥ 1 로 예약한 칸에 나중에 끼어든 배 — 2026-10-30 사용자 정의) > INTRUSION_FATDMA(정식 국 Msg 20 예약 칸, 선박 위치 보고 전부)", thr("sync_unit", "sync_unit_tol", "sync_min_msgs", "sync_same_ratio", "promise_window", "promise_fail_rate", "reselect_dev_rel", "reselect_window", "reselect_rate")),
  "SLOT_TIMEOUT_BAD": ("time-out 이상(오작동)", "NOT_DECREMENTED(같은 슬롯 다음 프레임 time-out ≠ −1, 틀린 값 행만) · REINIT_OUT_OF_RANGE(direct: 예고 슬롯 행 time-out ∉ 3~7 / window: 40건 창 ≥3 비율 < 1/4 의 ≤2 행). 다음 프레임에 배가 들렸을 때만", thr("timeout_reinit_range", "timeout_window", "timeout_hi_min_share")),
 }
 assert set(DESC) == set(CODES), set(CODES) ^ set(DESC)
@@ -128,13 +130,13 @@ RULEHOW = {
  "SPOOF_STATIC_DATA": ("Msg 5 로 판정 → 위치 보고·Msg 5 에 라벨 · 선박 형식", "배", "(i) 한국 MID(440·441)인데 호출부호가 다른 나라 ITU 접두(정규형 4~7자)로 시작 ≥ 1건 (ii) 첫 Msg 5 부터 24 h 칸 안에서 선명 또는 치수의 가짓수 ≥ 3(빈 값·치수 0 제외, 목적지는 제외)", thr("static_callsign_min", "static_distinct_min", "static_change_window"), thr_src("static_callsign_min", "static_distinct_min", "static_change_window"), "비정규 호출부호는 보지 않음", "그 배의 위치 보고·Msg 5 전부", "—", "ITU 호출부호 배정표 · 코디네이터 ⑤(가짓수 3·목적지 제외)"),
  "ON_LAND": ("위치 보고(1·2·3) · 선박 형식 · 좌표 있음", "배→행", "좌표가 항행 격자 밖인 행 비율 > 0.6 인 배의 격자 밖 행", thr("land_ratio"), thr_src("land_ratio"), "홍수 배·스푸핑(점프·세기) 판정 배 제외", "격자 밖 행", "—", "engines/threat/geo.py 격자 · 결정 문서 §5-3(그대로)"),
  "CH_ALTERNATION_FAIL": ("위치 보고(1·2·3) · 채널 A/B · 선박 형식", "배 → 쌍", "① 연속 두 보고의 간격이 공칭 ±20%(k = 1, 격자 위, exempt 아님) = '유실 없는 쌍' ② 같은 채널이면 그 쌍은 위반 ③ 배 단위 유실 없는 쌍 ≥ 20 중 같은 채널 비율 ≥ 0.3 이면 그 배의 같은 채널 쌍 두 행", thr("ch_pair_min", "ch_same_share", "grid_dev"), thr_src("ch_pair_min", "ch_same_share", "grid_dev"), "수신된 Msg 22 로 한 채널 지정받은 배 면제 · 홍수 배 제외", "같은 채널 쌍의 두 행", "—", "M.1371-6 §A2-3.1.4 채널 교대 · 결정 문서 §5-1(6 프레임 문턱 삭제)"),
- "SLOT_MAP_VIOLATION": ("SOTDMA 위치 보고(Msg 1·2) · 슬롯·통신상태 있음 · 홍수 배 제외", "배 / 행 / 창 / 이벤트", "우선순위대로 kind 하나 — ① UTC_SYNC_OFFSET: time-out 2·4·6 의 sub message(슬롯 번호) ≠ 실제 슬롯인 차가 37.5 배수(±4 슬롯)인 비율 ≥ 0.3(n ≥ 20) → 그 배의 위치 보고 전부 ② NUM_MISMATCH: 위가 설명 못 하는 불일치 행 ③ OFFSET_NOT_KEPT: time-out 0 이 예고한 (슬롯+offset) 자리에 다음 프레임에 안 왔는데 배는 들림 — 예고 10건 창 미이행 ≥ 0.5 ④ RESELECT_OUT_OF_SI: |offset − 2250| > 0.2·NI(NI = 2250/프레임당 슬롯 수 중앙값) 비율이 t0 16건 창에서 ≥ 0.25 → 창 안 t0 행 ⑤ INTRUSION_VESSEL: 다른 배가 time-out T 로 선언한 (채널, 슬롯)을 T 프레임 안에 씀 ⑥ INTRUSION_FATDMA: 정식 국 Msg 20 예약(송신 슬롯 기준 상대 offset·timeout 분)", thr("sync_unit", "sync_unit_tol", "sync_min_msgs", "sync_same_ratio", "promise_window", "promise_fail_rate", "reselect_dev_rel", "reselect_window", "reselect_rate"), thr_src("sync_unit", "sync_unit_tol", "sync_min_msgs", "sync_same_ratio", "promise_window", "promise_fail_rate", "reselect_dev_rel", "reselect_window", "reselect_rate"), "홍수 배 제외 · 다음 프레임에 안 들린 경우는 판정 안 함(ENV_LOSS 후보)", "kind 별(배 전부 / 불일치 행 / 미이행 행 / t0 행 / 침범 행)", "slot_map_kind 6종", "M.1371-6 §3.3.7.2.2(37.5) · §A2-3.3.1.2(SI) · Msg 20 · 결정 문서 §6 · 코디네이터 ⑩ · 단일 수신소 한계(INTRUSION_VESSEL)"),
+ "SLOT_MAP_VIOLATION": ("SOTDMA 위치 보고(Msg 1·2) · 슬롯·통신상태 있음 · 홍수 배 제외", "배 / 행 / 창 / 이벤트", "우선순위대로 kind 하나 — ① UTC_SYNC_OFFSET: time-out 2·4·6 의 sub message(슬롯 번호) ≠ 실제 슬롯인 차가 37.5 배수(±4 슬롯)인 비율 ≥ 0.3(n ≥ 20) → 그 배의 위치 보고 전부 ② NUM_MISMATCH: 위가 설명 못 하는 불일치 행 ③ OFFSET_NOT_KEPT: time-out 0 이 예고한 (슬롯+offset) 자리에 다음 프레임에 안 왔는데 배는 들림 — 예고 10건 창 미이행 ≥ 0.5 ④ RESELECT_OUT_OF_SI: |offset − 2250| > 0.2·NI(NI = 2250/프레임당 슬롯 수 중앙값) 비율이 t0 16건 창에서 ≥ 0.25 → 창 안 t0 행 ⑤ INTRUSION_VESSEL: 다른 배가 time-out T(≥ 1)로 선언한 (채널, 슬롯)을 T 프레임 안에 씀 — 두 배가 모두 선언했으면 나중에 점유를 시작한 쪽이 침범(2026-10-30) ⑥ INTRUSION_FATDMA: 정식 국 Msg 20 예약(송신 슬롯 기준 상대 offset·timeout 분) — 선박 위치 보고(Msg 1·2·3) 전부, 홍수 배 포함(fatdma_all_pos, 2026-10-30)", thr("sync_unit", "sync_unit_tol", "sync_min_msgs", "sync_same_ratio", "promise_window", "promise_fail_rate", "reselect_dev_rel", "reselect_window", "reselect_rate"), thr_src("sync_unit", "sync_unit_tol", "sync_min_msgs", "sync_same_ratio", "promise_window", "promise_fail_rate", "reselect_dev_rel", "reselect_window", "reselect_rate"), "홍수 배 제외 · 다음 프레임에 안 들린 경우는 판정 안 함(ENV_LOSS 후보)", "kind 별(배 전부 / 불일치 행 / 미이행 행 / t0 행 / 침범 행)", "slot_map_kind 6종", "M.1371-6 §3.3.7.2.2(37.5) · §A2-3.3.1.2(SI) · Msg 20 · 결정 문서 §6 · 코디네이터 ⑩ · 단일 수신소 한계(INTRUSION_VESSEL)"),
  "SLOT_TIMEOUT_BAD": ("SOTDMA 위치 보고(Msg 1·2) · time-out·슬롯 있음 · 홍수 배 제외", "행(다음 프레임 대조) / 40건 창", "① NOT_DECREMENTED: 같은 (수신소, 배, 채널, 슬롯)에서 바로 다음 프레임에 들렸는데 time-out ≠ 직전 − 1 → 틀린 값 행(둘째 행부터) ② REINIT_OUT_OF_RANGE direct: time-out 0 이 예고한 다음 프레임 슬롯에 왔는데 그 행 time-out ∉ 3~7 ③ window(보완): 40건 창의 time-out ≥ 3 비율 < 1/4 인 창의 time-out ≤ 2 행", thr("timeout_reinit_range", "timeout_window", "timeout_hi_min_share"), thr_src("timeout_reinit_range", "timeout_window", "timeout_hi_min_share"), "다음 프레임에 안 들린 행은 판정 안 함(ENV_LOSS 후보) · 홍수 배 제외", "틀린 값 행 / 예고 슬롯 행 / 창 안 ≤2 행", "slot_timeout_kind 2종 · slot_timeout_basis {direct, window}", "M.1371-6 Table 16(3~7) · 결정 문서 §6 · 코디네이터 ⑨"),
 }
 assert set(RULEHOW) == set(CODES), set(CODES) ^ set(RULEHOW)
 
 # ── 90 미만 이유 (CHANGES §5 — 채점 뒤 손으로 옮김: 갈래, 데이터로 본 이유, 필요한 것) ──
-WHY_FILE = OUT / "why_ds015.json"
+WHY_FILE = OUT / f"why_{EVAL_NAME.replace('_', '')}.json"
 WHY = json.load(open(WHY_FILE, encoding="utf-8")) if WHY_FILE.exists() else {}
 
 # 정답 라벨(생성기) — 별칭 표에서 코드별로 모은다
@@ -180,9 +182,9 @@ for key in ("rule", "G_xgb", "G_knn", "R_xgb", "R_knn"):
 ws = wb.active; ws.title = "개요"
 ws.column_dimensions["A"].width = 26; ws.column_dimensions["B"].width = 120
 rows = [
- ("문서", f"ML 입력(feature) 검토표 — {datetime.date.today()} (코드 재정의 2 · A2 최종 모델 기준, 커밋 {mc['meta'].get('commit')}). 목적: 15코드마다 입력이 실제로 어떻게 들어갔는지 확인하고 feature 를 다시 리뷰하기 위한 원본 자료"),
- ("학습 데이터", f"ds_012·013·014 합친 학습표 {mt.get('rows'):,}행 (train {tr_ships.get('train')}척 / valid {tr_ships.get('valid')}척, 항적 가족 단위 분할). 수신소 1(부산) VDM 메시지 1건 = 1행. 옛 ds_007~011 은 라벨 정의가 달라 섞지 않음"),
- ("평가 데이터", f"{EVAL_NAME} — 정식 채점 = 평가쪽 가족(B)+가짜 주체(F) {ev_meta.get('ships')}척 {ev_meta.get('rows'):,}행 (전체 {ev_meta.get('ships_in_table')}척). 시험지 채점 {N_SCORED}회(원장 eval_scoring_log.jsonl, eval_truth=ds_015 계열)"),
+ ("문서", f"ML 입력(feature) 검토표 — {datetime.date.today()} (15코드 · 최신 학습 모델 기준, 커밋 {mc['meta'].get('commit')}). 목적: 15코드가 무엇을 잡는지([코드 한눈에]), 룰이 어떻게 판정하는지, 입력이 어떻게 들어갔는지 확인하는 원본 자료"),
+ ("학습 데이터", f"{'·'.join(TRAIN_RUNS)} 합친 학습표 {mt.get('rows'):,}행 (train {tr_ships.get('train')}척 / valid {tr_ships.get('valid')}척, 항적 가족 단위 분할). 수신소 1(부산) VDM 메시지 1건 = 1행. 옛 벌은 라벨 정의·생성 규칙이 달라 섞지 않음"),
+ ("평가 데이터", f"{EVAL_NAME} — 정식 채점 = 평가쪽 가족(B)+가짜 주체(F)+정식 국(S) {ev_meta.get('ships')}척 {ev_meta.get('rows'):,}행 (전체 {ev_meta.get('ships_in_table')}척). 시험지 채점 {N_SCORED}회(원장 eval_scoring_log.jsonl, eval_truth={EVAL_NAME})"),
  ("코드 수", f"{len(CODES)}개 — 2026-10-09 재정의(29 → 15, docs/datagen/2026-10-09-feature-review-decisions.md §7). 목록의 한 곳: src/aisint/risk/threats.py ml_codes(). 동결 룰베이스 EVENT9 는 학습 목표가 아니라 참고 열"),
  ("정답 라벨", "생성기 정답지(anomaly_types) → scripts/datagen/label_alias.py 별칭 표로 15코드 + 속성(kind). 라벨이 같은 쌍은 없다(29→15 에서 해소). REPORT_RATE_SLOW 의 ENV_LOSS 정답 창은 manifest WEAK 유실로 만든다(위반 아님)"),
  ("모델", f"버전 G = 정답 학습 / 버전 R = 룰 판정 학습. XGBoost 코드별 이진 모델 15개(코드마다 feature 목록 다름) · kNN 15코드 공통 거리 공간(feature {len(knn_kept)}개, k7 코사인, Unknown 관문 p99{' + 코드별 관문' if (mc['meta'].get('versions') or {}).get('G', {}).get('knn_code_gate') else ''}) · 룰 = 위협 엔진 15코드"),
@@ -190,15 +192,78 @@ rows = [
  ("XGB 입력 결정 방식", f"① 손 목록(XGB_PER_CODE, 코드 정의에서 끌어낸 feature + '왜 필요한가') ② SHAP '더하기': 후보에서 배 단위 상수 feature(SHIP_LEVEL + 측정 상수)를 뺀 {selm.get('pool_size')}개를 TreeSHAP 순위로 상위 k 를 더해 보고, 벌 교차표({selm.get('decision_table')}) valid F1 이 손 목록보다 +{selm.get('add_gain', 0.005) * 100:.1f}%p 넘게 오를 때만 채택 ③ 이상치 절단은 valid F1 이 좋아질 때만. 버전 R 도 같은 feature 목록"),
  ("kNN 입력", f"KNN_COMMON {len(cfg['knn'])}개 → {'SHAP 추가 합집합 채택 ' + str(len(knn_kept)) + '개' if cfg['selection']['knn'].get('adopted') else '그대로 ' + str(len(knn_kept)) + '개'}"),
  ("금지 feature", "mmsi 자체 · 룰/위협 엔진 판정값 · 정답 열 · 속성(kind) 열 · code_primary · run/ship_family/track_mmsi(벌·가족 지문). check_features() 가 어기면 멈춤"),
- ("ds_015 평균 F1", " · ".join(f"{k} {v[0]} (90 이상 {v[1]}/{v[2]})" for k, v in avg.items())),
- ("시트 안내", "[요약] 코드별 한 줄 / [코드별 설명] 코드 정의·문턱·배 수·F1·속성(kind)별 F1·90 미만 이유 / [룰 판정 방식] 위협 엔진 15코드가 어떤 행을 어떤 단계·문턱으로 판정하고 무엇을 빼고 어디에 라벨을 붙이는지 / [코드별 입력 상세] (코드, feature) 한 줄씩 — 손 목록/SHAP 추가, 이유, SHAP 몫, 실제 모델 gain 몫(G·R), kNN 포함 / [입력 매트릭스] feature × 코드 / [입력 매트릭스(gain%)] 실제 G 모델 total_gain 비율"),
+ (f"{EVAL_NAME} 평균 F1", " · ".join(f"{k} {v[0]} (90 이상 {v[1]}/{v[2]})" for k, v in avg.items())),
+ ("시트 안내", "[코드 한눈에] 초심자용 — 무엇을 잡나·예·회차별 F1·남은 과제 / [요약] 코드별 한 줄 / [코드별 설명] 코드 정의·문턱·배 수·F1·속성(kind)별 F1·90 미만 이유 / [룰 판정 방식] 위협 엔진 15코드가 어떤 행을 어떤 단계·문턱으로 판정하고 무엇을 빼고 어디에 라벨을 붙이는지 / [코드별 입력 상세] (코드, feature) 한 줄씩 — 손 목록/SHAP 추가, 이유, SHAP 몫, 실제 모델 gain 몫(G·R), kNN 포함 / [입력 매트릭스] feature × 코드 / [입력 매트릭스(gain%)] 실제 G 모델 total_gain 비율"),
  ("색", "초록 = 손 목록 · 노랑 = SHAP 추가 · 파랑 = kNN 공통 · 회색 = 배 단위 feature(더하기 금지) · 주황 = F1 90 미만 · 연회색 = 위반 아닌 갈래"),
- ("수정할 때", "손 목록은 ml_features.py XGB_PER_CODE, kNN 은 KNN_COMMON. 바꾸면 select_features.py → cv_eval.py(가족 4겹 OOF)로 판단 → train_ml/train_knn --refit-all. ds_015 재채점은 원장에 사유 필수"),
+ ("수정할 때", "손 목록은 ml_features.py XGB_PER_CODE, kNN 은 KNN_COMMON. 바꾸면 select_features.py → cv_eval.py(가족 4겹 OOF)로 판단 → train_ml/train_knn --refit-all. 평가 벌 재채점은 원장에 사유 필수"),
 ]
 header(ws, 1, ["항목", "내용"])
 for i, (k, v) in enumerate(rows, 2):
     put(ws, i, [k, v]); ws.cell(row=i, column=1).font = Font(bold=True)
 ws.freeze_panes = "A2"
+
+
+# ═══ 0b. 코드 한눈에 (초심자용 — 무엇을 잡나·예·회차별 F1·지금 상태) ═════════════
+# (무엇을 잡나, 쉬운 예, 왜 위험한가) — 손으로 쓴 설명. 회차별 F1 은 model_compare.json 백업에서 읽는다
+PLAIN = {
+ "UNAUTH_CONTROL_MSG": ("기지국만 보낼 수 있는 제어 메시지를 허가 없는 송신자가 보냄", "일반 선박 번호로 '이 시간 칸은 내가 예약한다'(Msg 20)를 방송", "주변 배들의 송신 칸·채널을 마음대로 바꿀 수 있다"),
+ "SPOOF_BASE_STATION": ("정식 기지국의 번호를 다른 송신기가 흉내 냄", "부산 기지국 번호로 엉뚱한 위치에서 기지국 메시지를 보냄", "가짜 기지국이 진짜처럼 시간·예약 정보를 퍼뜨린다"),
+ "SLOT_FLOOD": ("한 송신기가 시간 칸(슬롯)을 비정상적으로 많이 차지", "1분에 30번 넘게 위치를 보냄(표준 최대 30)", "다른 배가 쓸 칸이 없어져 통신이 막힌다(DOS)"),
+ "INTERROGATION_FLOOD": ("다른 배에 '정보 보내라'는 질의를 지나치게 많이 보냄", "한 국이 1분에 질의를 3번 넘게 보냄", "응답이 쏟아져 채널이 막힌다(DOS)"),
+ "REPORT_RATE_FAST": ("배 상태에 비해 위치를 너무 자주 보냄(설정 잘못)", "10초마다 보내면 되는 배가 2초마다 보냄", "채널을 낭비해 혼잡을 만든다"),
+ "REPORT_INTERVAL_OFFGRID": ("표준에 없는 간격으로 위치를 보냄(설정·장비 이상)", "10초 배가 7.3초 같은 어느 표준 주기에도 안 맞는 간격으로 보냄", "장비 시계·설정이 깨졌다는 신호"),
+ "REPORT_RATE_SLOW": ("배 상태에 비해 위치를 너무 드물게 보냄", "10초마다 보내야 하는 배가 30초마다 들림(송신기 약함 포함)", "관제가 배 위치를 늦게·띄엄띄엄 본다"),
+ "NAV_INPUT_INVALID": ("항해 정보 입력값이 실제와 다름", "정박 중인데 '항해 중'으로 고정, 좌표가 기본값(91/181)", "관제 화면에 배 상태가 틀리게 나온다"),
+ "SPOOF_POSITION_RSSI": ("신고한 위치와 신호 세기가 맞지 않음(위치 사칭)", "100 km 밖이라 신고했는데 세기는 5 km 거리만큼 셈", "실제와 다른 곳에 있는 척한다"),
+ "SPOOF_POSITION_JUMP": ("물리적으로 불가능하게 위치가 튐", "10노트 배가 1분 만에 30 km 이동 / 같은 번호가 두 곳에 동시에", "위치 조작·복제 송신기"),
+ "SPOOF_STATIC_DATA": ("배 이름·크기·호출부호 같은 고정 정보가 모순", "한국 배인데 다른 나라 호출부호, 하루에 이름이 세 번 바뀜", "신원 위장"),
+ "ON_LAND": ("배가 육지 위에 있다고 신고", "위치 대부분이 산·시내 좌표", "육상 송신기(가짜) 또는 GPS 고장"),
+ "CH_ALTERNATION_FAIL": ("A·B 두 채널을 번갈아 쓰지 않고 한 채널만 씀", "유실 없는 연속 보고가 계속 같은 채널", "한 채널이 막히면 그 배가 사라진다"),
+ "SLOT_MAP_VIOLATION": ("시간 칸 예약 규칙을 어김(남의 칸 침범 포함)", "예고한 칸에 안 오거나, 다른 배가 예약한 칸에 끼어듦", "충돌로 두 배의 메시지가 모두 깨질 수 있다"),
+ "SLOT_TIMEOUT_BAD": ("칸 예약 남은 시간(time-out) 숫자가 규칙대로 줄지 않음", "3→2→1 이어야 하는데 3→3→3", "장비 펌웨어 이상 — 다른 배가 칸을 잘못 판단한다"),
+}
+assert set(PLAIN) == set(CODES), set(CODES) ^ set(PLAIN)
+
+def _f1_hist(path):
+    if not path.exists():
+        return {}
+    m = json.load(open(path, encoding="utf-8")); out = {}
+    for r_ in m["rows"]:
+        key = "rule" if r_["model"] == "rule" else f"{r_['version']}_{r_['model']}"
+        if key in ("rule", "G_xgb") and (r_["code"], key) not in out:
+            out[(r_["code"], key)] = None if (not r_.get("trained", True) or r_.get("f1") is None) else round(100 * r_["f1"], 1)
+    return {"name": (m["meta"].get("eval") or {}).get("truth"), "f1": out}
+HIST = [h for h in (_f1_hist(OUT / "_backup_20261029" / "model_compare.json"), _f1_hist(OUT / "_backup_20261030" / "model_compare.json")) if h and h["name"] != EVAL_NAME]
+
+ws0 = wb.create_sheet("코드 한눈에", 1)
+hn = [h["name"] for h in HIST]
+cols = ["코드", "한글 이름", "위협(G1181)", "무엇을 잡나", "쉬운 예", "왜 위험한가", "누가 판정하나",
+        *[f"{n} 룰" for n in hn], f"{EVAL_NAME} 룰", *[f"{n} G XGB" for n in hn], f"{EVAL_NAME} G XGB", f"{EVAL_NAME} G kNN", "지금 상태 · 남은 과제"]
+header(ws0, 1, cols, [28, 20, 22, 40, 44, 34, 18, *[9] * len(hn), 9, *[9] * len(hn), 9, 9, 60])
+for i, c in enumerate(CODES, 2):
+    t = TH.threat_of(c); v = f1[c]; why = WHY.get(c) or ["", "", ""]
+    tt = f"{t.rank} {t.title} (영향 {t.impact})" if t else "—"
+    who = "룰 전담 (ML 끔)" if c in RULE_ONLY else "룰 + ML(XGB·kNN)"
+    gx = v.get("G_xgb"); low = [x for x in (v.get("rule"), gx) if x is not None and x < 90]
+    state = (f"{why[0]} — 필요: {why[2]}" if why[0] else ("90 이상 — 남은 과제 없음" if not low else "")) if c not in RULE_ONLY else \
+            f"룰 {v.get('rule')} — 사칭 대상이 정식 국 3곳뿐이라 ML 이 배울 재료가 없음(2026-10-30 결정)"
+    vals = [c, DESC[c][0], tt, *PLAIN[c], who,
+            *[h["f1"].get((c, "rule")) for h in HIST], v.get("rule"),
+            *[h["f1"].get((c, "G_xgb")) for h in HIST], gx, v.get("G_knn"), state]
+    nh = len(hn); score_cols = range(8, 8 + 2 * (nh + 1) + 1)
+    fills = {j: F_LOW for j in score_cols if isinstance(vals[j - 1], (int, float)) and vals[j - 1] < 90}
+    put(ws0, i, vals, fills)
+ws0.freeze_panes = "C2"; ws0.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{len(CODES)+1}"
+r0 = len(CODES) + 3
+for k, s_ in enumerate([
+    "읽는 법",
+    "F1 = 놓친 것(놓침)과 잘못 잡은 것(오경보)을 함께 본 점수(0~100). 90 이상이면 잘 잡는다. 주황 칸 = 90 미만",
+    "룰 = 사람이 정한 규칙으로 판정 · G XGB = 정답을 보고 배운 XGBoost · G kNN = 정답을 보고 배운 '비슷한 배 찾기'",
+    f"회차: {' → '.join(hn + [EVAL_NAME])} (평가 벌마다 1회만 채점). 회차 사이에 생성기 정답 규칙과 룰이 바뀌어 같은 데이터 비교는 아니다",
+    "빈 칸 = 그 회차에 해당 판정기가 없음(룰 전담 등)"]):
+    cc = ws0.cell(row=r0 + k, column=1, value=s_)
+    if k == 0:
+        cc.font = Font(bold=True)
 
 # ═══ 1b. 요약 ══════════════════════════════════════════════════════════
 ws2 = wb.create_sheet("요약")

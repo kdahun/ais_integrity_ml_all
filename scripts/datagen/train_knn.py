@@ -189,7 +189,12 @@ def pick_thresholds(pv: np.ndarray, yv: np.ndarray, codes: list[str], n_pos: dic
         else:
             pj, yj = pv[:, j], yv[:, j]
         vpos = int(yj.sum())
-        if n_pos[c] < min_pos:
+        if c in MF.RULE_ONLY:
+            # 룰 전담(사용자 결정 2026-10-30) — 클래스로 쓰지 않는다(참조 양성에서도 뺐다, train() 참고). 임계 1.01 = 판정 0
+            thresholds[c] = {"threshold": 1.01, "valid_f1": None, "valid_pos": vpos,
+                             "train_pos": n_pos[c], "trained": False, "rule_only": True,
+                             "reason": MF.RULE_ONLY[c]}
+        elif n_pos[c] < min_pos:
             # XGBoost 와 같은 기준으로 "학습 불가" — 임계 1.01 이라 이 코드는 절대 판정하지 않는다
             thresholds[c] = {"threshold": 1.01, "valid_f1": None, "valid_pos": vpos,
                              "train_pos": n_pos[c], "trained": False,
@@ -235,7 +240,12 @@ def train(T: pd.DataFrame, target: str, home: Path, cfg: dict, table_name: str,
     tr, va = (T.split == "train").to_numpy(), (T.split == "valid").to_numpy()
     if not va.any():
         raise SystemExit("valid 행이 없다 — build_ml_table.py --role train 표인지 확인")
-    Y = T[ycols].to_numpy(np.float32)
+    Y = T[ycols].to_numpy(np.float32, copy=True)
+    # 룰 전담 코드(MF.RULE_ONLY)는 클래스로 쓰지 않는다 — 그 라벨을 0 으로 두어 참조 양성·관문·투표에서 빠진다
+    # (그 코드만 가진 행은 정상 표본 후보가 된다 — compare_knn_metrics 의 '학습 불가 = NORMAL' 규약과 같다)
+    for j, c in enumerate(codes):
+        if c in MF.RULE_ONLY:
+            Y[:, j] = 0
     # hold 정책(코디네이터 잠정 2026-10-08): 버전 R 만 hold 제외, 버전 G 는 포함(CHANGES §6)
     H = held_matrix(T, codes) if target == "rule" else np.zeros((len(T), len(codes)), dtype=bool)
 

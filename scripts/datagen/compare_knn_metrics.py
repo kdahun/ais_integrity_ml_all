@@ -412,7 +412,10 @@ def main() -> int:
     rows, summary, details = [], [], {}
     for target in targets:
         v = VERSIONS[target]
-        Y = T[[f"y_{target}__{c}" for c in codes]].to_numpy(np.float32)
+        Y = T[[f"y_{target}__{c}" for c in codes]].to_numpy(np.float32, copy=True)
+        for j, c in enumerate(codes):               # 룰 전담(2026-10-30) — train_knn.train 과 같이 클래스에서 뺀다
+            if c in MF.RULE_ONLY:
+                Y[:, j] = 0
         ref_i, n_pos, n_ref_pos, n_normal = TK.select_reference(Y, tr, codes)
         print(f"\n━━ 버전 {v} ({target}) — 참조 {len(ref_i):,}행 (양성 행 {n_ref_pos:,} · 정상 {n_normal:,})")
         ctx = {"pre": pre, "T": T, "E": E, "Y": Y, "tr": tr, "va": va, "ref_i": ref_i,

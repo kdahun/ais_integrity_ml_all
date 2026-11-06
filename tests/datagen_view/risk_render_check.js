@@ -1,6 +1,6 @@
 // 위험 해역 · ML 결과 탭 렌더 확인 — 브라우저 없이 node 로 (2026-10-08, 후속 §3·§4 검사 추가 · 2026-10-09 A2: ds_015·15코드·속성(kind) 필터).
 // 정답 있는 벌(생성 평가 벌) — 두 번째 인자로 바꿀 수 있다: node risk_render_check.js <url> <벌>. 2026-10-28 A4: ds_015 → ds_024 기본
-const TRUTH_DS = process.argv[3] || 'ds_024';
+const TRUTH_DS = process.argv[3] || 'ds_033';
 //
 //   node tests/datagen_view/risk_render_check.js [http://127.0.0.1:8765]
 //
@@ -243,6 +243,8 @@ async function followUp(ds) {
     check('띠: 코드 15(2026-10-09 재정의)', band.includes('코드 15'));
     if (ds === 'real') check('실해역 배지(대조 불가 · A 경로 미적용 · UNAUTH_CONTROL_MSG)', band.includes('대조 불가') && band.includes('A 경로 미적용') && band.includes('UNAUTH_CONTROL_MSG'));
     check('필터 목록에 속성(갈래) 항목', elements['rkCtl']._html.includes('↳'));
+    // 2026-10-30 A6: SPOOF_BASE_STATION 룰 전담 — 지도용 표 meta.rule_only 가 있으면 띠에 "룰 전담" 배지(옛 벌 ds_024·ds_015 는 없음)
+    { const ro = Object.keys((G('RMD').meta || {}).rule_only || {}); check(ro.length ? `띠: 룰 전담 배지(${ro.join(',')})` : '띠: 룰 전담 코드 없음(옛 지도용 표)', ro.length ? ro.every(c => band.includes(c + ' 룰 전담')) : !band.includes('룰 전담'), ro.join(',') || '없음'); }
     // 층 전환 — SNR 문턱 미정 문구
     ctx.setLayer('snr_low'); await sleep(50);
     check('SNR 문턱 미만 층: 문턱 미정 문구', elements['rkLegL']._html.includes('문턱 미정') || elements['rkLegL']._html.includes('문턱 '), elements['rkLegL']._html.replace(/<[^>]+>/g, '').slice(0, 90));
@@ -297,6 +299,11 @@ async function followUp(ds) {
     if (ds === 'real') check('실해역: 대조 불가 · A 경로 미적용 · 실해역 판정 배지', b.includes('대조 불가') && b.includes('A 경로 미적용') && b.includes('실해역 판정'));
     if (ds === 'real' && model !== 'rule') check('실해역: 룰 일치율·수동 확인 대비', b.includes('일치율') && b.includes('수동 확인 대비'));
     if (ds === 'real') check('실해역: 정답 없음 띠', b.includes('정답 없음'));
+    // 2026-10-30 A6: 룰 전담 코드는 ML 모델을 고르면 코드 행에 "룰 전담" 배지, 룰을 고르면 없음
+    { const ro = Object.keys((S && S.meta && S.meta.rule_only) || {});
+      if (ro.length) check(`${ds} ${model}: 룰 전담 배지 ${model === 'rule' ? '없음(룰 모델)' : '있음'}`, model === 'rule' ? !b.includes('룰 전담') : b.includes('룰 전담'), ro.join(','));
+      if (ro.length && model !== 'rule') { const c0 = S.by_code.find(c => c.code === ro[0]), r0 = S.by_code.find(c => c.code === ro[0]);
+        check(`${ds} ${model}: 룰 전담 코드의 ML 탐지 = 룰 행(ML 만 0 · 룰 만 0)`, c0 && c0.rule_agree && c0.rule_agree.ml_only === 0 && c0.rule_agree.rule_only === 0, c0 && c0.rule_agree ? `ML∧룰 ${c0.rule_agree.both} · ML 만 ${c0.rule_agree.ml_only} · 룰 만 ${c0.rule_agree.rule_only}` : '없음'); } }
     // 잠정 배지는 잠정 코드(PROVISIONAL_CODES)가 있을 때만 — 2026-10-27 현재 threats.py 에서 비어 있어 ds_015 는 배지가 없는 것이 맞다
     { const prov = G('RS').codes.some(c => c.provisional); check(prov ? '잠정 배지' : '잠정 배지 없음(잠정 코드 0)', prov ? b.includes('잠정') : !/pill pending">잠정/.test(b)); }
   }

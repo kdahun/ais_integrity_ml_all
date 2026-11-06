@@ -11,7 +11,7 @@ const rfmt=n=>n==null?'–':Number(n).toLocaleString('ko-KR');
 const rpct=v=>v==null?'–':(v*100).toFixed(1)+'%';
 const rnum=(v,d=1)=>v==null?'–':Number(v).toFixed(d);
 let RS=null;                                   // /api/risk_state
-const RM={dataset:'ds_024',site:null,date:'all',grid:1,hour:'all',layer:'snr_med',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
+const RM={dataset:'ds_033',site:null,date:'all',grid:1,hour:'all',layer:'snr_med',layerL:'snr_med',layerR:'viol_rate',judge:'rule',version:'G',filter:'all',
   mode:'hour',win:10,minute:null,ships:true,alpha:0.55,selShip:null,causeX:'site_ships'};   // 후속: 시간/분 모드·창(분)·분 번호·배 점·칸 진하기·선택 배·원인 x
 // RM.layer = 왼쪽 지도 격자 층('none' | 잡음비 층 | 위반 층, A3 §0-①). RM.layerL/RM.layerR 는 산점도의 x(잡음비 층)·y(위반 층) —
 // 격자 선택기에서 잡음비 층을 고르면 x 가, 위반 층을 고르면 y 가 따라 바뀐다(산점도 머리에서 따로 바꿀 수도 있다).
@@ -186,6 +186,10 @@ function setLayer(k){RM.layer=k;const g=layerGroup(k);if(g==='L')RM.layerL=k;if(
 async function reloadRisk(){await loadRiskMap(false);if(RM.mode==='min'){await enterMinuteMode(false);}else{loadShips();}loadScatter();loadRiskTable();loadCause();}
 function setAlpha(v){RM.alpha=Math.min(0.9,Math.max(0.2,+v));const e=RQ('#rkAlphaV');if(e)e.textContent=RM.alpha.toFixed(2);try{localStorage.setItem(ALPHA_KEY,String(RM.alpha));}catch(e){}drawRiskMaps();}
 
+// 룰 전담 배지(2026-10-30 사용자 결정 ①-A): 이 코드는 ML 판정을 끄고, 지도용 표의 XGB·kNN 칸에 룰 값을 실었다 — ML 판정기를 고른 화면에서 표시
+function ruleOnlyCodes(){return (RMD&&RMD.meta&&RMD.meta.rule_only)||{};}
+function ruleOnlyPill(code,judge,ro){ro=ro||ruleOnlyCodes();if(judge==='rule'||judge==='truth'||!ro[code])return '';
+  return ` <span class="pill pending rule-only" title="${ro[code]} — XGB·kNN 칸 = 룰 값">룰 전담</span>`;}
 // 실해역 배지(2026-10-09 A2 (d)-11·12-1): SPOOF_BASE_STATION 대조 불가(VDO 없음) · SPOOF_POSITION_RSSI A 경로 미적용 · UNAUTH_CONTROL_MSG 는 실해역도 판정
 function realBadges(codes){const m=RMD&&RMD.meta;if(!m||!m.real)return '';let s='';
   if(codes.includes('SPOOF_BASE_STATION'))s+=` · <span class="pill pending" title="실해역 DB 에 VDO(자기 송신 기록)가 없어 사칭 대조가 불가 — 정식 국 ${m.sbs_vdo_na?m.sbs_vdo_na.stations:'?'}곳 ${m.sbs_vdo_na?rfmt(m.sbs_vdo_na.rows):'?'}행">SPOOF_BASE_STATION 대조 불가(VDO 없음)</span>`;
@@ -197,7 +201,7 @@ function riskBand(){
   const note=m.real?`<b>정답 없음 — 룰/ML 판정만(오른쪽 정답 지도 없음 · 왼쪽 배 점 2색).</b>`:`<b>생성기 RSSI·SNR 은 거리+잡음만 — 잡음비 격자가 평평한 것이 정상.</b>`;
   const tiles=tilesOn()?` · 타일 ${tileUrl().split('/styles/')[1]||tileUrl()}`:' · <span style="color:var(--no)">타일 서버 없음 — 육지 격자만 회색</span>';
   RQ('#rkBand').innerHTML=`<div class="band">${note} 데이터 <b>${RMD.label}</b> · 구간 ${m.t_min?m.t_min.slice(0,16):m.since} ~ ${m.t_max?m.t_max.slice(0,16):m.until} KST · 수신소 ${RM.site} · 행 ${rfmt(m.rows)}(위치 있는 행 ${rfmt(m.rows_with_pos)}) · 선박 ${rfmt(m.n_mmsi)}척(위치 ${rfmt(m.mmsi_with_pos)}) · 위치 조인율 ${rpct(m.latlon_rate_all)} (위치 메시지 ${rpct(m.latlon_rate_pos)})<br>
-    표 만든 시각 ${m.created} · 커밋 ${m.commit||'?'} · 예측 G ${m.preds&&m.preds.G?m.preds.G.created:'없음'} / R ${m.preds&&m.preds.R?m.preds.R.created:'없음'}${tiles} · <b>${m.code_scheme||'코드 '+(m.n_codes||'?')}</b>${m.real?realBadges(RS.codes.map(c=>c.code)):''}<br>
+    표 만든 시각 ${m.created} · 커밋 ${m.commit||'?'} · 예측 G ${m.preds&&m.preds.G?m.preds.G.created:'없음'} / R ${m.preds&&m.preds.R?m.preds.R.created:'없음'}${tiles} · <b>${m.code_scheme||'코드 '+(m.n_codes||'?')}</b>${m.real?realBadges(RS.codes.map(c=>c.code)):''}${Object.keys(m.rule_only||{}).map(c=>` · <span class="pill pending rule-only" title="${m.rule_only[c]} — XGB·kNN 칸 = 룰 값">${c} 룰 전담</span>`).join('')}<br>
     ${RM.mode==='min'&&RWIN?`이번 보기(분 모드): <b>${minuteLabel()}</b> · 격자 ${RM.grid} km · 칸 ${rfmt(RWIN.cells.length)}(표본 부족 ${rfmt(RWIN.cells.filter(c=>c.thin).length)}) · 창 안 배 ${rfmt(RWIN.ships.length)}척 · 행 ${rfmt(RWIN.n_rows)} · 다시 그리기 ${RPERF.last==null?'–':RPERF.last.toFixed(1)+' ms'}(최대 ${RPERF.max.toFixed(1)} ms · ${RPERF.n}회, 서버 요청 0) · 요약표 ${rfmt(RMIN.n)}행 ${RMIN.bytes?(RMIN.bytes/1e6).toFixed(2)+' MB':''} ${RMIN.load_ms?Math.round(RMIN.load_ms)+' ms':''}<br><span class="hint">분 모드 = 배별 분 중앙값의 중앙값 → 칸 중앙값(칸 정의는 시간 모드와 같음 · 배 ${RS.settings.min_ships}척 미만 회색)</span>`
       :`이번 보기: ${RM.date==='all'?'전체 날짜':RM.date} · ${RM.hour==='all'?'전체 합산':RM.hour+'시'} · 격자 ${RM.grid} km · 칸 ${rfmt(RMD.n_cells)}(표본 부족 ${rfmt(RMD.cells.filter(c=>c.thin).length)}) · 배 ${rfmt(RMD.n_ships)}척 · 행 ${rfmt(RMD.n_rows)} · 집계 ${RMD.seconds}s`}
     ${RCAUSE&&RCAUSE.shares[RM.causeX].pos!=null?`<br>${causeHeadline()}`:''}${m.snr_fit?` · SNR 잔차 모델: 정상 배 ${m.snr_fit.normal_ships}척 잔차 중앙값 ${rnum(m.snr_fit.resid_med_normal,2)} dB`:''}</div>`;
@@ -590,7 +594,8 @@ async function loadRiskTable(){
   const rows=RTD.rows.map(r=>{const prov=RS.codes.find(c=>c.code===r.code)?.provisional;
     const key=`'${r.mmsi}','${r.code}','${r.hour_s}'`;
     const realNote=(RS.datasets[RM.dataset]||{}).real&&r.code==='SPOOF_BASE_STATION'&&String(r.kind||'').includes('VDO_NA')?' <span class="pill pending" title="VDO 없음 — 사칭 대조 불가(위반 아님)">대조 불가</span>':'';
-    return `<tr class="${r.review==='wrong'?'rv-wrong':r.review==='correct'?'rv-ok':''}${r.nonviol?' nonviol':''}"><td style="text-align:left">${r.hour_s}</td><td>${r.mmsi}</td><td style="text-align:left">${r.code}${prov?' <span class="pill pending">잠정</span>':''}${r.nonviol?' <span class="pill pending" title="위반 아닌 갈래(환경성 유실·미상·대조 불가)">위반 아님</span>':''}${realNote}</td><td style="text-align:left;font-size:11px">${kindPill(r.code,r.kind)}${r.truth_kind&&r.truth_kind!==r.kind?` <span class="hint" title="정답 갈래">(정답 ${r.truth_kind})</span>`:''}</td><td>${r.threat??'–'}</td><td>${r.impact??'–'}</td>
+    const roNote=ruleOnlyPill(r.code,RM.judge);
+    return `<tr class="${r.review==='wrong'?'rv-wrong':r.review==='correct'?'rv-ok':''}${r.nonviol?' nonviol':''}"><td style="text-align:left">${r.hour_s}</td><td>${r.mmsi}</td><td style="text-align:left">${r.code}${prov?' <span class="pill pending">잠정</span>':''}${r.nonviol?' <span class="pill pending" title="위반 아닌 갈래(환경성 유실·미상·대조 불가)">위반 아님</span>':''}${realNote}${roNote}</td><td style="text-align:left;font-size:11px">${kindPill(r.code,r.kind)}${r.truth_kind&&r.truth_kind!==r.kind?` <span class="hint" title="정답 갈래">(정답 ${r.truth_kind})</span>`:''}</td><td>${r.threat??'–'}</td><td>${r.impact??'–'}</td>
       <td>${yn(r.rule)}</td><td>${yn(r.xgb,r.xgb_p)}</td><td>${yn(r.knn,r.knn_p)}</td><td>${rpct(r.unk)}</td>${RTD.has_truth?`<td>${yn(r.truth)}</td>`:''}<td>${r.site_id}</td><td>${r.cell||'–'}</td><td>${rnum(r.snr_med,1)}</td><td>${rnum(r.resid_med,1)}</td><td>${rnum(r.snr_resid_med,1)}</td><td>${rfmt(r.n_rows)}</td><td class="hint">2단계</td>
       <td style="text-align:left;white-space:nowrap">${r.review?`<b>${{correct:'맞음',wrong:'틀림',hold:'보류'}[r.review]}</b>${r.review_memo?' <span class="hint" title="${r.review_memo}">메모</span>':''} <a href="#" onclick="review(${key},'clear');return false">×</a>`:
         `<a href="#" onclick="review(${key},'correct');return false">맞음</a> · <a href="#" onclick="review(${key},'wrong');return false">틀림</a> · <a href="#" onclick="review(${key},'hold');return false">보류</a>`}</td></tr>`;}).join('');
@@ -840,7 +845,7 @@ function exportCausePng(){
 
 
 // ── 📋 ML 결과 (위협 종별 집계, §f) ────────────────────────────────
-// 2026-10-09: 기본 ds_015(평가) · 실해역 → 2026-10-28 A4: 기본 ds_024(평가), ds_015 는 비교용으로 남김
+// 2026-10-09: 기본 ds_015(평가) · 실해역 → 2026-10-28 A4: 기본 ds_024 → 2026-10-30 A6: 기본 ds_033(평가), ds_024·ds_015 는 비교용으로 남김
 const RSM={dataset:RM.dataset,version:'G',model:'xgb'};let RSMD=null;
 async function showSummary(){
   try{ if(!RS)RS=await rget('/api/risk_state'); }catch(e){RQ('#detail').innerHTML=`<p class="hint">${e.message}</p>`;return;}
@@ -867,7 +872,7 @@ async function showSummary(){
   const thead=`<tr><th style="text-align:left">위협</th><th>영향</th><th>탐지 행</th><th>배</th><th>배 비율</th>${S.has_truth?'<th>정답 행</th><th>정밀도</th><th>재현율</th><th>F1(위협 단위)</th><th title="위협 안 코드별 혼동표를 합산한 F1">F1(코드 합산)</th>':''}${S.model!=='rule'?'<th>ML∧룰</th><th>일치율(∧/∨)</th><th>ML 만</th><th>룰 만</th>':''}</tr>`;
   const kindLine=c=>(c.kinds&&c.kinds.length)?`<br><span class="hint">${c.kinds.map(k=>`<span class="pill ${k.nonviolation?'pending':'viol'}" title="${k.attr}${k.nonviolation?' — 위반 아님':''}">${k.kind}</span> ${rfmt(k.rows)}행·${k.ships}척`).join(' · ')}</span>`:'';
   const realBadge=c=>!m.real?'':(c.code==='SPOOF_BASE_STATION'?` <span class="pill pending" title="VDO 없음 — 정식 국 ${m.sbs_vdo_na?m.sbs_vdo_na.stations:'?'}곳 ${m.sbs_vdo_na?rfmt(m.sbs_vdo_na.rows):'?'}행">대조 불가</span>`:c.code==='SPOOF_POSITION_RSSI'&&m.pos_rssi_abs_path===false?' <span class="pill pending" title="(B) 국소 경로만 — 잠정">A 경로 미적용</span>':c.code==='UNAUTH_CONTROL_MSG'?' <span class="pill" title="VDO 없이 판정 가능 — 실해역도 판정">실해역 판정</span>':'');
-  const crows=S.by_code.map(c=>`<tr><td style="text-align:left">${c.code}${c.provisional?' <span class="pill pending">잠정</span>':''}${realBadge(c)}${kindLine(c)}</td><td>${c.threat??'–'}</td><td>${c.impact??'–'}</td><td>${rfmt(c.rows)}</td><td>${rfmt(c.ships)}</td>
+  const crows=S.by_code.map(c=>`<tr><td style="text-align:left">${c.code}${c.provisional?' <span class="pill pending">잠정</span>':''}${realBadge(c)}${ruleOnlyPill(c.code,S.model,m.rule_only||{})}${kindLine(c)}</td><td>${c.threat??'–'}</td><td>${c.impact??'–'}</td><td>${rfmt(c.rows)}</td><td>${rfmt(c.ships)}</td>
     ${S.has_truth?`<td>${rfmt(c.truth.n_true)}</td><td>${rpct(c.truth.precision)}</td><td>${rpct(c.truth.recall)}</td><td class="f1">${rpct(c.truth.f1)}</td>`:''}
     ${S.model!=='rule'?`<td>${rfmt(c.rule_agree.rule_rows)}</td><td>${rfmt(c.rule_agree.both)}</td><td>${rpct(c.rule_agree.jaccard)}</td><td>${rfmt(c.rule_agree.ml_only)}</td><td>${rfmt(c.rule_agree.rule_only)}</td>`:''}</tr>`).join('');
   const rv=S.review;
