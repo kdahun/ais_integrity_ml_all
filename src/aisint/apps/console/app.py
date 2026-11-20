@@ -482,3 +482,211 @@ def verify(category: str):
             "verdicts": out["verdict"].value_counts().to_dict(),
             "mean_prob": round(float(out[f"p_{category}"].mean()), 3)
             if f"p_{category}" in out else None}
+
+
+# ── VDE-TER 5코드 (2026-11-06 A7) — 📊 비교 표의 VDE 블록 · 📡 VDE 판정 목록 ─────────
+# AIS 탭들과 따로 읽는다(파일이 따로다). 산출물이 없으면 ready=False 와 실행 명령만 — 기존 탭 동작은 그대로.
+VDE_DIR = config.OUTPUT / "datagen" / "vde"
+VDE_COMMANDS = [
+    "# 전체 순서는 docs/datagen/2026-11-06-vde-pipeline-RUN.md — 요지:",
+    r".\load_vde.ps1 ds_025 ds_026 ds_027 ds_028 ds_029 ds_030 ds_031 ds_032 ds_033",
+    "./venv/Scripts/python.exe scripts/datagen/run_vde.py ds_025 ds_026 ds_027 ds_028 ds_029 ds_030 ds_031 ds_032 ds_033",
+    "./venv/Scripts/python.exe scripts/datagen/build_vde_ml.py ds_025 ds_026 ds_027 ds_028 ds_029 ds_030 ds_031 ds_032 ds_033 --merge",
+    "./venv/Scripts/python.exe scripts/datagen/vde_ml.py final",
+    "./venv/Scripts/python.exe scripts/datagen/vde_ml.py score",
+]
+VDE_MODELS = {"rule": "룰", "G_xgb": "G XGBoost", "G_knn": "G kNN", "R_xgb": "R XGBoost", "R_knn": "R kNN"}
+_vde_cache: dict = {"mtime": None, "rows": None}
+
+
+@app.get("/api/vde_compare")
+def vde_compare():
+    """VDE 5코드 × (룰 · G XGB · G kNN · R XGB · R kNN) F1 — vde_ml.py score 산출물(model_compare_vde.json)."""
+    p = VDE_DIR / "model_compare_vde.json"
+    if not p.exists():
+        return {"ready": False, "message": "VDE 층 아직 채점 전", "commands": VDE_COMMANDS}
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    return {"ready": True, **{k: doc.get(k) for k in ("created", "eval_truth", "scope", "eval_rows", "groups", "codes",
+                                                      "kinds", "id_split", "means", "chosen")},
+            "models": VDE_MODELS}
+
+
+def _vde_rows() -> pd.DataFrame:
+    e, p = VDE_DIR / "ml_table_eval.parquet", VDE_DIR / "pred_eval.parquet"
+    now = _mtime(e, p)
+    if _vde_cache["rows"] is None or _vde_cache["mtime"] != now:
+        E = pd.read_parquet(e)
+        P = pd.read_parquet(p)
+        keep = ["id", "mmsi", "dest_mmsi", "msg_types", "vsi_time", "leg", "vsi_slot", "function", "vsi_rssi", "grp"]
+        from aisint.engines.vde.rules import CODES
+        cols = keep + [c for c in E.columns if c.startswith(("y_truth__", "y_rule__", "truth_kind__", "rule_kind__",
+                                                              "hold_truth__"))]
+        R = E[cols].copy()
+        for c in CODES:
+            for v in ("G", "R"):
+                for m in ("xgb", "knn"):
+                    R[f"{v}_{m}__{c}"] = P[f"{v}_{m}__{c}"].to_numpy()
+        _vde_cache.update(rows=R, mtime=now)
+    return _vde_cache["rows"]
+
+
+def _s(v):
+    """빈 칸(NaN·None) → None — JSON 은 NaN 을 못 싣는다."""
+    return None if v is None or (isinstance(v, float) and np.isnan(v)) else v
+
+
+@app.get("/api/vde_rows")
+def vde_rows(code: str = "VDE_NO_ALLOC", model: str = "rule", cls: str = "all", kind: str | None = None,
+             limit: int = 300, offset: int = 0):
+    """VDE 평가 벌(ds_033)의 패킷 행 — 시각 · 송신원 · 칸 기능 · 메시지 · 판정 · 정답. cls = all|tp|fp|fn|pos(정답 양성)."""
+    from aisint.engines.vde.rules import CODES
+    if code not in CODES:
+        raise HTTPException(422, f"code 는 {CODES} 중 하나")
+    if model not in VDE_MODELS:
+        raise HTTPException(422, f"model 은 {list(VDE_MODELS)} 중 하나")
+    if not (VDE_DIR / "pred_eval.parquet").exists():
+        return {"ready": False, "message": "VDE 층 아직 채점 전", "commands": VDE_COMMANDS}
+    R = _vde_rows()
+    R = R[R[f"hold_truth__{code}"] == 0]
+    act = R[f"y_truth__{code}"].astype(bool)
+    pred = (R[f"y_rule__{code}"] > 0) if model == "rule" else R[f"{model}__{code}"].astype(bool)
+    sel = {"all": act | pred, "tp": act & pred, "fp": ~act & pred, "fn": act & ~pred, "pos": act}.get(cls)
+    if sel is None:
+        raise HTTPException(422, "cls 는 all|tp|fp|fn|pos")
+    if kind:
+        sel &= R[f"truth_kind__{code}"].fillna("").str.split("|").map(lambda s: kind in s)
+    S = R[sel].sort_values("vsi_time")
+    counts = {"tp": int((act & pred).sum()), "fp": int((~act & pred).sum()), "fn": int((act & ~pred).sum())}
+    page = S.iloc[offset:offset + min(limit, 2000)]
+    rows = [{"time": str(r.vsi_time)[:23], "mmsi": int(r.mmsi),
+             "dest": None if pd.isna(r.dest_mmsi) else int(r.dest_mmsi), "leg": r.leg, "slot": int(r.vsi_slot),
+             "function": _s(r.function), "msg": _s(r.msg_types), "rssi": None if pd.isna(r.vsi_rssi) else float(r.vsi_rssi),
+             "grp": r.grp, "pred": bool(p), "truth": bool(a),
+             "truth_kind": _s(getattr(r, f"truth_kind__{code}")), "rule_kind": _s(getattr(r, f"rule_kind__{code}"))}
+            for r, p, a in zip(page.itertuples(index=False), pred[sel].loc[page.index], act[sel].loc[page.index])]
+    return {"ready": True, "code": code, "model": model, "model_label": VDE_MODELS[model], "cls": cls,
+            "total": int(len(S)), "counts": counts, "offset": offset, "rows": rows}
+
+
+# ── 「코드별 지표」 통합 표 — AIS 아래에 ASM 7코드 · VDE 5코드 (2026-11-18 A8) ─────────
+# AIS 15코드는 /api/compare 그대로(숫자 불변). ASM·VDE 는 AIS 와 따로 학습·채점한 모델(평가 ds_033 각 층 1회)이라
+# 여기서 같은 행 모양(code·model·accuracy·precision·recall·f1·tp·fp·fn·n_true)으로만 바꿔 준다.
+ASM_DIR = config.OUTPUT / "datagen" / "asm"
+ASM_COMMANDS = [
+    "# 전체 순서는 docs/datagen/2026-11-18-asm-retrain-A8-RUN.md — 요지:",
+    "./venv/Scripts/python.exe scripts/datagen/run_asm.py --runs ds_025 ds_026 ds_027 ds_028 ds_029 ds_030 ds_031 ds_032 ds_033",
+    "./venv/Scripts/python.exe scripts/datagen/asm_ml.py rule",
+    "./venv/Scripts/python.exe scripts/datagen/build_asm_ml.py --dataset ds_025   (… ds_033 까지 벌마다)",
+    "./venv/Scripts/python.exe scripts/datagen/asm_ml.py merge",
+    "./venv/Scripts/python.exe scripts/datagen/asm_ml.py final",
+    "./venv/Scripts/python.exe scripts/datagen/asm_ml.py score",
+]
+ASM_MODELS = VDE_MODELS
+_LAYER_COL = {"rule": "룰", "G_xgb": "G XGB", "G_knn": "G kNN", "R_xgb": "R XGB", "R_knn": "R kNN"}
+
+
+def _layer_rows(doc: dict, version: str, accuracy_from_rows: bool) -> list[dict]:
+    """model_compare_{asm,vde}.json 의 코드 행 → AIS /api/compare 행 모양 (룰 · 그 버전 XGB · kNN).
+
+    VDE 파일에는 정확도·TN 이 없다 → TN = (평가 행 − 그 코드 정답 hold 행) − TP − FP − FN 으로 계산
+    (vde_ml.py score 의 채점 모집단 = 평가 표 전 행 중 정답 hold 가 아닌 행)."""
+    out = []
+    n_eval = int(doc.get("eval_rows") or 0)
+    for r in doc.get("codes", []):
+        for model, key in (("rule", "룰"), ("xgb", f"{version} XGB"), ("knn", f"{version} kNN")):
+            m = r.get(key) or {}
+            tp, fp, fn = m.get("tp"), m.get("fp"), m.get("fn")
+            if accuracy_from_rows and None not in (tp, fp, fn):
+                n = n_eval - int(r.get("truth_hold") or 0)
+                tn = n - tp - fp - fn
+                acc = (tp + tn) / n if n else None
+            else:
+                tn, acc = m.get("tn"), m.get("accuracy")
+            out.append({"code": r["code"], "model": model, "trained": m.get("f1") is not None or tp is not None,
+                        "accuracy": acc, "precision": m.get("precision"), "recall": m.get("recall"), "f1": m.get("f1"),
+                        "tp": tp, "fp": fp, "fn": fn, "tn": tn, "n_pred": (tp or 0) + (fp or 0) if tp is not None else None,
+                        "n_true": r.get("actual"), "senders": r.get("senders")})
+    return out
+
+
+@app.get("/api/layer_compare")
+def layer_compare(version: str = "G"):
+    """ASM·VDE 코드별 지표 — 「코드별 지표」 통합 표의 ASM·VDE 줄(메시지 열). AIS 줄은 /api/compare."""
+    if version not in ("G", "R"):
+        raise HTTPException(422, "version 은 G 또는 R")
+    layers = []
+    for name, p, acc_rows, cmds in (("ASM", ASM_DIR / "model_compare_asm.json", False, ASM_COMMANDS),
+                                    ("VDE", VDE_DIR / "model_compare_vde.json", True, VDE_COMMANDS)):
+        if not p.exists():
+            layers.append({"message": name, "ready": False, "commands": cmds})
+            continue
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        layers.append({"message": name, "ready": True, "created": doc.get("created"), "eval_truth": doc.get("eval_truth"),
+                       "eval_rows": doc.get("eval_rows"), "chosen": doc.get("chosen"),
+                       "rows": _layer_rows(doc, version, acc_rows),
+                       # F1 85 미만 코드의 원인 한 줄(있으면) — <층 폴더>/f1_causes.json {코드: 문장}
+                       "causes": (json.loads((p.parent / "f1_causes.json").read_text(encoding="utf-8"))
+                                  if (p.parent / "f1_causes.json").exists() else {})})
+    return {"version": version, "layers": layers}
+
+
+@app.get("/api/asm_compare")
+def asm_compare():
+    """ASM 7코드 × (룰 · G XGB · G kNN · R XGB · R kNN) — asm_ml.py score 산출물(model_compare_asm.json)."""
+    p = ASM_DIR / "model_compare_asm.json"
+    if not p.exists():
+        return {"ready": False, "message": "ASM 층 아직 채점 전", "commands": ASM_COMMANDS}
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    return {"ready": True, **{k: doc.get(k) for k in ("created", "eval_truth", "scope", "eval_rows", "train_rows", "groups",
+                                                      "codes", "means", "chosen")}, "models": ASM_MODELS}
+
+
+_asm_cache: dict = {"mtime": None, "rows": None}
+
+
+def _asm_rows() -> pd.DataFrame:
+    e, p = ASM_DIR / "ml_table_eval.parquet", ASM_DIR / "pred_eval.parquet"
+    now = _mtime(e, p)
+    if _asm_cache["rows"] is None or _asm_cache["mtime"] != now:
+        from aisint.engines.asm.rules import CODES
+        E = pd.read_parquet(e)
+        P = pd.read_parquet(p)
+        keep = ["mmsi", "vsi_time", "frame", "msg_type", "channel", "vsi_slot", "block_id", "num_slots", "rssi", "grp", "truth_msg"]
+        R = E[keep + [c for c in E.columns if c.startswith(("y_truth__", "y_rule__", "hold_truth__"))]].copy()
+        for c in CODES:
+            for v in ("G", "R"):
+                for m in ("xgb", "knn"):
+                    R[f"{v}_{m}__{c}"] = P[f"{v}_{m}__{c}"].to_numpy()
+        _asm_cache.update(rows=R, mtime=now)
+    return _asm_cache["rows"]
+
+
+@app.get("/api/asm_rows")
+def asm_rows(code: str = "ASM_CHAIN_OVERSIZE", model: str = "rule", cls: str = "all", limit: int = 300, offset: int = 0):
+    """ASM 평가 벌(ds_033)의 문장 행 — 시각 · 송신국 · 메시지 · 채널·슬롯 · 블록 · 판정 · 정답. cls = all|tp|fp|fn|pos."""
+    from aisint.engines.asm.rules import CODES
+    if code not in CODES:
+        raise HTTPException(422, f"code 는 {CODES} 중 하나")
+    if model not in ASM_MODELS:
+        raise HTTPException(422, f"model 은 {list(ASM_MODELS)} 중 하나")
+    if not (ASM_DIR / "pred_eval.parquet").exists():
+        return {"ready": False, "message": "ASM 층 아직 채점 전", "commands": ASM_COMMANDS}
+    R = _asm_rows()
+    R = R[R[f"hold_truth__{code}"] == 0]
+    act = R[f"y_truth__{code}"].astype(bool)
+    pred = (R[f"y_rule__{code}"] > 0) if model == "rule" else R[f"{model}__{code}"].astype(bool)
+    sel = {"all": act | pred, "tp": act & pred, "fp": ~act & pred, "fn": act & ~pred, "pos": act}.get(cls)
+    if sel is None:
+        raise HTTPException(422, "cls 는 all|tp|fp|fn|pos")
+    S = R[sel].sort_values("vsi_time")
+    counts = {"tp": int((act & pred).sum()), "fp": int((~act & pred).sum()), "fn": int((act & ~pred).sum())}
+    page = S.iloc[offset:offset + min(limit, 2000)]
+    rows = [{"time": str(r.vsi_time)[:23], "mmsi": int(r.mmsi), "msg": int(r.msg_type), "channel": r.channel,
+             "slot": None if pd.isna(r.vsi_slot) else int(r.vsi_slot),
+             "block": None if pd.isna(r.block_id) else int(r.block_id),
+             "num_slots": None if pd.isna(r.num_slots) else int(r.num_slots),
+             "rssi": None if pd.isna(r.rssi) else float(r.rssi), "grp": r.grp, "pred": bool(p), "truth": bool(a),
+             "truth_all": _s(r.truth_msg) or None}
+            for r, p, a in zip(page.itertuples(index=False), pred[sel].loc[page.index], act[sel].loc[page.index])]
+    return {"ready": True, "code": code, "model": model, "model_label": ASM_MODELS[model], "cls": cls,
+            "total": int(len(S)), "counts": counts, "offset": offset, "rows": rows}

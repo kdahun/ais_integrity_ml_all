@@ -295,3 +295,109 @@ SELECT s.code, count(*), count(DISTINCT f.frame),
 
 # 파싱 정합성 검증용. 타입별 테이블 합계와 비교해 디코딩 누락을 잡는다.
 COUNT_DECODABLE = f"SELECT count(*) FROM {T} WHERE ais_raw IS NOT NULL"
+
+
+# ════════════════════════════════════════════════════════════════════
+# VDE-TER 층 (2026-11-06, 지시서 A7) — 위의 DDL 은 한 글자도 바꾸지 않고 <b>새 테이블만</b> 더한다
+# ════════════════════════════════════════════════════════════════════
+# 테이블을 AIS·ASM 과 나누는 이유는 ASM 때와 같다 — VDE 메시지 번호(#0·#4·#13·#20~22·#74~76·#90·
+# #92·#93)가 AIS 6비트·ASM 4비트 번호와 값이 겹친다. 문장도 다르다(!VTVDM + $VTESI, TEMP 형식).
+#
+# 적재기(load_vde_raw.py)가 문장을 aisint.vde.decode 로 한 번 풀어 디코드 열·JSON 으로 함께 넣는다.
+# 원문 문장은 그대로 보관한다 — 형식이 확정돼 파서가 바뀌면 원문에서 다시 풀 수 있게.
+V = "vde_messages"
+VT = "vde_shore_txlog"
+VG = "vde_shore_txlog_gaps"
+
+CREATE_VDE = f"""
+CREATE TABLE IF NOT EXISTS {V} (
+    id            BIGSERIAL PRIMARY KEY,
+
+    -- 수신 기록 시각(KST naive) — ais_messages · asm_messages 와 같은 축(화면·창 자르기).
+    recv_time     TIMESTAMP(6) NOT NULL,
+    -- ESI 시각(hhmmss.sss UTC) + 날짜. 판정·정답지 조인 축은 이쪽(정답지 frame 이 UTC).
+    vsi_utc       TIMESTAMP(3) NOT NULL,
+
+    site_id       SMALLINT NOT NULL REFERENCES rx_sites(id),
+    -- 벌 단위 출처('ds_025.vde'). 이 값으로 적재 여부를 판단한다(벌 단위 멱등).
+    src_file      TEXT NOT NULL,
+
+    -- 원문 두 문장. TEMP 형식(최종 형식 미정) — 바뀌면 aisint/vde/sentence.py 만 고친다.
+    vdm_raw       TEXT NOT NULL,
+    esi_raw       TEXT,
+    sentence_type TEXT NOT NULL,            -- 'VTVDM'
+    link          TEXT NOT NULL,            -- 'VDE'
+
+    -- VTVDM 필드
+    leg           CHAR(1) NOT NULL,         -- 'L' 하향 157.2375 / 'U' 상향 161.8375 MHz
+    physical_channel SMALLINT,              -- M.1084 채널 번호 1284 / 2284
+    vsi_slot      SMALLINT NOT NULL,        -- 분 안 슬롯 0..2249
+    -- 송신 쪽이 문장에 적은 LC. 판정은 이 값을 믿지 않고 슬롯맵으로 다시 계산한다.
+    lc_sent       SMALLINT,
+    link_id       SMALLINT,
+    -- 절대 슬롯 = 1970 년 이후 분 × 2250 + 슬롯 (UTC). TDMA 프레임 = abs_slot / 90.
+    abs_slot      BIGINT NOT NULL,
+
+    -- VTESI 필드
+    vsi_rssi      REAL,
+    vsi_snr       REAL,
+
+    -- 디코드 열 (M.2092-2 Annex 4 표 35~51)
+    packet_hex    TEXT NOT NULL,
+    crc_ok        BOOLEAN NOT NULL,
+    decode_error  TEXT,                     -- 표대로 안 풀린 사유. NULL = 정상
+    msg_types     TEXT,                     -- '90|4' 처럼 패킷 안 메시지 순서대로
+    mmsi          BIGINT,                   -- 첫 메시지 Source ID(#90 은 Original source)
+    dest_mmsi     BIGINT,                   -- 첫 메시지 Destination(방송·게시판 0)
+    messages      JSONB                     -- 메시지별 전체 필드(이름은 표 그대로)
+);
+CREATE INDEX IF NOT EXISTS idx_{V}_recv_time ON {V} (recv_time);
+CREATE INDEX IF NOT EXISTS idx_{V}_site_time ON {V} (site_id, recv_time);
+CREATE INDEX IF NOT EXISTS idx_{V}_src_file  ON {V} (src_file);
+CREATE INDEX IF NOT EXISTS idx_{V}_mmsi      ON {V} (mmsi);
+CREATE INDEX IF NOT EXISTS idx_{V}_abs_slot  ON {V} (abs_slot);
+
+-- 해안국 자기 송신 기록 — 진짜 인접 3국이 실제로 보낸 패킷만(A4-4.3 국간 조율 기록).
+-- ais_messages 의 VDO(자기 송신 사본)와 같은 자리다. 관측자(관제)가 정당하게 가진 자료.
+CREATE TABLE IF NOT EXISTS {VT} (
+    id            BIGSERIAL PRIMARY KEY,
+    src_file      TEXT NOT NULL,
+    station_mmsi  BIGINT NOT NULL,
+    abs_slot      BIGINT NOT NULL,
+    utc           TIMESTAMP(3),
+    leg           CHAR(1) NOT NULL,
+    function      TEXT,
+    msg_types     TEXT,
+    packet_sha256 TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_{VT}_key ON {VT} (station_mmsi, abs_slot);
+CREATE INDEX IF NOT EXISTS idx_{VT}_src_file ON {VT} (src_file);
+
+-- 송신 기록이 빠진 구간 [start_utc, end_utc) — 그 안의 기록 대조는 보류(TXLOG_GAP). station_mmsi NULL = 전 국.
+CREATE TABLE IF NOT EXISTS {VG} (
+    id            BIGSERIAL PRIMARY KEY,
+    src_file      TEXT NOT NULL,
+    station_mmsi  BIGINT,
+    start_utc     TIMESTAMP(3) NOT NULL,
+    end_utc       TIMESTAMP(3) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_{VG}_src_file ON {VG} (src_file);
+"""
+
+INSERT_VDE = (f"INSERT INTO {V} (recv_time, vsi_utc, site_id, src_file, vdm_raw, esi_raw, sentence_type, link,"
+              f" leg, physical_channel, vsi_slot, lc_sent, link_id, abs_slot, vsi_rssi, vsi_snr, packet_hex,"
+              f" crc_ok, decode_error, msg_types, mmsi, dest_mmsi, messages) VALUES %s")
+INSERT_VDE_TXLOG = (f"INSERT INTO {VT} (src_file, station_mmsi, abs_slot, utc, leg, function, msg_types,"
+                    f" packet_sha256) VALUES %s")
+INSERT_VDE_GAPS = f"INSERT INTO {VG} (src_file, station_mmsi, start_utc, end_utc) VALUES %s"
+
+# 벌 단위 적재 여부 — 세 테이블 중 하나라도 있으면 "적재됨"(부분 적재는 -Force 로 그 벌만 지우고 다시)
+SELECT_VDE_LOADED = f"SELECT DISTINCT src_file FROM {V}"
+# 그 벌의 VDE 행만 지운다 — 다른 벌·AIS·ASM 은 건드리지 않는다(TRUNCATE·--rebuild 아님)
+DELETE_VDE_RUN = [f"DELETE FROM {V} WHERE src_file = %s", f"DELETE FROM {VT} WHERE src_file = %s",
+                  f"DELETE FROM {VG} WHERE src_file = %s"]
+SUMMARY_VDE = f"""
+SELECT src_file, count(*), count(DISTINCT mmsi), min(vsi_utc), max(vsi_utc),
+       sum(CASE WHEN crc_ok THEN 0 ELSE 1 END), sum(CASE WHEN decode_error IS NULL THEN 0 ELSE 1 END)
+  FROM {V} GROUP BY src_file ORDER BY src_file
+"""

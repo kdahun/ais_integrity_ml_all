@@ -170,3 +170,49 @@ def subthreat_of(code: str, kind: str | None = None) -> str | None:
         if code in sub["codes"]:
             return key
     return None
+
+
+# ── ASM·VDE 층 코드 → 위협 (사용자 확정 2026-11-18, coast_ui 지시서 C3 §0-2) ─────────────────
+# AIS 15코드와 **따로 둔다** — THREATS[].codes · threat_of() · PRIMARY_ORDER · ml_codes() 는 손대지 않는다
+# (AIS 콘솔 위험군 API 가 바이트 단위로 같아야 한다). 영향 등급은 그 위협의 것을 따른다.
+# 층 안 코드 순서 = 각 엔진 rules.CODES 순서. 화면(coast_ui)은 이 표를 import 만 한다.
+#
+#     위협 1 제어(H)       VDE_NO_ALLOC · VDE_BB_INVALID
+#     위협 2 DOS(H)        VDE_RR_FLOOD
+#     위협 3 스푸핑(M)     VDE_SHORE_SPOOF · SPOOF_ASM_RSSI
+#     위협 4 간섭(M)       (없음 — 탐지기 미구현 그대로)
+#     위협 5 오작동(L)     VDE_SLOT_MISUSE · ASM_SLOT_INTRUSION_AIS · ASM_INCREMENT_BAD · ASM_PREDICT_MISMATCH ·
+#                          ASM_CHAIN_OVERSIZE · ASM_BUDGET_EXCEEDED · ASM_QUIET_TIME_BAD
+#     (사용자가 코디네이터 제안에서 VDE_SLOT_MISUSE 2→5 · ASM_SLOT_INTRUSION_AIS 4→5 로 바꿈 — "오작동하는 장비")
+LAYER_CODES: dict[str, tuple[str, ...]] = {
+    "asm": ("ASM_INCREMENT_BAD", "ASM_PREDICT_MISMATCH", "ASM_CHAIN_OVERSIZE", "ASM_BUDGET_EXCEEDED",
+            "ASM_QUIET_TIME_BAD", "ASM_SLOT_INTRUSION_AIS", "SPOOF_ASM_RSSI"),
+    "vde": ("VDE_NO_ALLOC", "VDE_RR_FLOOD", "VDE_SLOT_MISUSE", "VDE_BB_INVALID", "VDE_SHORE_SPOOF"),
+}
+LAYER_THREAT: dict[str, str] = {
+    "VDE_NO_ALLOC": "UNAUTH_CONTROL", "VDE_BB_INVALID": "UNAUTH_CONTROL",
+    "VDE_RR_FLOOD": "DOS",
+    "VDE_SHORE_SPOOF": "SPOOFING", "SPOOF_ASM_RSSI": "SPOOFING",
+    "VDE_SLOT_MISUSE": "EQUIPMENT_FAULT", "ASM_SLOT_INTRUSION_AIS": "EQUIPMENT_FAULT",
+    "ASM_INCREMENT_BAD": "EQUIPMENT_FAULT", "ASM_PREDICT_MISMATCH": "EQUIPMENT_FAULT",
+    "ASM_CHAIN_OVERSIZE": "EQUIPMENT_FAULT", "ASM_BUDGET_EXCEEDED": "EQUIPMENT_FAULT",
+    "ASM_QUIET_TIME_BAD": "EQUIPMENT_FAULT",
+}
+LAYER_NOTE = "ASM·VDE 층 위협 배정 — 2026-11-18 사용자 확정(coast_ui 지시서 C3 §0-2). AIS 15코드 우선순위와 별개."
+
+
+def layer_threat_of(code: str) -> Threat | None:
+    """ASM·VDE 층 코드 → 위협. AIS 코드에는 None (AIS 는 threat_of 를 쓴다)."""
+    key = LAYER_THREAT.get(code)
+    return BY_KEY[key] if key else None
+
+
+def layer_of(code: str) -> str | None:
+    """코드 → 'asm' | 'vde' | None."""
+    for layer, codes in LAYER_CODES.items():
+        if code in codes:
+            return layer
+    return None
+
+
+assert set(LAYER_THREAT) == {c for cs in LAYER_CODES.values() for c in cs}, "LAYER_CODES·LAYER_THREAT 불일치"

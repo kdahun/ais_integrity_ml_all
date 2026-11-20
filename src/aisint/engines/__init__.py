@@ -72,3 +72,13 @@ def register(name: str, factory: Callable[[], Detector]) -> None:
     """
     _FACTORIES[name] = factory
     _CACHE.pop(name, None)
+
+
+def _vde() -> Detector:
+    # VDE-TER 5코드(2026-11-06). 문맥(화이트리스트·송신 기록)이 필요하면
+    # VdeDetector(ctx=vde.data.load_context()) 로 직접 만든다 — 레지스트리는 DB 를 안 건드린다.
+    from .vde.adapter import VdeDetector
+    return VdeDetector()
+
+
+register("vde", _vde)

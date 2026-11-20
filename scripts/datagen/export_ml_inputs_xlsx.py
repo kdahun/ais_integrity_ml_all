@@ -37,6 +37,15 @@ from label_alias import LABEL_TO_CODE         # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 XLSX = OUT / f"ml_inputs_review_{datetime.date.today():%Y%m%d}_r2.xlsx"
+# 2026-11-06 A7 — `--vde` 를 주면 VDE-TER 5코드를 [코드 한눈에]에 덧붙이고 [VDE 5코드] 시트를 더한다.
+# 기존 파일을 덮어쓰지 않게 `--out <새 파일>` 과 함께 쓴다(인자가 없으면 예전과 똑같이 동작).
+VDE = "--vde" in sys.argv
+if "--out" in sys.argv:
+    XLSX = Path(sys.argv[sys.argv.index("--out") + 1])
+    if not XLSX.is_absolute():
+        XLSX = ROOT / XLSX
+if VDE and XLSX.exists():
+    sys.exit(f"이미 있는 파일은 덮어쓰지 않는다: {XLSX} — 다른 --out 을 줄 것")
 
 cfg = json.load(open(OUT / "ml_features_percode.json", encoding="utf-8"))
 sel = cfg["selection"]["per_code"]; knn_kept = cfg["selection"]["knn"]["kept"] or cfg["knn"]
@@ -253,8 +262,30 @@ for i, c in enumerate(CODES, 2):
     nh = len(hn); score_cols = range(8, 8 + 2 * (nh + 1) + 1)
     fills = {j: F_LOW for j in score_cols if isinstance(vals[j - 1], (int, float)) and vals[j - 1] < 90}
     put(ws0, i, vals, fills)
-ws0.freeze_panes = "C2"; ws0.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{len(CODES)+1}"
-r0 = len(CODES) + 3
+n_vde = 0
+if VDE:
+    VDE_DOC = json.load(open(OUT / "vde" / "model_compare_vde.json", encoding="utf-8"))
+    VDE_PLAIN = {
+     "VDE_NO_ALLOC": ("자원 할당(#4)을 받지 않고 데이터 조각(#74~76)을 보냄", "요청(#90)도 할당(#4)도 없이 조각부터 / 거절(LC 255)·무응답인데 조각", "남의 데이터 칸을 깨뜨린다"),
+     "VDE_RR_FLOOD": ("자원 요청(#90)을 규칙보다 자주·많이 보냄", "7초도 안 기다리고 다시 요청 / 응답 없는데 5번 넘게 요청", "요청 칸(RAC)이 막혀 다른 배가 요청을 못 한다(DOS)"),
+     "VDE_SLOT_MISUSE": ("칸(슬롯) 기능에 맞지 않는 송신 국·메시지", "선박이 게시판 칸(BBSC)·해안국 칸(ASC)에 송신 / 할당 직후 데이터 칸에 요청", "칸 배치가 깨져 충돌이 난다"),
+     "VDE_BB_INVALID": ("해안국 게시판(#20~22)이 무효", "유효 기간이 지난 게시판 / 시작 시각이 60분보다 오래됨 / 크기가 필드로 계산한 값과 다름", "배들이 틀린 칸 배치를 따른다"),
+     "VDE_SHORE_SPOOF": ("해안국 전용 메시지를 가짜 송신기가 해안국 번호로 보냄", "목록에 없는 해안국 번호 / 수신 범위 밖 국 번호 / 거리에 비해 너무 센 신호 / 송신 기록에 없는 패킷", "가짜 해안국이 할당·게시판을 퍼뜨린다"),
+    }
+    for j, r_ in enumerate(VDE_DOC["codes"]):
+        i = len(CODES) + 2 + j
+        rule_, gx, gk = (r_.get(k, {}).get("f1") for k in ("룰", "G XGB", "G kNN"))
+        pc = lambda v: None if v is None else round(100 * v, 1)
+        low = [x for x in (rule_, gx, gk) if x is not None and x < 0.85]
+        state = ("85 이상 — " if not low else "85 미만 있음 — ") + f"정답 {r_['actual']:,}행 · 송신원 {r_['senders']} (VDE 층, 행 = 패킷) · 자세히 [VDE 5코드] 시트"
+        vals = [r_["code"], VDE_PLAIN[r_["code"]][0][:20], "VDE-TER (2026-11-06 신설)", *VDE_PLAIN[r_["code"]], "룰 + ML(XGB·kNN)",
+                *[None for _ in hn], pc(rule_), *[None for _ in hn], pc(gx), pc(gk), state]
+        nh = len(hn); score_cols = range(8, 8 + 2 * (nh + 1) + 1)
+        fills = {k: F_LOW for k in score_cols if isinstance(vals[k - 1], (int, float)) and vals[k - 1] < 90}
+        put(ws0, i, vals, fills)
+        n_vde += 1
+ws0.freeze_panes = "C2"; ws0.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{len(CODES)+1+n_vde}"
+r0 = len(CODES) + n_vde + 3
 for k, s_ in enumerate([
     "읽는 법",
     "F1 = 놓친 것(놓침)과 잘못 잡은 것(오경보)을 함께 본 점수(0~100). 90 이상이면 잘 잡는다. 주황 칸 = 90 미만",
@@ -399,6 +430,38 @@ def cell_gain(f, c):
         return ("", None) if f not in (s.get("kept") or []) else (0.0, F_HAND if f in (s.get("hand") or []) else F_ADD)
     return round(100 * g, 1), F_HAND if f in (s.get("hand") or []) else F_ADD
 matrix("입력 매트릭스(gain%)", cell_gain, "값 = 버전 G XGBoost 실제 모델의 total_gain 비율(%). 0.0 = 목록엔 있으나 트리가 한 번도 안 씀. 빈칸 = 그 코드 입력 아님")
+
+if VDE:
+    wv = wb.create_sheet("VDE 5코드", 2)
+    names = ["룰", "G XGB", "G kNN", "R XGB", "R kNN"]
+    header(wv, 1, ["코드", "정답 행", "송신원", "정답 hold 행(채점에서 뺌)", *[f"{n} F1" for n in names], *[f"{n} 정밀도" for n in names],
+                   *[f"{n} 재현율" for n in names]], [20, 9, 7, 9, *[8] * 15])
+    for i, r_ in enumerate(VDE_DOC["codes"], 2):
+        g = lambda n, k: None if r_.get(n, {}).get(k) is None else round(100 * r_[n][k], 1)
+        vals = [r_["code"], r_["actual"], r_["senders"], r_["truth_hold"], *[g(n, "f1") for n in names],
+                *[g(n, "precision") for n in names], *[g(n, "recall") for n in names]]
+        put(wv, i, vals, {k: F_LOW for k in range(5, 10) if isinstance(vals[k - 1], (int, float)) and vals[k - 1] < 85})
+    r1 = len(VDE_DOC["codes"]) + 3
+    header(wv, r1, ["코드", "종류", "정답 행", "송신원", *[f"{n} 검출률" for n in names]])
+    for i, k_ in enumerate(VDE_DOC["kinds"], r1 + 1):
+        put(wv, i, [k_["code"], k_["kind"], k_["actual"], k_["senders"],
+                    *[None if k_.get(n) is None else round(100 * k_[n], 1) for n in names]])
+    r2 = r1 + len(VDE_DOC["kinds"]) + 2
+    header(wv, r2, ["코드", "송신 ID", "정답 행", "송신원", *[f"{n} F1" for n in names]])
+    for i, x in enumerate(VDE_DOC["id_split"], r2 + 1):
+        put(wv, i, [x["code"], "학습에서 본 ID" if x["ids"] == "seen" else "처음 보는 ID", x["actual"], x["senders"],
+                    *[None if x.get(n) is None else round(100 * x[n], 1) for n in names]])
+    r3 = r2 + len(VDE_DOC["id_split"]) + 2
+    for k, s_ in enumerate([
+        "읽는 법 (VDE)",
+        f"평가 {VDE_DOC['eval_truth']} VDE 층 1회 채점({VDE_DOC['created']}) · 행 = 부산 수신소가 받은 VDE 패킷 하나 · 무리 {VDE_DOC['groups']}",
+        "F1 85 미만 = 주황(사용자 합격선). 정답 hold(#4 못 들음 · 송신 기록 빠짐) 행은 그 코드 채점에서만 뺐다",
+        "G = 생성기 정답으로 학습 · R = 룰 판정으로 학습. 채택 조합은 학습 8벌 가족 4겹 OOF 로 골랐다(평가 벌을 보지 않음)",
+        "처음 보는 ID 표 = 학습 표에 한 번도 안 나온 송신 국 번호만 따로 잰 F1 — ID 를 외웠는지 확인용"]):
+        cc = wv.cell(row=r3 + k, column=1, value=s_)
+        if k == 0:
+            cc.font = Font(bold=True)
+    wv.freeze_panes = "B2"
 
 wb.save(XLSX)
 print("saved", XLSX, "sheets", wb.sheetnames)

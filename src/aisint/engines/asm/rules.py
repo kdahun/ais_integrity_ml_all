@@ -273,8 +273,19 @@ def quiet_time_bad(df: pd.DataFrame, thr: dict) -> pd.Series:
     센다 — 마지막 블록 시각에서 재면 체인이 프레임 앞쪽에서 끝났을 때 침묵을
     실제보다 길게 요구해 정상 송신을 위반으로 본다.
 
-    관측자는 부하를 그 (프레임, 채널)에서 ASM 이 실제로 쓴 슬롯 비율로 잰다.
     표시는 <b>너무 일찍 시작한 쪽</b>, 즉 뒤 체인 전체다.
+
+    ## 부하 정의 — 2026-11-18 수정 (사용자 결정, 지시서 A8 · 이 함수만 승인)
+
+    배수를 정하는 "채널 부하"(A3-5.3.1 / Table 21 — 체인 송신 뒤 침묵은 체인 슬롯 수 × 채널 부하 배수 1·2·3)는
+    <b>이 국이 체인을 계획하는 프레임 시작 시점에 이미 점유된 슬롯</b>으로 잰다 — 생성기
+    `MemorySlotSpace.load()`(= 그 시점 대장 점유 슬롯 / (2250 × 2채널))와 같은 정의다. 프레임 시작 시점에 대장에
+    올라 있는 것은 기지국 ASM 예약(Msg 7, FATDMA)뿐이라(선박 체인은 그 프레임 안에서 계획·점유되고 다음 프레임에
+    풀린다), 관측자는 그 프레임에 들린 <b>Msg 7 행의 슬롯 수를 두 채널 합쳐 4,500 으로</b> 나눈다.
+
+    전에는 체인 자기 (프레임, 채널)에서 ASM 이 실제로 쓴 슬롯 비율(예산 위반 국의 100~200 슬롯 체인까지 포함)로
+    재서 관측 부하가 자주 10 % 를 넘었고 배수 ×2·×3 을 요구해, 정상 체인을 침묵 위반으로 봤다 — 학습 벌 ds_025 에서
+    룰 오탐 74,265행의 99.8 % 가 ×1 이면 정상이었다(docs/datagen/2026-11-18-asm-retrain-A8-CHANGES.md).
     """
     out = _empty(df)
     d = df[df.msg_type.isin(CHAIN_MSGS) & df.block_id.notna()]
@@ -282,15 +293,16 @@ def quiet_time_bad(df: pd.DataFrame, thr: dict) -> pd.Series:
         return out
     d = _with_chain_id(d)
 
-    # 채널 부하 → 침묵 배수
-    load = df.groupby(["frame", "channel"])["num_slots"].sum() / SLOTS_PER_FRAME
+    # 채널 부하(프레임 시작 시점 점유 = 기지국 Msg 7 예약, 두 채널 합) → 침묵 배수
+    resv = df[df.msg_type == 7].groupby("frame")["num_slots"].sum() / (SLOTS_PER_FRAME * 2)
+    load = resv.reindex(d["frame"].unique(), fill_value=0.0)
     mult = pd.cut(load, [-np.inf, thr["quiet_load_low"], thr["quiet_load_mid"], np.inf],
                   labels=[1, 2, 3]).astype(int)
 
     ch = d.groupby(["mmsi", "chain"]).agg(
         frame=("frame", "first"), channel=("channel", "first"),
         start=("vsi_time", "min"), slots=("num_slots", "sum")).reset_index()
-    ch["mult"] = pd.MultiIndex.from_frame(ch[["frame", "channel"]]).map(mult)
+    ch["mult"] = ch["frame"].map(mult)
     ch["quiet_sec"] = ch.slots * ch["mult"].fillna(1).astype(int)
     # 침묵이 풀리는 시각 = 프레임 끝 + 침묵
     ch["free_at"] = (ch.frame + pd.Timedelta(minutes=1)

@@ -119,6 +119,7 @@ button.mapbtn{background:var(--card2);color:var(--ink2);border:1px solid var(--l
 table.cmp{min-width:0}
 table.cmp td.untrained{color:var(--ink3);text-align:center;font-style:italic}
 table.cmp td.f1{font-weight:600}
+table.cmp tr.meanrow td{background:var(--card2);border-top:1px solid var(--line)}
 pre.cmds{font-size:12px;background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-x:auto;white-space:pre}
 /* 위험 해역 · ML 결과 탭 (2026-10-08, /static/risk.js) */
 .rctl{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12.5px;margin:6px 0}
@@ -158,6 +159,8 @@ tr.rv-wrong td{background:color-mix(in srgb, var(--no) 12%, transparent)}
   <button class="mapbtn" onclick="showMetrics()">📏 거리 공식 비교</button>
   <button class="mapbtn" onclick="showRisk()">🌊 위험 해역</button>
   <button class="mapbtn" onclick="showSummary()">📋 ML 결과</button>
+  <button class="mapbtn" onclick="showVde()">📡 VDE 판정</button>
+  <button class="mapbtn" onclick="showAsm()">📶 ASM 판정</button>
   <span class="info">승격/기각 판정 후 누르면 참조 지도가 재구축되고 신규 카테고리가 자동 분류되기 시작합니다 (모델 버전 +1)</span>
 </div>
 <main>
@@ -535,22 +538,37 @@ async function showCompare(version,method){
   }
   html+=`<h2>🗺 버전 ${CMPVER} kNN 지도 <span class="hint">(홈 ${C.home} — ○ 점 색 = 이 버전 kNN 의 평가 데이터 판정)</span></h2><div id="cmpMap">`
     +(C.map_ready?'<p class="hint">지도를 불러오는 중…</p>':`<p class="hint">아직 학습·평가 전 — 지도가 없습니다 (<code>train_knn.py --eval-table …</code> 실행 후 새로고침).</p>`)+`</div>`;
-  if(C.ready)html+=compareTable(C)+kindTable(C)+featureTable(C)+fidelityTable(C)+knownBad(C);
+  let L=null;   // ASM·VDE 줄(2026-11-18 A8) — 서버가 옛 판이라 API 가 없으면 AIS 줄만
+  try{const r2=await fetch('/api/layer_compare?version='+CMPVER);if(r2.ok)L=await r2.json();}catch(e){L=null;}
+  if(C.ready)html+=compareTable(C,L)+kindTable(C)+featureTable(C)+fidelityTable(C)+knownBad(C);
+  html+=`<div id="vdeCmp"></div>`;   // VDE-TER 5코드 블록(2026-11-06 A7) — 따로 불러 채운다(AIS 표와 무관)
   $('#detail').innerHTML=html;
   if(C.map_ready)drawCompareMap(C.home);
+  vdeCompareBlock();
 }
 
-function compareTable(C){
+// 「코드별 지표」 통합 표 (2026-11-18 A8) — 맨 앞 메시지 열(AIS / ASM / VDE). AIS 15줄은 /api/compare 그대로,
+// ASM 7줄·VDE 5줄은 /api/layer_compare(따로 학습·채점한 모델). 평균 줄은 메시지별로 따로(섞지 않음).
+const LAYERDESC={ASM:'VDE-ASM 체인 7코드',VDE:'VDE-TER 5코드'};
+function cmpCell(r,hl,sub){
+  return `<td>${pct(r.accuracy)}</td><td>${pct(r.precision)}</td><td>${pct(r.recall)}</td><td class="f1${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}${r.n_hold?' · hold '+(r.hold_policy==='exclude'?'제외':'포함')+' '+fmt(r.n_hold)+'행':''}">${pct(r.f1)}${sub}</td>`;
+}
+function cmpMeanRow(list){   // list = 코드별 {model: row} — 학습된·정식 칸만 평균
+  const avg=(k,f)=>{const v=list.map(x=>x[k]).filter(r=>r&&r.trained&&!r.rule_only&&!r.structural_untrained&&r[f]!=null).map(r=>r[f]);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;};
+  return `<td style="text-align:left"><b>평균</b> <span class="hint">(이 메시지 코드만)</span></td><td></td>`+MODELS.map(([k])=>`<td>${pct(avg(k,'accuracy'))}</td><td>${pct(avg(k,'precision'))}</td><td>${pct(avg(k,'recall'))}</td><td class="f1"><b>${pct(avg(k,'f1'))}</b></td>`).join('');
+}
+function compareTable(C,L){
   const by={};C.rows.forEach(r=>{(by[r.code]=by[r.code]||{})[r.model]=r;});
   const codes=[...new Set(C.rows.map(r=>r.code))];
-  const head=`<tr><th rowspan="2" style="text-align:left">코드</th><th rowspan="2">정답 행</th>`
+  const head=`<tr><th rowspan="2">메시지</th><th rowspan="2" style="text-align:left">코드</th><th rowspan="2">정답 행</th>`
     +MODELS.map(([k,l])=>`<th colspan="4">${l}</th>`).join('')+`</tr><tr>`
     +MODELS.map(()=>`<th title="참고용 — 위반이 드물어 늘 높다">정확도*</th><th>정밀도</th><th>재현율</th><th>F1</th>`).join('')+`</tr>`;
-  const body=codes.map(c=>{
+  const msgCell=(name,n)=>`<td rowspan="${n}" class="msgcol" style="font-weight:700;vertical-align:top;border-right:2px solid var(--line)">${name}${LAYERDESC[name]?'<br><span class="hint">'+LAYERDESC[name]+'</span>':''}</td>`;
+  const aisRows=codes.map((c,ci)=>{
     const row=by[c], f1s=MODELS.map(([k])=>row[k]&&row[k].trained&&!row[k].structural_untrained&&row[k].f1!=null?row[k].f1:-1);
     const best=Math.max(...f1s);
     const n=(row.rule||{}).n_true;
-    return `<tr><td style="text-align:left"><b>${c}</b></td><td>${n!=null?fmt(n):'–'}</td>`+MODELS.map(([k],i)=>{
+    return `<tr>${ci===0?msgCell('AIS',codes.length+1):''}<td style="text-align:left"><b>${c}</b></td><td>${n!=null?fmt(n):'–'}</td>`+MODELS.map(([k],i)=>{
       const r=row[k];
       if(r&&r.rule_only)return `<td colspan="4" class="untrained rule-only" title="${r.reason||''}">룰 전담 <span class="hint">— ML 판정 끔(사용자 결정 2026-10-30) · 화면·위험 지도는 룰 값 · 평균에서 제외</span></td>`;
       if(!r||!r.trained)return `<td colspan="4" class="untrained" title="${(r&&r.reason)||''}">학습 불가${r&&r.reason?' — '+r.reason:''}</td>`;
@@ -559,10 +577,31 @@ function compareTable(C){
       const other=r.hold_included||r.hold_excluded, otherLabel=r.hold_included?'hold 포함':'hold 제외';
       let sub=other?`<br><span class="hint" title="${otherLabel} 시 F1 (TP ${other.tp} · FP ${other.fp} · FN ${other.fn})">${otherLabel} ${pct(other.f1)}</span>`:'';
       if(r.all_ships)sub+=`<br><span class="hint" title="같은 예측을 전체 배(학습쪽 가족 포함)로 집계 — 참고(외운 몫), 조정에 쓰지 않음 (TP ${r.all_ships.tp} · FP ${r.all_ships.fp} · FN ${r.all_ships.fn})">전체배 ${pct(r.all_ships.f1)}</span>`;
-      return `<td>${pct(r.accuracy)}</td><td>${pct(r.precision)}</td><td>${pct(r.recall)}</td><td class="f1${hl}" title="TP ${r.tp} · FP ${r.fp} · FN ${r.fn} · 예측 ${r.n_pred}${r.n_hold?' · hold '+(r.hold_policy==='exclude'?'제외':'포함')+' '+fmt(r.n_hold)+'행':''}">${pct(r.f1)}${sub}</td>`;}).join('')+`</tr>`;}).join('');
+      return cmpCell(r,hl,sub);}).join('')+`</tr>`;}).join('')
+    +`<tr class="meanrow">${cmpMeanRow(codes.map(c=>by[c]))}</tr>`;
+  let layerRows='', layerNote='';
+  ((L&&L.layers)||[]).forEach(Ly=>{
+    if(!Ly.ready){layerRows+=`<tr>${msgCell(Ly.message,1)}<td colspan="${2+MODELS.length*4}" class="untrained" style="text-align:left">아직 채점 전 — <code>${(Ly.commands||[]).slice(1).join(' → ')}</code></td></tr>`;return;}
+    const lb={};Ly.rows.forEach(r=>{(lb[r.code]=lb[r.code]||{})[r.model]=r;});
+    const lc=[...new Set(Ly.rows.map(r=>r.code))];
+    const causes=Ly.causes||{};
+    layerRows+=lc.map((c,ci)=>{
+      const row=lb[c], f1s=MODELS.map(([k])=>row[k]&&row[k].f1!=null?row[k].f1:-1), best=Math.max(...f1s);
+      const fail=MODELS.some(([k])=>row[k]&&row[k].f1!=null&&row[k].f1<0.85);
+      return `<tr>${ci===0?msgCell(Ly.message,lc.length+1):''}<td style="text-align:left"><b>${c}</b>${fail?` <span title="F1 85 미만(합격선)이 있는 코드">✗</span>`:''}${fail&&causes[c]?`<br><span class="hint">${causes[c]}</span>`:''}</td><td>${fmt((row.rule||{}).n_true)}</td>`
+        +MODELS.map(([k],i)=>{const r=row[k];
+          if(!r||!r.trained)return `<td colspan="4" class="untrained">학습 불가</td>`;
+          const hl=best>0&&f1s[i]===best?' hl':'';
+          const mark=r.f1!=null&&r.f1<0.85?' ✗':'';
+          return cmpCell({...r,n_pred:r.n_pred},hl,`${mark}<br><span class="hint" title="ASM·VDE 표에는 전체배(외운 몫) 보조값이 없다">전체배 –</span>`);}).join('')+`</tr>`;}).join('')
+      +`<tr class="meanrow">${cmpMeanRow(lc.map(c=>lb[c]))}</tr>`;
+    const ch=Ly.chosen||{};
+    layerNote+=` ${Ly.message}: 평가 ${Ly.eval_truth} ${Ly.message} 층 ${fmt(Ly.eval_rows||0)}행 · 채택 G XGB ${(ch.G_xgb||{}).tag||'–'} · G kNN ${(ch.G_knn||{}).tag||'–'} · R XGB ${(ch.R_xgb||{}).tag||'–'} · R kNN ${(ch.R_knn||{}).tag||'–'} · ${Ly.created}.`;
+  });
   return `<h2>코드별 지표 (버전 ${CMPVER}, %)</h2>
+    <p class="hint"><b>ASM·VDE 는 AIS 와 따로 학습·채점한 모델(평가 ds_033 각 층 1회)</b>입니다 — 행 = 부산 수신소(site 1)가 받은 그 메시지 문장·패킷 하나, 평균 줄은 메시지별로 따로 냅니다.${layerNote} ✗ = F1 85 미만(합격선). ASM·VDE 의 "전체배"(외운 몫 대조) 보조값은 없어 "–".</p>
     <p class="hint">칸 색 = 그 코드에서 F1 이 가장 높은 모델. F1 칸에 마우스를 올리면 TP·FP·FN. <b>*정확도는 참고용</b> — 위반 행이 드물어 "전부 정상"이라고만 해도 99% 가 넘습니다. 비교는 F1 로 하세요(목표 F1 ≥ 90, 합격선 85). "학습 불가" = 학습 데이터에 그 코드 양성이 너무 적어 모델을 만들지 않음. hold 행(동결 룰베이스가 다음 프레임을 못 들어 판정 보류한 행)이 있는 코드는 <b>룰·버전 R 채점에서 제외</b>, 버전 G 는 포함이 기본이며 다른 쪽 값을 작은 글씨로 나란히 둡니다(코디네이터 잠정 — 사용자 확정 필요). 15코드(2026-10-09)에는 hold 코드가 없어 이 표시는 비어 있습니다.</p>
-    <div style="overflow-x:auto"><table class="cmp"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+    <div style="overflow-x:auto"><table class="cmp"><thead>${head}</thead><tbody>${aisRows}${layerRows}</tbody></table></div>`;
 }
 
 // 속성(갈래)별 F1 — 참고 표 (2026-10-09 A2 §0). 정답 갈래 = truth_<속성>, 판정 갈래 = 룰의 rule_<속성>(ML 은 코드만 예측하므로 룰 것을 빌림).
@@ -633,6 +672,93 @@ async function drawCompareMap(home){
   drawMap(m,null);
   $('#mapCv').onclick=null;          // 실해역 서류철 열기 — 이 지도에는 서류철이 없다
   renderAxes(m);
+}
+
+// ── VDE-TER 5코드 (2026-11-06 A7) — 📊 의 VDE 블록 · 📡 VDE 판정 목록 ─────────
+// AIS 15코드와 따로 학습·채점한다(행 = site 1 이 받은 VDE 패킷 하나, 평가 = ds_033 VDE 층 1회). 산출물이 없으면 명령만 보인다.
+const VDEM=[['rule','룰'],['G_xgb','G XGB'],['G_knn','G kNN'],['R_xgb','R XGB'],['R_knn','R kNN']];
+const VDECOL={rule:'룰',G_xgb:'G XGB',G_knn:'G kNN',R_xgb:'R XGB',R_knn:'R kNN'};
+const VDEDESC={VDE_NO_ALLOC:'할당(#4) 없이 데이터 조각',VDE_RR_FLOOD:'자원 요청(#90) 남발',VDE_SLOT_MISUSE:'칸 기능에 안 맞는 송신',
+  VDE_BB_INVALID:'게시판(#20~22) 무효',VDE_SHORE_SPOOF:'해안국 사칭'};
+let VDES={code:'VDE_NO_ALLOC',model:'rule',cls:'all',kind:'',offset:0};
+
+async function vdeCompareBlock(){
+  const box=$('#vdeCmp');if(!box)return;
+  let V;try{V=await fetch('/api/vde_compare').then(r=>r.json());}catch(e){box.innerHTML='';return;}
+  box.innerHTML=vdeCompareHtml(V);
+}
+function vdeCompareHtml(V){
+  if(!V.ready)return `<h2>📡 VDE-TER 5코드</h2><div class="sum"><b>${V.message}</b><pre class="cmds">${(V.commands||[]).join('\n')}</pre></div>`;
+  const cols=VDEM.map(([k])=>VDECOL[k]);
+  const best=r=>Math.max(...cols.map(c=>r[c]&&r[c].f1!=null?r[c].f1:-1));
+  const body=V.codes.map(r=>{const b=best(r);return `<tr><td style="text-align:left"><b>${r.code}</b><br><span class="hint">${VDEDESC[r.code]||''}</span></td><td>${fmt(r.actual)}</td><td>${r.senders}</td>`
+    +cols.map(c=>{const x=r[c]||{};const hl=b>0&&x.f1===b?' hl':'';const ok=x.f1!=null&&x.f1>=0.85;
+      return `<td class="f1${hl}" title="정밀도 ${pct(x.precision)} · 재현율 ${pct(x.recall)} · TP ${x.tp} · FP ${x.fp} · FN ${x.fn}">${pct(x.f1)}${ok?'':' <span class="hint">✗</span>'}</td>`;}).join('')+`</tr>`;}).join('');
+  const mean=`<tr><td style="text-align:left"><b>평균</b></td><td></td><td></td>`+cols.map(c=>`<td class="f1">${pct((V.means||{})[c])}</td>`).join('')+`</tr>`;
+  const kr=(V.kinds||[]).map(k=>`<tr><td style="text-align:left">${k.code}</td><td style="text-align:left"><b>${k.kind}</b></td><td>${fmt(k.actual)}</td><td>${k.senders}</td>`
+    +cols.map(c=>`<td>${pct(k[c])}</td>`).join('')+`</tr>`).join('');
+  const ids=(V.id_split||[]).filter(r=>r.actual>0).map(r=>`<tr><td style="text-align:left">${r.code}</td><td>${r.ids==='seen'?'학습에서 본 ID':'처음 보는 ID'}</td><td>${fmt(r.actual)}</td><td>${r.senders}</td>`
+    +cols.map(c=>`<td>${pct(r[c])}</td>`).join('')+`</tr>`).join('');
+  const ch=V.chosen||{};
+  return `<h2>📡 VDE-TER 5코드 — 룰 · G · R <span class="hint">(평가 ${V.eval_truth} VDE 층 1회 채점 · ${fmt(V.eval_rows||0)}패킷 · 무리 ${Object.keys(V.groups||{}).join('+')} · ${V.created})</span></h2>
+    <p class="hint">행 = 부산 수신소(site 1)가 받은 VDE 패킷 하나. 채점은 생성기 정답(코드 단위), 정답 hold(#4 못 들음·송신 기록 빠짐) 행은 그 코드에서만 뺍니다. 채택 조합 — G XGB ${(ch.G_xgb||{}).tag||'–'} · G kNN ${(ch.G_knn||{}).tag||'–'} · R XGB ${(ch.R_xgb||{}).tag||'–'} · R kNN ${(ch.R_knn||{}).tag||'–'} (학습 8벌 가족 4겹 OOF). ✗ = F1 85 미만(합격선). 패킷 목록은 위 <b>📡 VDE 판정</b> 버튼.</p>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th style="text-align:left">코드</th><th>정답 행</th><th>송신원</th>${cols.map(c=>`<th>${c} F1</th>`).join('')}</tr></thead><tbody>${body}${mean}</tbody></table></div>
+    <h2>VDE 종류별 검출률 <span class="hint">(참고 — 정답 그 종류 행 중 코드로 잡은 비율, %)</span></h2>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th style="text-align:left">코드</th><th style="text-align:left">종류</th><th>정답 행</th><th>송신원</th>${cols.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>${kr}</tbody></table></div>
+    ${ids?`<h2>송신 ID — 학습에서 본 것 / 처음 보는 것 <span class="hint">(F1 %, ML 이 ID 를 외웠는지 보는 표 — 특히 해안국 사칭)</span></h2>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th style="text-align:left">코드</th><th>ID</th><th>정답 행</th><th>송신원</th>${cols.map(c=>`<th>${c}</th>`).join('')}</tr></thead><tbody>${ids}</tbody></table></div>`:''}`;
+}
+
+async function showVde(code,model,cls,kind,offset){
+  if(code)VDES.code=code; if(model)VDES.model=model; if(cls)VDES.cls=cls;
+  if(kind!==undefined)VDES.kind=kind; VDES.offset=offset||0;
+  const q=`code=${VDES.code}&model=${VDES.model}&cls=${VDES.cls}&offset=${VDES.offset}&limit=300`+(VDES.kind?`&kind=${encodeURIComponent(VDES.kind)}`:'');
+  const D=await fetch('/api/vde_rows?'+q).then(r=>r.json());
+  const codes=Object.keys(VDEDESC);
+  const sel=(opts,cur,fn)=>`<select onchange="${fn}">`+opts.map(([v,l])=>`<option value="${v}" ${v===cur?'selected':''}>${l}</option>`).join('')+`</select>`;
+  let html=`<h2>📡 VDE 판정 목록 — 평가 ds_033 VDE 층 <span class="hint">(패킷 행: 시각 · 송신원 · 칸 기능 · 메시지 · 판정 · 정답)</span></h2>
+    <div style="margin:6px 0">코드 ${sel(codes.map(c=>[c,c+' — '+VDEDESC[c]]),VDES.code,"showVde(this.value,null,null,'')")}
+    판정기 ${sel(VDEM,VDES.model,"showVde(null,this.value)")}
+    보기 ${sel([['all','판정 또는 정답 양성'],['tp','맞게 잡음(TP)'],['fp','오탐(FP)'],['fn','놓침(FN)'],['pos','정답 양성 전부']],VDES.cls,"showVde(null,null,this.value)")}</div>`;
+  if(!D.ready){html+=`<div class="sum"><b>${D.message}</b><pre class="cmds">${(D.commands||[]).join('\n')}</pre></div>`;$('#detail').innerHTML=html;return;}
+  const c=D.counts, f1=(2*c.tp)/Math.max(1,2*c.tp+c.fp+c.fn);
+  html+=`<div class="sum">${D.model_label} 이(가) <b>${VDES.code}</b> 에서 맞게 잡은 패킷 <b>${fmt(c.tp)}</b> · 오탐 <b>${fmt(c.fp)}</b> · 놓침 <b>${fmt(c.fn)}</b> → F1 <b>${(f1*100).toFixed(1)}</b> (정답 hold 행 제외). 이 보기 ${fmt(D.total)}행 중 ${fmt(D.total?D.offset+1:0)}~${fmt(Math.min(D.total,D.offset+D.rows.length))}.</div>`;
+  const rows=D.rows.map(r=>`<tr class="${r.pred&&!r.truth?'fp':(!r.pred&&r.truth?'fn':'')}"><td>${r.time}</td><td>${r.mmsi}</td><td>${r.dest==null?'–':r.dest}</td><td>${r.leg} ${r.slot}</td><td>${r.function||'–'}</td><td>#${(r.msg||'').split('|').join(' #')}</td><td>${r.rssi==null?'–':r.rssi}</td>`
+    +`<td>${r.pred?'<b>위반</b>':'정상'}${VDES.model==='rule'&&r.rule_kind?' <span class="hint">'+r.rule_kind+'</span>':''}</td><td>${r.truth?'<b>위반</b> <span class="hint">'+(r.truth_kind||'')+'</span>':'정상'}</td><td>${r.grp}</td></tr>`).join('');
+  const more=D.offset+D.rows.length<D.total?`<button class="vtab" onclick="showVde(null,null,null,undefined,${D.offset+D.rows.length})">다음 300행 ▶</button>`:'';
+  const prev=D.offset>0?`<button class="vtab" onclick="showVde(null,null,null,undefined,${Math.max(0,D.offset-300)})">◀ 이전</button>`:'';
+  html+=`<p class="hint">시각 = ESI 시각(UTC). 칸 기능 = 슬롯맵(게시판 기본 배치)으로 다시 계산한 기능 — 송신 쪽이 문장에 적은 LC 가 아니다. 판정 칸의 작은 글씨 = 룰이 붙인 종류, 정답 칸 = 생성기 종류. 무리 B·F = 평가쪽 단위, S = 정식 해안국(양쪽).</p>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th>시각(UTC)</th><th>송신원</th><th>수신 국</th><th>레그 슬롯</th><th>칸 기능</th><th>메시지</th><th>RSSI</th><th>판정</th><th>정답</th><th>무리</th></tr></thead><tbody>${rows||'<tr><td colspan="10" class="untrained">해당 행 없음</td></tr>'}</tbody></table></div>
+    <div style="margin:6px 0">${prev} ${more}</div>`;
+  $('#detail').innerHTML=html;
+}
+
+// ── ASM 7코드 판정 목록 (2026-11-18 A8) — 📡 VDE 목록과 같은 모양. 평가 ds_033 ASM 층, 행 = site 1 이 받은 ASM 문장 ─────────
+const ASMDESC={ASM_INCREMENT_BAD:'금지 대역(1~19) 슬롯 증분',ASM_PREDICT_MISMATCH:'예고한 슬롯에 안 옴',ASM_CHAIN_OVERSIZE:'체인 상한(15블록·43슬롯) 넘음',
+  ASM_BUDGET_EXCEEDED:'1분·채널당 50슬롯 넘김',ASM_QUIET_TIME_BAD:'체인 뒤 침묵시간 안 지킴',ASM_SLOT_INTRUSION_AIS:'AIS 가 쓰는 슬롯 선택',SPOOF_ASM_RSSI:'ASM·AIS 세기 불일치(사칭)'};
+let ASMS={code:'ASM_CHAIN_OVERSIZE',model:'rule',cls:'all',offset:0};
+async function showAsm(code,model,cls,offset){
+  if(code)ASMS.code=code; if(model)ASMS.model=model; if(cls)ASMS.cls=cls; ASMS.offset=offset||0;
+  const q=`code=${ASMS.code}&model=${ASMS.model}&cls=${ASMS.cls}&offset=${ASMS.offset}&limit=300`;
+  let D;try{const r=await fetch('/api/asm_rows?'+q);D=r.ok?await r.json():{ready:false,message:'서버에 ASM 목록 API 가 없습니다 — 콘솔을 다시 띄우세요(run_console.ps1)',commands:[]};}
+  catch(e){D={ready:false,message:'ASM 목록을 읽지 못했습니다',commands:[]};}
+  const codes=Object.keys(ASMDESC);
+  const sel=(opts,cur,fn)=>`<select onchange="${fn}">`+opts.map(([v,l])=>`<option value="${v}" ${v===cur?'selected':''}>${l}</option>`).join('')+`</select>`;
+  let html=`<h2>📶 ASM 판정 목록 — 평가 ds_033 ASM 층 <span class="hint">(문장 행: 시각 · 송신국 · 메시지 · 채널 슬롯 · 블록 · 판정 · 정답)</span></h2>
+    <div style="margin:6px 0">코드 ${sel(codes.map(c=>[c,c+' — '+ASMDESC[c]]),ASMS.code,"showAsm(this.value)")}
+    판정기 ${sel(VDEM,ASMS.model,"showAsm(null,this.value)")}
+    보기 ${sel([['all','판정 또는 정답 양성'],['tp','맞게 잡음(TP)'],['fp','오탐(FP)'],['fn','놓침(FN)'],['pos','정답 양성 전부']],ASMS.cls,"showAsm(null,null,this.value)")}</div>`;
+  if(!D.ready){html+=`<div class="sum"><b>${D.message}</b><pre class="cmds">${(D.commands||[]).join('\n')}</pre></div>`;$('#detail').innerHTML=html;return;}
+  const c=D.counts, f1=(2*c.tp)/Math.max(1,2*c.tp+c.fp+c.fn);
+  html+=`<div class="sum">${D.model_label} 이(가) <b>${ASMS.code}</b> 에서 맞게 잡은 문장 <b>${fmt(c.tp)}</b> · 오탐 <b>${fmt(c.fp)}</b> · 놓침 <b>${fmt(c.fn)}</b> → F1 <b>${(f1*100).toFixed(1)}</b>. 이 보기 ${fmt(D.total)}행 중 ${fmt(D.total?D.offset+1:0)}~${fmt(Math.min(D.total,D.offset+D.rows.length))}.</div>`;
+  const rows=D.rows.map(r=>`<tr class="${r.pred&&!r.truth?'fp':(!r.pred&&r.truth?'fn':'')}"><td>${r.time}</td><td>${r.mmsi}</td><td>Msg ${r.msg}</td><td>${r.channel} ${r.slot==null?'–':r.slot}</td><td>${r.block==null?'–':r.block}</td><td>${r.num_slots==null?'–':r.num_slots}</td><td>${r.rssi==null?'–':r.rssi}</td>`
+    +`<td>${r.pred?'<b>위반</b>':'정상'}</td><td>${r.truth?'<b>위반</b>':'정상'}${r.truth_all?' <span class="hint">'+r.truth_all+'</span>':''}</td><td>${r.grp}</td></tr>`).join('');
+  const more=D.offset+D.rows.length<D.total?`<button class="vtab" onclick="showAsm(null,null,null,${D.offset+D.rows.length})">다음 300행 ▶</button>`:'';
+  const prev=D.offset>0?`<button class="vtab" onclick="showAsm(null,null,null,${Math.max(0,D.offset-300)})">◀ 이전</button>`:'';
+  html+=`<p class="hint">시각 = VSI 시각(DB 축, KST). 블록 = 체인 안 Block ID(Msg 5·7 은 체인이 아니라 –), 슬롯 수 = 문장 길이에서 센 값. 정답 칸의 작은 글씨 = 그 행의 생성기 라벨 전부. 무리 B·F = 평가쪽 가족, S = 정식 국(양쪽).</p>
+    <div style="overflow-x:auto"><table class="cmp"><thead><tr><th>시각(KST)</th><th>송신국</th><th>메시지</th><th>채널 슬롯</th><th>블록</th><th>슬롯 수</th><th>RSSI</th><th>판정</th><th>정답</th><th>무리</th></tr></thead><tbody>${rows||'<tr><td colspan="10" class="untrained">해당 행 없음</td></tr>'}</tbody></table></div>
+    <div style="margin:6px 0">${prev} ${more}</div>`;
+  $('#detail').innerHTML=html;
 }
 
 // ── 거리 공식 비교 탭 (2026-10-06) — kNN 거리 공식 6종 × 두 버전, gated/ungated ─────────
@@ -786,7 +912,7 @@ $('#btnRetrain').onclick=async()=>{
 
 // 주소 해시로 탭 바로 열기 — #risk(위험 해역) · #summary(ML 결과) · #compare · #metrics. 없으면 군집 지도.
 // #risk?dataset=real 처럼 ?뒤에 데이터 벌을 주면 그 벌로 연다.
-const HASH_TAB={'#risk':()=>showRisk(),'#summary':()=>showSummary(),'#compare':()=>showCompare(),'#metrics':()=>showMetrics()};
+const HASH_TAB={'#risk':()=>showRisk(),'#summary':()=>showSummary(),'#compare':()=>showCompare(),'#metrics':()=>showMetrics(),'#vde':()=>showVde(),'#asm':()=>showAsm(),'#compareR':()=>showCompare('R')};
 const hashTab=location.hash.split('?')[0];      // ?dataset= 은 risk.js 가 읽는다
 loadState().then(()=>(HASH_TAB[hashTab]||showMap)());
 </script>
