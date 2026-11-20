@@ -284,6 +284,13 @@ def build(src: str, use_db: bool) -> dict:
                                ["판정 불가", "세게 들림", "약하게 들림"], default="보통")
     cc = A.groupby("cell")[["lat", "lon"]].median()
     cells = cells.join(cc)
+    # 선박별 "지나간 해역" — 그 배가 지난 식별된 격자의 b 중앙값과 세게/약하게 들리는 격자 수(화면 카드용)
+    vis = A[["mmsi", "cell"]].drop_duplicates().join(cells[["b_db", "identified", "level"]], on="cell")
+    vis = vis[vis.identified]
+    gv = vis.groupby("mmsi")
+    ships = ships.join(pd.DataFrame({"env_b_db": gv["b_db"].median(), "env_cells_known": gv.size(),
+                                     "env_cells_strong": gv["level"].apply(lambda s: int((s == "세게 들림").sum())),
+                                     "env_cells_weak": gv["level"].apply(lambda s: int((s == "약하게 들림").sum()))}))
 
     # ── 분 × 채널표 (14)(15)
     D["slots"] = D.msg_type.map(SLOT_COST).fillna(1).astype(int)
