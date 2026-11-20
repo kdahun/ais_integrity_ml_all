@@ -4,7 +4,8 @@
 시간에 무작위로 넣고, 혼잡·간섭 효과는 SNR 에 넣지 않는다 → 해역 지도·혼잡·간섭은 정답이 없다(이 스크립트는 보지 않는다).
 
 배 단위 채점 (정답 = 그 배의 어느 행이든 truth_msg 에 TX_WEAK)
-    ① 크기      tx_level == "약함"                      (식 (9)(10): a ≤ −5.5 dB · |a| ≥ 2·SE · 격자 5칸 이상)
+    ① 크기      tx_level == "약함"                      (식 (9)(10): a ≤ −5.5 dB · |a| ≥ 2·SE · 식별 · 간헐 제외)
+                식별 = 격자 5칸 이상 또는 다른 배와 같이 지난 칸 1칸 이상 (2026-11-20 완화)
     ② 지속성    persist == "늘 약함"                     (식 (11): 약한 시간 비율 ≥ 80 %)
     ③ 둘 다
     비교 기준  기존 규칙 rule_slow_kind == TX_WEAK 인 배 (REPORT_RATE_SLOW 의 TX_WEAK 갈래)
@@ -50,6 +51,8 @@ def main() -> None:
     res = {}
     cases = {
         "① 크기(약함)": S.tx_level == "약함",
+        "①′ 약함 + 약함(간헐)": S.tx_level.isin(["약함", "약함(간헐)"]),
+        "①″ 옛 식별(격자 5칸만)": (S.n_cells >= 5) & S.tx_level.isin(["약함", "약함(간헐)"]),
         "② 지속성(늘 약함)": S.persist == "늘 약함",
         "③ 크기 + 지속성": (S.tx_level == "약함") & (S.persist == "늘 약함"),
         "기존 규칙 TX_WEAK": S.index.to_series().isin(rule_ships),
@@ -59,7 +62,7 @@ def main() -> None:
         res[k] = prf(p, truth)
         print(f"  {k:<18} {res[k]}")
     idm = S.identified
-    print("\n식별된 배만 (격자 5칸 이상)")
+    print("\n식별된 배만 (격자 5칸 이상 또는 다른 배와 같은 칸)")
     for k, p in cases.items():
         r = prf(p[idm], truth[idm])
         res[k + " · 식별"] = r
@@ -72,16 +75,21 @@ def main() -> None:
     print("놓친 정답 배의 이유:", miss.tx_level.value_counts().to_dict())
 
     # 민감도
-    print("\n민감도 (① 크기, Class A 전체 기준 F1)")
+    print("\n민감도 (① 크기, Class A 전체 기준 F1) — 열: 식별 방식 · 간헐 제외 · SE 배수")
     sens = []
+    known = S.env_cells_known.fillna(0)
+    steady = S.persist.isin(["늘 약함", "판정 불가"])
     for bound in (-3.5, -4.5, -5.5, -6.5, -8.0):
-        for cells in (3, 5, 8):
-            for k in (1.5, 2.0, 2.5):
-                p = (S.n_cells >= cells) & (S.a_db <= bound) & (S.a_db.abs() >= k * S.se_db)
-                r = prf(p, truth)
-                sens.append({"bound_db": bound, "min_cells": cells, "se_k": k, **r})
+        for ident_k, ident in (("5칸만", S.n_cells >= 5), ("5칸|같은칸", (S.n_cells >= 5) | (known >= 1))):
+            for drop in (False, True):
+                for k in (1.5, 2.0, 2.5):
+                    p = ident & (S.a_db <= bound) & (S.a_db.abs() >= k * S.se_db)
+                    if drop:
+                        p = p & steady
+                    r = prf(p, truth)
+                    sens.append({"bound_db": bound, "ident": ident_k, "drop_intermittent": drop, "se_k": k, **r})
     T = pd.DataFrame(sens)
-    piv = T.pivot_table(index=["bound_db"], columns=["min_cells", "se_k"], values="f1")
+    piv = T.pivot_table(index=["bound_db"], columns=["ident", "drop_intermittent", "se_k"], values="f1")
     print(piv.to_string())
     print("\n민감도 (② 지속 비율 문턱)")
     for hi in (0.6, 0.7, 0.8, 0.9):

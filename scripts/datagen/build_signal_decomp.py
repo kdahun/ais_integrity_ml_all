@@ -57,6 +57,9 @@ LOW_POWER_DB = 10 * math.log10(12.5 / 1.0)   # 12.5 W → 1 W = −11.0 dB (ITU-
 TX_BOUND_DB = -LOW_POWER_DB / 2              # −5.5 dB: 두 수준의 가운데 — 가까운 쪽으로 분류
 SE_K = 2.0                    # |a| ≥ 2·SE 일 때만 판정 (설계값)
 SHIP_MIN_CELLS = 5            # 배 판정에 필요한 서로 다른 격자 수 (설계값 — 수신소 1곳에서 배/위치 몫 식별)
+#   2026-11-20 완화: 5칸 미만이라도 "다른 배와 같이 지난 칸"(배 CELL_MIN_SHIPS 척 이상 = 자기 + 다른 배 2척) 이 1칸 이상이면 식별.
+#   그 칸의 위치 몫 b 는 다른 배들이 정하므로 a 와 섞이지 않는다(median polish 의 연결 조건). ds_033 TX_WEAK F1 0.32 → 0.61.
+TX_DROP_INTERMITTENT = True   # 약함 중 시간별 지속성이 "간헐적 약함"·"정상"인 배는 약함에서 뺀다(→ "약함(간헐)") — 설계값, 같은 검증
 CELL_MIN_SHIPS = 3            # 격자 판정에 필요한 서로 다른 배 수 (설계값)
 TBIN_MIN_SHIPS = 5            # 시간 몫 c_t 를 낼 최소 배 수 (설계값)
 HOUR_MIN_ROWS = 10            # 시간별 a_s,h 를 낼 최소 행
@@ -253,11 +256,6 @@ def build(src: str, use_db: bool) -> dict:
     a_ref = float(a.reindex(ships.index[ships.n_cells >= SHIP_MIN_CELLS]).median())  # 전형 Class A 배 = 0 dB
     ships["a_db"] = a.reindex(ships.index) - a_ref
     ships["se_db"] = 1.253 * ships.sigma_eps / np.sqrt(ships.n_blocks.clip(lower=1))
-    ships["identified"] = ships.n_cells >= SHIP_MIN_CELLS
-    sig = ships.a_db.abs() >= SE_K * ships.se_db
-    ships["tx_level"] = np.select(
-        [~ships.identified, sig & (ships.a_db <= TX_BOUND_DB), sig & (ships.a_db >= -TX_BOUND_DB)],
-        ["구분 불가", "약함", "셈"], default="정상")
     # (11) 시간별 지속성
     A["hour"] = A.vsi_time.dt.floor("h")
     A["ab"] = A.r - A.cell.map(b) - A.tbin.map(c) - a_ref
@@ -291,6 +289,17 @@ def build(src: str, use_db: bool) -> dict:
     ships = ships.join(pd.DataFrame({"env_b_db": gv["b_db"].median(), "env_cells_known": gv.size(),
                                      "env_cells_strong": gv["level"].apply(lambda s: int((s == "세게 들림").sum())),
                                      "env_cells_weak": gv["level"].apply(lambda s: int((s == "약하게 들림").sum()))}))
+    # (10) 송신 측 판정 — 식별: 서로 다른 격자 5칸 이상 또는 다른 배와 같이 지난(식별된) 격자 1칸 이상
+    by_cells = ships.n_cells >= SHIP_MIN_CELLS
+    by_shared = ships.env_cells_known.fillna(0) >= 1
+    ships["identified"] = by_cells | by_shared
+    ships["id_basis"] = np.select([by_cells, by_shared], ["격자 5칸 이상", "다른 배와 같은 칸"], default="")
+    sig = ships.a_db.abs() >= SE_K * ships.se_db
+    weak = sig & (ships.a_db <= TX_BOUND_DB)
+    steady = ships.persist.isin(["늘 약함", "판정 불가"]) if TX_DROP_INTERMITTENT else pd.Series(True, index=ships.index)
+    ships["tx_level"] = np.select(
+        [~ships.identified, weak & steady, weak, sig & (ships.a_db >= -TX_BOUND_DB)],
+        ["구분 불가", "약함", "약함(간헐)", "셈"], default="정상")
 
     # ── 분 × 채널표 (14)(15)
     D["slots"] = D.msg_type.map(SLOT_COST).fillna(1).astype(int)
