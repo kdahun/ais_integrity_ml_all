@@ -91,6 +91,14 @@ SOURCES: dict[str, dict] = {
     "pos_rssi_abs_path": {"kind": "설계값", "src": "잠정(코디네이터 2026-10-09): (A) 24 h 절대 잔차 경로는 생성 벌에만(True). 실해역은 배별 세기 편차(24 h 잔차 중앙값 p5 −13.5 / p95 +11.9 dB, 61% 가 |m| ≥ 4)를 A 가 집어 B 국소 경로만(False) — build_ml_table --real 이 끈다 (A2 (d-2) 12-1)"},
     "pos_rssi_local_window": {"kind": "설계값", "src": "자기 중앙값을 뺀 국소 창 1 h (진짜 배의 사칭 구간)"},
     "pos_rssi_min_n": {"kind": "설계값", "src": "창 안 최소 25 행"},
+    "pos_absent_default_run": {"kind": "논리", "src": "2026-11-20 사용자 결정: 좌표 기본값 지속만으로는 스푸핑이 아니라 위협 5(잘못 설치·오작동 장비) — "
+                                                     "NAV_INPUT_INVALID(POS_DEFAULT) 만. 위치 보고 메시지 자체가 없는 배(Msg 5 만)는 그대로 ABSENT. 전 결정(2026-10-09 §5-2·§5-4)을 바꿈"},
+    "pos_rssi_station_steps": {"kind": "논리", "src": "2026-11-20 사용자 승인 (a): 모든 배가 같은 때 같이 바뀐 세기는 수신소 쪽 원인 — (B) 기준을 사건 앞뒤로 나눈다. "
+                                                     "실해역 06-09 21:56 site 1 계단(−6~−11 dB)이 사칭 오탐 행 약 71 % (2026-11-20 분석). 생성 벌은 계단이 없어 판정 불변"},
+    "station_step_db": {"kind": "설계값", "src": "앞뒤 60분 공통 잔차 중앙값 차 ≥ 3 dB — 간섭 판정 ΔN 3 dB(I = N0)와 같은 크기"},
+    "station_step_bin": {"kind": "설계값", "src": "공통 잔차 10분 구간 (signal-decomp 의 시간 몫 c_t 와 같다)"},
+    "station_step_span": {"kind": "설계값", "src": "앞뒤 6구간(60분) 비교 — 생성 ds_033 의 10분짜리 일시 하강(−8 dB)을 사건으로 잡지 않는다"},
+    "station_step_min_ships": {"kind": "설계값", "src": "공통 잔차를 낼 최소 배 5척 — 한 배의 사칭이 공통 잔차를 움직이지 못하게"},
     "txweak_slope_db": {"kind": "설계값", "src": "잠정(코디네이터 2026-10-09 ①): 잔차~log10(거리) 기울기 |b| ≤ 5 dB/decade 면 거리와 무관. ds_012 TX_WEAK 주입 배로 확인",
                         "feature": ("resid_dist_slope", "SPOOF_POSITION_RSSI", "absmax", "gt")},
     "txweak_resid_std_db": {"kind": "설계값", "src": "잠정: 24 h 창 잔차 표준편차 ≤ 12 dB 면 일정(행 σ≈10)",

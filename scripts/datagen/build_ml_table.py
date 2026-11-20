@@ -614,6 +614,10 @@ def _add_absent_for_pos_default(V: pd.DataFrame, tf: pd.DataFrame) -> None:
     (결정 문서 §5-2·§5-4 '좌표 기본값 지속 = 위치 미확인 = 스푸핑 확정')대로 정답에도 SPOOF_POSITION_RSSI(pos_kind=ABSENT) 를 함께 단다.
     생성기 정답지는 NAV 만 달아 두었으므로 ml_all 이 더한다(가족이 다른 코드는 공존). 구간·공칭은 룰 interp_positions 와 같은 식 —
     같은 (수신소, 배)에서 POS_DEFAULT 라벨 위치 보고가 이어진 구간의 길이(끝 − 처음) > pos_absent_factor × 공칭(table1_nominal 의 구간 중앙값)."""
+    if not threat_rules.THRESHOLDS.get("pos_absent_default_run", True):
+        # 2026-11-20 사용자 결정: 좌표 기본값 지속은 위협 5(NAV_INPUT_INVALID)만 — 스푸핑 정답을 더하지 않는다(룰과 같은 스위치)
+        print("  정답 보정 없음: pos_absent_default_run=False — POS_DEFAULT 지속 구간에 SPOOF_POSITION_RSSI 정답을 달지 않음 (2026-11-20)")
+        return
     m = (tf["truth_nav_input_kind"] == "POS_DEFAULT").fillna(False).to_numpy() & V.msg_type.isin((1, 2, 3)).to_numpy()
     if not m.any():
         return

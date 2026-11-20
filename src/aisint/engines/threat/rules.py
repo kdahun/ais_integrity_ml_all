@@ -94,12 +94,20 @@ THRESHOLDS = {
     "interp_max_gap_s": 600.0,       # 보간 위치에 쓰는 앞뒤 위치 보고의 최대 시간차(s)
     "absent_window_s": 3600.0,       # 위치 미확인 ①: 이 창(중심 60 분, 설계값) 안에 다른 메시지 ≥ absent_min_msgs 건인데 유효 위치 보고 0건
     "absent_min_msgs": 3,
+    "pos_absent_default_run": False, # 좌표 기본값(181/91) 위치 보고 지속을 ABSENT(스푸핑)로 보나 — 2026-11-20 사용자 결정으로 끔(위협 5 NAV_INPUT_INVALID 만).
+                                     #   ① 도 위치 보고 메시지(기본값 포함)가 창 안에 0건일 때만. 생성 정답 보정(build_ml_table._add_absent_for_pos_default)도 이 값을 따른다
     "rssi_resid_db": 4.0,            # 평균 잔차 이 dB 이상 (생성 데이터 ds_007 창 비교로 유지)
     "pos_rssi_window": "24h",        # 절대 잔차 창(배 단위 — 가짜 배는 생애 전체가 사칭)
     "pos_rssi_local_window": "1h",   # 자기 중앙값을 뺀 국소 창(진짜 배의 사칭 구간)
     "pos_rssi_abs_path": True,       # (A) 절대 잔차 24 h 경로를 쓰나 — 생성 벌 True. 실해역은 배별 세기 편차(24 h 잔차 중앙값 p5 −13.5 /
                                      #   p95 +11.9 dB)를 A 가 집어 False(B 국소 경로만) — 잠정(코디네이터 2026-10-09, A2 (d-2) 12-1)
     "pos_rssi_min_n": 25,            # 창 안 최소 행 수
+    "pos_rssi_station_steps": True,  # (B) 의 "자기 중앙값"·국소 창을 수신소 사건(모든 배 공통 세기 계단) 앞뒤로 따로 — 2026-11-20 사용자 승인 (a).
+                                     #   실해역 2026-06-09 21:56 site 1 전 선박 −6~−11 dB 계단이 사칭 오탐 행의 약 71 % 를 만들었다. 계단이 없으면 전과 같다
+    "station_step_db": 3.0,          # 수신소 사건 문턱: 10분 공통 잔차의 앞뒤 60분 중앙값 차 (설계값 — 간섭 판정 ΔN 3 dB 와 같은 크기)
+    "station_step_bin": "10min",     # 공통 잔차(배별 중앙값 → 배 사이 중앙값) 구간
+    "station_step_span": 6,          # 앞뒤 비교 구간 수(6 × 10분 = 60분) — 10분짜리 일시 하강은 사건이 아니다
+    "station_step_min_ships": 5,     # 공통 잔차를 낼 최소 배 수
     "txweak_slope_db": 5.0,          # 잠정 설계값(코디네이터 2026-10-09): 잔차~log10(거리) 기울기 |b| ≤ 이 값이면 "거리와 무관"
     "txweak_resid_std_db": 12.0,     # 잠정 설계값: 24 h 창 잔차 표준편차 ≤ 이 값이면 "일정" (행 σ≈10)
     "jump_speed_margin": 1.2,        # 허용 거리 = v_max × Δt × 1.2 + ε (속도 변화·0.1 kn 반올림 여유)
@@ -942,7 +950,11 @@ def interp_positions(df: pd.DataFrame, thr: dict, exclude_mmsi: set | None = Non
     half = thr["absent_window_s"] / 2.0
     n_rep_w = np.zeros(len(d)); n_oth_w = np.zeros(len(d))
     kk = k.to_numpy(); starts = np.r_[0, np.flatnonzero(kk[1:] != kk[:-1]) + 1, len(d)]
-    rep_arr = isrep.to_numpy(); oth_arr = (~isrep).to_numpy()
+    old_absent = thr.get("pos_absent_default_run", True)
+    # 2026-11-20 사용자 결정: 좌표 기본값 위치 보고는 "위치를 보낸 것"으로 센다 — ① 은 위치 보고 메시지 자체가 없을 때만.
+    # (전: 기본값 위치 보고도 '유효 위치 보고 아님'으로 세어 GPS 미연결 배가 ① 로도 ABSENT 가 됐다)
+    rep_cnt = isrep if old_absent else d.msg_type.isin(POS_MSG)
+    rep_arr = rep_cnt.to_numpy(); oth_arr = (~rep_cnt).to_numpy()
     for s0, e0 in zip(starts[:-1], starts[1:]):
         tt = tsec[s0:e0]
         lo = np.searchsorted(tt, tt - half, side="left"); hi = np.searchsorted(tt, tt + half, side="right")
@@ -955,7 +967,11 @@ def interp_positions(df: pd.DataFrame, thr: dict, exclude_mmsi: set | None = Non
     span = pd.Series(tsec, index=d.index).groupby(rid).transform(lambda x: x.max() - x.min())
     has_default = pos_default.groupby(rid).transform("any")
     absent_run = (rid >= 0) & has_default & (span > thr["pos_absent_factor"] * nom)
-    absent = (other & (n_rep == 0) & (n_oth >= thr["absent_min_msgs"])) | absent_run
+    if old_absent:
+        absent = (other & (n_rep == 0) & (n_oth >= thr["absent_min_msgs"])) | absent_run
+    else:
+        # ② 끔: 좌표 기본값 지속은 위치 미확인(스푸핑)이 아니라 위협 5 장비 설정·오작동 — NAV_INPUT_INVALID(POS_DEFAULT) 만 남는다
+        absent = (~rep_cnt) & (n_rep == 0) & (n_oth >= thr["absent_min_msgs"])
     out.loc[absent, "pos_kind"] = "ABSENT"
     inter = other & ~absent
     if inter.any():
@@ -987,6 +1003,40 @@ def _window_offset(r: pd.Series, key: pd.Series, t: pd.Series, window: str, min_
         bad = ((mean.abs() >= thr["rssi_resid_db"]) & (mean.abs() >= thr["rssi_resid_se"] * se) & (n >= min_n))
         res.append(pd.Series(bad.to_numpy(), index=g.index))
     return pd.concat(res) if res else pd.Series(dtype=bool)
+
+
+def station_segments(rc: pd.Series, key: pd.Series, t: pd.Series, thr: dict) -> tuple[pd.Series, list]:
+    """수신소 사건(모든 배가 같이 세지거나 약해진 계단)으로 시간을 나눈 구간 번호 — 2026-11-20 사용자 승인 (a).
+
+    공통 잔차 c(10분) = 배별(자기 중앙값을 뺀 잔차의) 중앙값 → 배 사이 중앙값 (배 수 ≥ station_step_min_ships).
+    경계 i 의 크기 = median(c[i : i+span]) − median(c[i−span : i]). |크기| ≥ station_step_db 이고 앞뒤 60분 안에서 가장 큰 곳을
+    사건으로 본다. 한 배의 사칭은 배 하나만 움직이므로 배 사이 중앙값에 남지 않는다. 반환 (구간 번호, 사건 목록) — 사건이 없으면 전부 0.
+    """
+    seg = pd.Series(0, index=rc.index, dtype="int64")
+    if rc.empty:
+        return seg, []
+    tb = pd.DatetimeIndex(t.to_numpy()).floor(thr["station_step_bin"])
+    per = pd.DataFrame({"v": rc.to_numpy(), "k": key.to_numpy(), "tb": tb}).groupby(["tb", "k"]).v.median()
+    g = per.groupby(level=0)
+    c = g.median()[g.size() >= thr["station_step_min_ships"]].sort_index()
+    span = int(thr["station_step_span"])
+    if len(c) < 2 * span:
+        return seg, []
+    v = c.to_numpy()
+    size = np.full(len(v), np.nan)
+    for i in range(span, len(v) - span + 1):
+        size[i] = np.median(v[i:i + span]) - np.median(v[i - span:i])
+    cand = np.flatnonzero(np.abs(np.nan_to_num(size)) >= thr["station_step_db"])
+    steps = []
+    for i in cand:
+        lo, hi = max(span, i - span), min(len(v) - span, i + span)
+        if np.abs(size[i]) >= np.nanmax(np.abs(size[lo:hi + 1])) and (not steps or i - steps[-1][0] > span):
+            steps.append((i, float(size[i])))
+    if not steps:
+        return seg, []
+    cuts = np.array([c.index[i] for i, _ in steps], dtype="datetime64[ns]")
+    seg[:] = np.searchsorted(cuts, tb.to_numpy().astype("datetime64[ns]"), side="right")
+    return seg, [{"time": str(c.index[i]), "step_db": round(s, 2)} for i, s in steps]
 
 
 def txweak_profile(r: pd.Series, dist_km: pd.Series, key: pd.Series) -> pd.DataFrame:
@@ -1034,6 +1084,7 @@ def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: se
         m &= ~df.loc[P.index, "mmsi"].isin(txweak_mmsi)       # ① TX_WEAK 배 선제외(세기 경로만)
     Q = P[m]
     txweak: set = set()
+    station_steps: list = []
     if len(Q) >= thr["pos_rssi_min_n"]:
         dist = pd.Series(haversine_km(Q.lat_i, Q.lon_i, site[0], site[1]), index=Q.index)
         r = pd.Series(df.loc[Q.index, "vsi_rssi"].astype(float).to_numpy() - expected_rssi(dist, model), index=Q.index)
@@ -1049,10 +1100,16 @@ def spoof_position_rssi(df: pd.DataFrame, thr: dict, ctx: dict, exclude_mmsi: se
                 a = _window_offset(r2, k2, t2, thr["pos_rssi_window"], thr["pos_rssi_min_n"], thr, NOISE_STD_DB)
                 hit.loc[a.index[a]] = True
             rc = r2 - r2.groupby(k2).transform("median")
+            if thr.get("pos_rssi_station_steps", False):
+                seg, steps = station_segments(rc, k2, t2, thr)
+                if steps:      # 사건이 있을 때만 키를 나눈다 — 없으면 전과 같은 계산
+                    k2 = k2 + "#" + seg.astype(str)
+                    rc = r2 - r2.groupby(k2).transform("median")
+                station_steps = steps
             b = _window_offset(rc, k2, t2, thr["pos_rssi_local_window"], thr["pos_rssi_min_n"], thr, NOISE_STD_DB)
             hit.loc[b.index[b]] = True
     tw_mmsi = {int(k.split("/")[-1]) for k in txweak}
-    return hit, {"pos_kind": kind, "group_kind": _attr(df), "txweak_candidates": tw_mmsi}
+    return hit, {"pos_kind": kind, "group_kind": _attr(df), "txweak_candidates": tw_mmsi, "station_steps": station_steps}
 
 
 # ════════════════════════════════════════════════════════════════════
