@@ -305,6 +305,16 @@ def build(src: str, use_db: bool) -> dict:
         [~ships.identified, weak & steady, weak, sig & (ships.a_db >= -TX_BOUND_DB)],
         ["구분 불가", "약함", "약함(간헐)", "셈"], default="정상")
 
+    # 배 카드 막대(2026-11-21) — 이 배 행의 잔차를 몫으로: (r − a_ref) = a + b + c + 나머지 (Tukey 덧셈 분해, 행 중앙값)
+    #   r_rel = 전형 Class A 대비 이 배가 거리 예측보다 세게/약하게 들린 정도, b = 지난 칸의 해역 몫(격자표 b_db), c = 10분 수신소 공통 몫
+    A["b_cell"] = A.cell.map(cells.b_db).fillna(0.0)
+    A["c_t"] = A.tbin.map(c).fillna(0.0)
+    gs = A.groupby("mmsi")
+    ships["r_rel_db"] = gs.r.median() - a_ref
+    ships["b_med_db"] = gs.b_cell.median()
+    ships["c_med_db"] = gs.c_t.median()
+    ships["rest_db"] = ships.r_rel_db - ships.a_db - ships.b_med_db - ships.c_med_db
+
     # ── 분 × 채널표 (14)(15)
     D["slots"] = D.msg_type.map(SLOT_COST).fillna(1).astype(int)
     D["nf"] = D.rssi - D.snr
