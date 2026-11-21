@@ -260,6 +260,7 @@ def build(src: str, use_db: bool) -> dict:
     A["hour"] = A.vsi_time.dt.floor("h")
     A["ab"] = A.r - A.cell.map(b) - A.tbin.map(c) - a_ref
     H = A.groupby(["mmsi", "hour"]).ab.agg(["median", "size"])
+    H_all = H.copy()      # 화면용(배 상세 시간별 띠) — 행 수가 적은 시간도 n 과 함께 남긴다
     H = H[H["size"] >= HOUR_MIN_ROWS]
     hr = H.groupby(level=0)["median"].agg(n_hours="size", weak_hours=lambda s: int((s < TX_BOUND_DB).sum()))
     ships = ships.join(hr)
@@ -283,6 +284,9 @@ def build(src: str, use_db: bool) -> dict:
     cc = A.groupby("cell")[["lat", "lon"]].median()
     cells = cells.join(cc)
     # 선박별 "지나간 해역" — 그 배가 지난 식별된 격자의 b 중앙값과 세게/약하게 들리는 격자 수(화면 카드용)
+    # 화면용(배 상세 칸별 막대·항적 색) — 배 × 지나간 칸, 행 수 · 그 칸의 해역 몫
+    ship_cells = (A.groupby(["mmsi", "cell"]).agg(n_rows=("r", "size"), t_first=("vsi_time", "min"))
+                  .reset_index().join(cells[["b_db", "identified", "level", "n_ships", "lat", "lon"]], on="cell"))
     vis = A[["mmsi", "cell"]].drop_duplicates().join(cells[["b_db", "identified", "level"]], on="cell")
     vis = vis[vis.identified]
     gv = vis.groupby("mmsi")
@@ -383,6 +387,12 @@ def build(src: str, use_db: bool) -> dict:
     OUT.mkdir(parents=True, exist_ok=True)
     ships.reset_index().rename(columns={"index": "mmsi"}).to_parquet(OUT / f"signal_{src}_ships.parquet", index=False)
     cells.reset_index().to_parquet(OUT / f"signal_{src}_cells.parquet", index=False)
+    # 배 상세 시각화용 (2026-11-21): 시간별 송신 측 값 a_h(행 수 n, n < HOUR_MIN_ROWS 는 화면에서 흐리게) · 지나간 칸
+    sh_h = H_all.reset_index().rename(columns={"median": "a_h_db", "size": "n"})
+    sh_h["level"] = np.select([sh_h.n < HOUR_MIN_ROWS, sh_h.a_h_db <= TX_BOUND_DB, sh_h.a_h_db >= -TX_BOUND_DB],
+                              ["표본 적음", "약함", "셈"], default="정상")
+    sh_h.to_parquet(OUT / f"signal_{src}_ship_hours.parquet", index=False)
+    ship_cells.to_parquet(OUT / f"signal_{src}_ship_cells.parquet", index=False)
     M.to_parquet(OUT / f"signal_{src}_minutes.parquet", index=False)
     tvals = c.sort_index()
     meta = {
@@ -390,6 +400,7 @@ def build(src: str, use_db: bool) -> dict:
         "rows": int(len(D)), "class_a_rows": int(len(A)), "class_a_ships": int(A.mmsi.nunique()),
         "expected_fit": {k: v for k, v in fit.items() if k != "bins"}, "expected_bins": fit["bins"],
         "polish": conv, "a_ref_db": a_ref, "station_steps": steps,
+        "grid": {"lat0": lat0, "lon0": lon0, "cell_km": CELL_KM, "formula": "gx=floor((lon−lon0)·111.32·cos(lat0)/cell_km), gy=floor((lat−lat0)·110.57/cell_km), cell='gx_gy'"},
         "time_effect_10min": {str(k): round(float(v), 2) for k, v in tvals.items()},
         "sigma_L_db": round(sL, 2), "loss_p0": p0, "bad_time_share": q_all, "status_from_db": status is not None,
         "counts": {"tx_level": ships.tx_level.value_counts().to_dict(), "persist": ships.persist.value_counts().to_dict(),
