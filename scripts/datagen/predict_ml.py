@@ -59,7 +59,7 @@ def predict(E: pd.DataFrame, version: str, models: Path, home: Path) -> tuple[pd
     t0 = time.time()
     if (models / "report.json").exists():
         probs: dict = {}
-        xp, xi = CM.predict_xgb(models, E, probs=probs)
+        xp, xi = CM.predict_xgb(models, E, probs=probs, pv_stats=meta.setdefault("post_validation", {}))
         for c in codes:
             p = probs.get(c)
             P[f"xgb_p__{c}"] = (p.astype("float32") if p is not None else np.float32(np.nan))
@@ -79,7 +79,7 @@ def predict(E: pd.DataFrame, version: str, models: Path, home: Path) -> tuple[pd
     t0 = time.time()
     if (home / "artifacts" / "reference.joblib").exists():
         detail: dict = {}
-        kp, ki, unk = CM.predict_knn(home, E, detail=detail)
+        kp, ki, unk = CM.predict_knn(home, E, detail=detail, pv_stats=meta.setdefault("post_validation", {}))
         out, eng = detail["judge"], detail["engine"]
         for c in codes:
             if c in out.columns:
@@ -105,6 +105,7 @@ def predict(E: pd.DataFrame, version: str, models: Path, home: Path) -> tuple[pd
         meta["untrained"]["knn"] = [{"code": c, "reason": "홈 없음"} for c in codes]
     meta["seconds_knn"] = round(time.time() - t0, 1)
 
+    meta["post_validation_note"] = "표준 규격 기반 판정 사후 검증(post_validate.py) — before = 모델 판정, after = 규격 상한 확인 뒤"
     meta["positives"] = {"xgb": {c: int(P[f"xgb__{c}"].sum()) for c in codes},
                          "knn": {c: int(P[f"knn__{c}"].sum()) for c in codes}}
     meta["mmsi_positives"] = {"xgb": {c: int(E.loc[P[f"xgb__{c}"].to_numpy() == 1, "mmsi"].nunique()) for c in codes},

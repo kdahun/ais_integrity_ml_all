@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import ml_features as MF  # noqa: E402
 import train_knn  # noqa: E402
+import post_validate as PV  # noqa: E402
 
 OUT = ROOT / "output" / "datagen"
 VERSIONS = {"G": "truth", "R": "rule"}
@@ -60,7 +61,7 @@ def metrics(pred: np.ndarray, act: np.ndarray) -> dict:
             "f1": 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else None}
 
 
-def predict_xgb(models: Path, E: pd.DataFrame, probs: dict | None = None) -> tuple[dict, dict]:
+def predict_xgb(models: Path, E: pd.DataFrame, probs: dict | None = None, pv_stats: dict | None = None) -> tuple[dict, dict]:
     """코드별 XGBoost 예측(0/1). 반환: ({code: pred 또는 None}, {code: 학습 정보}).
 
     probs (선택, 2026-10-08 predict_ml 용) — dict 를 주면 코드별 확률 배열을 채워 준다.
@@ -83,10 +84,11 @@ def predict_xgb(models: Path, E: pd.DataFrame, probs: dict | None = None) -> tup
         preds[c] = p >= r["threshold"]
         if probs is not None:
             probs[c] = p
+    PV.apply(preds, E, pv_stats, "xgb:")   # 표준 규격 기반 판정 사후 검증 (2026-11-21, post_validate.py)
     return preds, info
 
 
-def predict_knn(home: Path, E: pd.DataFrame, detail: dict | None = None) -> tuple[dict, dict, float]:
+def predict_knn(home: Path, E: pd.DataFrame, detail: dict | None = None, pv_stats: dict | None = None) -> tuple[dict, dict, float]:
     """kNN 판정(0/1)·학습 정보·Unknown 비율. detail (선택) 에 엔진 judge 표(p_·is_unknown)를 담아 준다."""
     eng = train_knn.load_engine(home)
     out = train_knn.judge(eng, E)
@@ -98,6 +100,7 @@ def predict_knn(home: Path, E: pd.DataFrame, detail: dict | None = None) -> tupl
         t = eng.thresholds.get(c, {})
         info[c] = t
         preds[c] = out[c].to_numpy() == 1 if t.get("trained", True) else None
+    PV.apply(preds, E, pv_stats, "knn:")   # 표준 규격 기반 판정 사후 검증 (2026-11-21, post_validate.py)
     return preds, info, float(out["is_unknown"].mean())
 
 
