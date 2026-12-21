@@ -193,7 +193,7 @@ with tab_k:
 
 # ── 지도 (10분 스냅숏 슬라이더) ──────────────────────────────
 with tab_m:
-    TILE = "http://192.168.50.9:8080/styles/dark-matter/{z}/{x}/{y}.png"
+    TILE = "http://192.168.50.9:8080/styles/positron/{z}/{x}/{y}.png"
 
     @st.cache_data(ttl=60, show_spinner=False)
     def _tiles_ok() -> bool:

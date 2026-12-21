@@ -22,7 +22,7 @@
   그래서 ds_008 의 수신 상태 지도는 평평하게 나오는 것이 정상이며, 화면에 그 사실을 써 둔다.
 - `output/datagen/ml_table_ds008.parquet`(204,564행, 114열)에는 lat·lon 이 없다. `vsi_time·mmsi·frame·vsi_slot·channel·site_id` 로 DB 메시지 표와 조인해 위치를 붙여야 한다.
 - 기존 실해역 룰 판정은 `output/datagen/threat_df.parquet`(694,420행, 위치·RSSI·SNR·19코드 bool 포함)에 있다. 단 그 표의 `vsi_time` 은 2020-03-11 로 찍혀 있다(옛 적재의 프레임 시각 재구성). **이번 표는 DB 에서 새로 만든다.**
-- 타일 지도 서버는 사용자 PC 의 `localhost:8080`(`/styles/dark-matter/{z}/{x}/{y}.png`). 현재 꺼져 있다(코디네이터 확인 시점). 사용자가 켠다. 꺼져 있어도 화면이 동작해야 한다.
+- 타일 지도 서버는 사용자 PC 의 `localhost:8080`(`/styles/positron/{z}/{x}/{y}.png`). 현재 꺼져 있다(코디네이터 확인 시점). 사용자가 켠다. 꺼져 있어도 화면이 동작해야 한다.
 - `scripts/datagen/build_ml_table.py --name` 모드는 생성 DB(`dbconf.dsn()`)와 정답지가 **필수**다. `apply_real.py` 는 옛 `output/shared` 를 읽는 9코드용이라 이번 일에 쓰지 않는다.
 - `src/aisint/risk/threats.py`: `threat_of(code)` → 위협 1~5(`rank`, `impact` H/M/L), `subthreat_of(code)`. 19코드 매핑은 이미 표에 있다.
 - `src/aisint/engines/threat/rssi.py`: 거리 모델 `fit_distance_model`·`residual`, 행당 잡음 σ `NOISE_STD_DB=10`. SPOOF_POSITION_RSSI 룰이 잔차에 쓰는 문턱은 `rules.py` 의 `pos_rssi` 를 따라가 **같은 값**을 쓴다(새로 정하지 말 것).
@@ -57,7 +57,7 @@
 6. 상단 조작: 데이터(ds_008 / 실해역) · 수신소(실해역 1·2, ds_008 1) · 날짜 · 격자(0.5 / **1** / 2 km, 위경도 정사각) · 시간 슬라이더(1시간) + "전체 합산" 버튼.
    **데이터 범위 띠**(거리 공식 비교 탭과 같은 양식): 데이터·구간(KST)·행·선박 수·위치 조인율·표 만든 시각·커밋. 실해역은 **"정답 없음 — 룰/ML 판정만"** 을, ds_008 은 **"생성기 RSSI·SNR 은 거리+잡음만 — 수신 상태 지도가 평평한 것이 정상"** 을 띠에 쓴다.
 7. **두 지도 나란히, 같은 격자, 확대·이동·마우스 올림 동기화.** 왼쪽 수신 상태, 오른쪽 위반. 칸에 마우스를 올리면 양쪽 같은 칸이 강조된다.
-   배경은 타일(§0 주소, `.env.local` 의 `AISINT_TILE_URL`, 기본값 `http://localhost:8080/styles/dark-matter/{z}/{x}/{y}.png`, `/api/state` 로 페이지에 전달 — **코드에 호스트를 박지 말 것**, 기존 `rules_view/p3_ml.py:196` 처럼 하면 안 된다).
+   배경은 타일(§0 주소, `.env.local` 의 `AISINT_TILE_URL`, 기본값 `http://localhost:8080/styles/positron/{z}/{x}/{y}.png`, `/api/state` 로 페이지에 전달 — **코드에 호스트를 박지 말 것**, 기존 `rules_view/p3_ml.py:196` 처럼 하면 안 된다).
    타일이 안 뜨면(HEAD 실패) 배경 없이 `config/sea_mask.json` 의 육지 칸을 회색으로 깔고 "타일 서버 없음" 표시.
    지도 라이브러리: 외부 CDN 금지(사내망). Leaflet 을 쓰려면 `static/vendor/leaflet/` 에 동봉(라이선스 파일 포함). 아니면 지금 콘솔처럼 canvas 로 직접.
 8. **집계는 선박 단위.** 칸×시간대마다 "그 칸에 있었던 서로 다른 배 수"를 분모로. 배 3척 미만 칸은 회색("표본 부족"). 이유: 말 많은 배 한 척이 칸 색을 정하면 안 된다(RSSI 버그 때 440056090 교훈).

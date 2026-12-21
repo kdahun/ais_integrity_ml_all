@@ -478,7 +478,7 @@ Rule(
 - 두 모델 판정이 갈린 선박 목록 (연계 분석의 출발점)
 
 ### 탭 3-4. 지도 (시공간 뷰)
-- 배경: 사내 타일서버 `http://192.168.50.9:8080/styles/dark-matter/{z}/{x}/{y}.png`
+- 배경: 사내 타일서버 `http://192.168.50.9:8080/styles/positron/{z}/{x}/{y}.png`
   (tileserver-gl raster — plotly `map_layers` 커스텀 raster 소스, 다크 테마와 일치)
 - 표시: 수집 장소(rx_sites) 별 마커, 선박 위치(라벨 색: 정상=회색, 과강=주황, 과약=파랑,
   열화=빨강), 선택 선박의 항적 라인
@@ -517,7 +517,7 @@ Rule(①)과 ML(③)의 산출을 각각 (mmsi → 판정) 테이블로 표준�
 4. ~~**페이지 ③**~~ ✅ HEBSCAN 산출물 판독(lib/ml_artifacts.py — 실측 파일명:
    hdbscan/cluster_summary.csv·ship_report.csv, xgboost/eval_metrics.json·
    xgb_ship_predictions.csv, knn/knn_*), 재실행 버튼(락+로그), 지도(사내 타일서버
-   dark-matter + 10분 스냅숏 슬라이더 + 판정 색). 부산 1차 산출물 생성 완료:
+   positron + 10분 스냅숏 슬라이더 + 판정 색). 부산 1차 산출물 생성 완료:
    XGBoost acc 0.982/macro-F1 0.850, KNN acc 0.946/macro-F1 0.693.
    의존성: venv 에 hdbscan/scikit-learn/xgboost 설치 + brew libomp.
 5. **페이지 ① 2차**: R1-4·R1-5·R2·R3 추가 ← 다음

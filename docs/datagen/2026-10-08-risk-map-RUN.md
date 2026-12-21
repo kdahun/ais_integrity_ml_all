@@ -21,7 +21,7 @@ Copy-Item .env.example .env.local      # 이미 있으면 그대로
 |---|---|---|
 | `AIS_REAL_DB_NAME` | 실해역 DB (기본 `ais_analysis_db`) | 기본값 |
 | `AIS_DB_NAME` | 생성 데이터 DB (ds_008 위치 조인에 쓴다, `ais_datagen_s1`) | `ais_datagen_db` |
-| `AISINT_TILE_URL` | 지도 배경 타일 서버 (사용자 PC 의 `localhost:8080/styles/dark-matter/{z}/{x}/{y}.png`) | 그 기본값. 꺼져 있으면 육지 격자만 회색 |
+| `AISINT_TILE_URL` | 지도 배경 타일 서버 (사용자 PC 의 `localhost:8080/styles/positron/{z}/{x}/{y}.png`) | 그 기본값. 꺼져 있으면 육지 격자만 회색 |
 | `AISINT_TILE_URL_LIGHT` | 라이트 테마용 밝은 타일(같은 서버의 `positron`) | 다크 타일을 그대로 씀 |
 | `AISINT_SNR_THRESHOLD_DB` · `_SRC` | "SNR 문턱 미만 비율" 층의 문턱(dB)과 출처 — **세트** | 비움 = "문턱 미정" (2026-10-08 결정) |
 

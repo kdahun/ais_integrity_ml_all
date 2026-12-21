@@ -75,7 +75,7 @@ DEFAULT_GRID = 1.0
 MIN_SHIPS = 3
 IMPACT_W = {"H": 3, "M": 2, "L": 1}                    # 임시 가중치
 RESID_X_DB = float(R.THRESHOLDS["rssi_resid_db"])      # 환경 지수: 잔차 ≤ −X dB 인 배 비율 (SPOOF_POSITION_RSSI 와 같은 값)
-DEFAULT_TILE = "http://localhost:8080/styles/dark-matter/{z}/{x}/{y}.png"
+DEFAULT_TILE = "http://localhost:8080/styles/positron/{z}/{x}/{y}.png"
 LAYERS_L = {
     "snr_med":   {"label": "SNR 중앙값", "unit": "dB", "desc": "배별 SNR 중앙값 → 칸 중앙값. 시간대·혼잡에 따라 나빠지는 해역", "higher_is_worse": False},
     "snr_low":   {"label": "SNR 문턱 미만 비율", "unit": "%", "desc": "배별 SNR 중앙값이 문턱(AISINT_SNR_THRESHOLD_DB) 미만인 배 비율", "higher_is_worse": True},

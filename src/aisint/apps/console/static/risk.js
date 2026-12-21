@@ -273,7 +273,7 @@ function hoverText(c){
   el.innerHTML=`칸 (${c.ix},${c.iy}) · 배 <b>${c.n_ships}</b>척${c.thin?' <span style="color:var(--no)">표본 부족</span>':''} · 행 ${rfmt(c.n_rows)} · ${main}${others?' · '+others:''}${RM.layer!=='pos_effect'&&pe!=null?` · 위치 효과 ${rnum(pe,2)} dB`:''}`
     +(c.truth_rate!=null?` · 정답 위반 배 비율 ${rpct(c.truth_rate)}`:'')+(c.unknown!=null?` · Unknown ${rpct(c.unknown)}`:'');
 }
-// 테마별 타일 — 다크는 AISINT_TILE_URL(dark-matter), 라이트는 AISINT_TILE_URL_LIGHT(positron)가 있고 살아 있으면 그것
+// 테마별 타일 — 다크는 AISINT_TILE_URL(positron), 라이트는 AISINT_TILE_URL_LIGHT(positron)가 있고 살아 있으면 그것
 function tileUrl(){const dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
   return (!dark&&RS.settings.tile_url_light&&RS.tiles_ok_light)?RS.settings.tile_url_light:RS.settings.tile_url;}
 function tilesOn(){const dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;

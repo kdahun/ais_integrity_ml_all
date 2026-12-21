@@ -19,7 +19,7 @@
 | `src/aisint/apps/console/app.py:105` static 마운트 · `:201~` `/api/risk_state`·`risk_map`·`risk_scatter`·`risk_cell`·`risk_table`(json/csv)·`risk_review`(GET/POST)·`risk_summary` | 기존 라우트 불변 |
 | `src/aisint/apps/console/static/risk.js` (신규) | 🌊 탭: 조작(데이터·수신소·날짜·격자·시간 슬라이더+전체 합산·층 2·판정기·버전·필터), 데이터 범위 띠, canvas 지도 2장(같은 보기, 타일/육지 격자, 마우스 올림 동기 강조, 클릭 상세), 칸 상세(시간별 SNR 선+배 수 막대, 잔차 히스토그램, 코드별 위반 배 수, 배 목록→표 필터), 칸×시간대 산점도(영역 드래그→지도 강조+표 필터+CSV), 내보내기(지도 PNG·칸 CSV·산점도 PNG), ML 결과 표(§e)와 확인 표시. 📋 탭: 위협별 막대·위협×등급 표·코드별 표·PNG/CSV |
 | `static/index.html:121~` CSS · `:134` 단추 2개 · 끝 `<script src="/static/risk.js">` · 해시 라우팅(`#risk`·`#summary`·`#risk?dataset=real`) | 기존 탭 3개 코드 불변 |
-| `.env.example` | `AISINT_TILE_URL`(다크, dark-matter)·`AISINT_TILE_URL_LIGHT`(라이트, positron — 코디네이터 후속 지시, 있고 살아 있으면 라이트 화면에서 자동 선택, `risk.js tileUrl()`)·`AISINT_SNR_THRESHOLD_DB`·`AISINT_SNR_THRESHOLD_SRC` 주석으로 추가 |
+| `.env.example` | `AISINT_TILE_URL`(다크, positron)·`AISINT_TILE_URL_LIGHT`(라이트, positron — 코디네이터 후속 지시, 있고 살아 있으면 라이트 화면에서 자동 선택, `risk.js tileUrl()`)·`AISINT_SNR_THRESHOLD_DB`·`AISINT_SNR_THRESHOLD_SRC` 주석으로 추가 |
 | `tests/datagen_view/risk_render_check.js` (신규) | node 가짜 DOM 으로 두 탭 렌더·숫자 대조(서버 필요) |
 
 ## 2. 실해역 표 (`ml_table_real`, 32초)
