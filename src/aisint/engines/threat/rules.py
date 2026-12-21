@@ -10,7 +10,7 @@
     UNAUTH_CONTROL_MSG       기지국 전용 메시지(4/16/20/22/23)의 주체가 정당하지 않음을 MMSI·등록 목록만으로 아는 경우
                              sender_kind{SHIP_MMSI, UNLISTED_STATION} · ctrl_msg_type · ctrl_pattern{RESERVATION_SQUAT}
     SPOOF_BASE_STATION       등록된 정식 국 MMSI 를 쓴 사칭 — VDO 대조·Msg 4 좌표·Msg 20 배치 (sbs_basis). VDO 없으면 "대조 불가"
-    SLOT_FLOOD               위치 보고 간격 < 2 s 지속 또는 프레임당 점유 > Rr 30 — SOG·상태 무관
+    SLOT_FLOOD               프레임당 위치 보고 > 31 (Rr 30 + SI 지터로 넘어오는 1) — SOG·상태 무관 (2026-11-21 사용자 결정, 간격 조건 삭제)
     INTERROGATION_FLOOD      한 국의 프레임당 질의 상한 초과 — 질의 행만(응답 행 라벨 없음)
     REPORT_RATE_FAST         간격이 자기 공칭이 아닌 다른 Table 1 주기(±20%)에 맞음이 창에서 지속
     REPORT_INTERVAL_OFFGRID  간격이 어느 표 주기의 정수배에도 안 맞음(±20%, 180 s 는 ±3 s)
@@ -27,7 +27,8 @@
 ## 오염 제거 · 우선순위
 
 홍수(SLOT_FLOOD) 배는 초 단위 연사가 붙어 ① 연속 두 점의 함축 속도 폭발 ② 세기 이동창이 몇 초로 좁아져 평평
-③ time-out 분포 붕괴 — 이력 기반 규칙은 **홍수 배**를 빼고 본다(2026-08-26 라벨 수리 정례, fix_v5 측정으로 리콜 손실 0).
+③ time-out 분포 붕괴 — 이력 기반 규칙은 홍수를 빼고 본다(2026-08-26 라벨 수리 정례, fix_v5 측정으로 리콜 손실 0).
+2026-11-21 부터 빼는 범위는 **홍수 프레임의 그 배 행**(flood_exclude_scope="frame") — 옛 방식은 배 전체("ship").
 유령(GHOST_FLEET)은 코드에서 빠졌다(결정 문서 §2 — 단일 송신기 지문은 SPOOF_POSITION_RSSI 집단판 feature 로).
 
 "모든 행은 코드 하나"는 **가족 안**에서 배타다(코디네이터 확인 2026-10-09): 보고주기 5코드(FLOOD > 질의 홍수 > 과속 > 격자 밖 > 과소) ·
@@ -51,7 +52,15 @@ THRESHOLDS = {
     # ── 규격(ITU-R M.1371-6) — 재지 않는다
     "sync_unit": 37.5,               # 시계 오차 1 s = 37.5 슬롯 (1 프레임 60 s = 2250 슬롯)
     "sync_unit_tol": 4.0,            # 그 배수에서 이만큼 벗어나면 배수로 안 본다 (설계값 ≈ 0.1 s)
-    "slot_flood_per_frame": 30,      # Rr = 2250 / 최단 주기 2 s = 30 (Table 1 최단 보고주기 → 프레임당 점유 상한)
+    "slot_flood_per_frame": 31,      # 규격 상한: Table 1 최단 2 s → Rr 30, 송신 슬롯은 NS ± 0.1·NI(SI) 안이라 프레임 경계로 1개까지만
+                                     #   넘어옴 → 어느 프레임이든 31 이하. 32 이상이면 홍수(DOS). 2026-11-21 사용자 결정(옛 값 30 — 실해역
+                                     #   2 s 배가 지터로 31 을 내 거짓 DOS 6척). 실해역 32 이상 3척은 모두 0 kn 에서 2 s 로 보내는 오작동 배
+    "flood_exclude_scope": "frame",  # 홍수 오염 제거 범위. "frame" = 홍수 프레임(> 31)의 그 배 행만 이력 규칙에서 뺌 / "ship" = 옛 방식(배 전체).
+                                     #   2026-11-21 사용자 결정(B): 한 프레임만 넘친 실해역 오작동 배가 기간 전체 보고주기·점프 검사에서 빠지던 것 해소
+    "rate_sub_flood_evidence": True, # 보고주기 가족이 1.6 s 미만 간격도 격자 밖 증거로 셈(어느 Table 1 주기에도 안 맞음 → OFFGRID).
+                                     #   2026-11-21 사용자 결정(A): 홍수 간격 갈래를 지운 뒤 '간격만 짧은 배'가 어디에도 안 걸리던 것 해소. False = 옛 방식
+    "flood_interval_branch": False,  # 옛 ② "간격 < 1.6 s 가 60건 창의 50 % 이상" 갈래. 2026-11-21 사용자 결정으로 끔 — 간격만 짧은 배
+                                     #   (프레임 31 이하)는 DOS 가 아니라 보고주기 가족(FAST/OFFGRID, 위협 5)이 자기 공칭 ±20 % 로 판정
     "flood_dt_s": 2.0,               # Table 1 의 가장 빠른 주기 — 이보다 짧으면 표에 없는 보고율(DOS)
     "flood_dt_tol": 0.2,             # 홍수 경계 여유: 공칭 2 s 배도 SOTDMA 재선택 지터(SI ±10%·NI)로 1.6~2.4 s 를 오간다 → 홍수 증거는
                                      #   2 s × (1 − 0.2) = 1.6 s 미만만 (설계값 = grid_dev 와 같은 비율, 2026-10-09 A2 (d-2) 12-4)
@@ -266,12 +275,12 @@ def flood_dt_lo(thr: dict) -> float:
 
 
 def slot_flood(df: pd.DataFrame, thr: dict) -> pd.Series:
-    """위치 보고 간격 < 2 s 지속 **또는** 프레임당 점유 > Rr 30 — SOG·상태 무관 (결정 문서 §2).
+    """프레임당 위치 보고 > 31 — SOG·상태 무관 (2026-11-21 사용자 결정. 옛 정의: 간격 < 2 s 지속 **또는** > Rr 30, 결정 문서 §2).
 
     ① 프레임당: 그 국이 그 프레임에서 낸 <b>위치 보고</b> 수가 Rr 30 을 넘으면 그 프레임의 행 전부(전 메시지).
        채널을 나눠 세지 않는다 — 규격의 Rr 은 한 국이 프레임 전체에서 쓸 수 있는 슬롯 수다. 질의·기지국 메시지는
        세지 않는다(질의 홍수·가짜 국은 각자 코드).
-    ② 지속: 위치 보고 간격 < 2 s × (1 − flood_dt_tol) = 1.6 s 인 비율이 60건 중심창에서 0.5 이상이면 그 창의 위치 보고 행.
+    ② (flood_interval_branch=True 일 때만, 기본 끔) 지속: 위치 보고 간격 < 2 s × (1 − flood_dt_tol) = 1.6 s 인 비율이 60건 중심창에서 0.5 이상이면 그 창의 위치 보고 행.
        공칭 2 s 배(SOG > 23 kn)도 SOTDMA 재선택 지터로 간격이 1.6~2.4 s 를 오가므로 2 s 를 글자대로 쓰면 정상 고속 배가 걸린다
        (개발자 B 발견, 2026-10-09 A2 (d-2) 12-4). ±20% 는 격자 허용(grid_dev)과 같은 비율.
     25 kn 배의 2 s 는 정상, 1 s 는 홍수. 정박 배의 2 s 는 홍수가 아니라 과속(REPORT_RATE_FAST).
@@ -281,7 +290,7 @@ def slot_flood(df: pd.DataFrame, thr: dict) -> pd.Series:
     out = n > thr["slot_flood_per_frame"]
     m = _ship_pos(df)
     d = df[m].sort_values(["mmsi", "vsi_time"])
-    if len(d):
+    if len(d) and thr.get("flood_interval_branch", False):
         dt = d.groupby("mmsi")["vsi_time"].diff().dt.total_seconds()
         fast = pd.Series(np.where(dt.notna(), (dt < flood_dt_lo(thr)).astype(float), np.nan), index=d.index)
         rate = _roll(fast, d.mmsi, thr["flood_window"])
@@ -559,12 +568,13 @@ def rate_inputs(df: pd.DataFrame, thr: dict, exclude_mmsi: set | None = None) ->
 
 
 def _offgrid_window(d: pd.DataFrame, thr: dict) -> pd.Series:
-    """자기 공칭 격자 밖(k≥1 정수배 ±20% 가 아님, dt ≥ 2 s)인 간격의 비율이 60건 창에서 ≥ 0.5 — "표를 안 지키는 창".
+    """자기 공칭 격자 밖(k≥1 정수배 ±20% 가 아님)인 간격의 비율이 60건 창에서 ≥ 0.5 — "표를 안 지키는 창".
+    1.6 s 미만 간격도 증거(rate_sub_flood_evidence, 2026-11-21 — 옛: dt ≥ 1.6 s 만, 그 아래는 홍수 몫이었다).
 
     FAST 와 OFFGRID 는 같은 창을 나눠 갖는다 — 창 안에서 행마다 다른 표 주기에 맞으면 FAST, 아니면 OFFGRID
     (옛 벌의 0.2~0.4배 주입은 절반이 표 주기 밖이라 둘로 갈려 떨어진다 — 2026-10-09 코디네이터 ⑧).
     """
-    bad = ~d.on_grid & (d.dt >= flood_dt_lo(thr))
+    bad = ~d.on_grid & ((d.dt >= flood_dt_lo(thr)) | bool(thr.get("rate_sub_flood_evidence", True)))
     x = pd.Series(np.where(d.exempt, np.nan, bad.astype(float)), index=d.index)
     rate = _roll(x, d._key, thr["ri_window"])
     return rate.notna() & (rate >= thr["ri_rate"]) & bad & ~d.exempt
@@ -1602,36 +1612,50 @@ def detect_all(df: pd.DataFrame, thr: dict | None = None, ctx: dict | None = Non
 
     flood = slot_flood(df, t)
     flood_mmsi = set(df.mmsi[flood])
-    ctx = build_rssi_context(df, ctx, exclude_mmsi=flood_mmsi)
+    # 홍수 오염 제거 범위(2026-11-21 B): "frame" 이면 홍수 프레임의 그 배 행만 뺀 표 H 로 이력 규칙을 돌린다
+    if t.get("flood_exclude_scope", "frame") == "frame":
+        H, ex = df.loc[~flood], None
+    else:
+        H, ex = df, flood_mmsi
+
+    def rx(s, fill=False):
+        """H 기준 결과를 df 행으로 — 빠진(홍수) 행은 fill."""
+        return s if s.index.equals(df.index) else s.reindex(df.index, fill_value=fill)
+    ctx = build_rssi_context(H, ctx, exclude_mmsi=ex)
     unauth, ua = unauth_control_msg(df, t, wl)
     sbs, sa, sbs_parts = spoof_base_station(df, t, wl, ctx)
     sbs &= ~unauth
-    jump, jk, J = spoof_position_jump(df, t, exclude_mmsi=flood_mmsi, flood_mmsi=flood_mmsi)
+    jump, jk, J = spoof_position_jump(H, t, exclude_mmsi=ex, flood_mmsi=ex)
+    jump, jk = rx(jump), rx(jk, pd.NA)
     # 보고주기 가족의 공통 입력을 먼저 — TX_WEAK 배(배 단위)는 세기 사칭의 제외 집합이기도 하다(2026-10-28 A4 ①)
-    d = rate_inputs(df, t, exclude_mmsi=flood_mmsi)
+    d = rate_inputs(H, t, exclude_mmsi=ex)
     txweak = txweak_ships(d, t, ctx) if len(d) else set()
-    pos_rssi, pa = spoof_position_rssi(df, t, ctx, exclude_mmsi=flood_mmsi, drop=jump | flood,
+    pos_rssi, pa = spoof_position_rssi(H, t, ctx, exclude_mmsi=ex, drop=(jump | flood).reindex(H.index, fill_value=False),
                                        txweak_mmsi=txweak if t.get("txweak_excludes_rssi") else None)
+    pos_rssi = rx(pos_rssi)
+    pa = {**pa, "pos_kind": rx(pa["pos_kind"], pd.NA), "group_kind": rx(pa["group_kind"], pd.NA)}
     # ABSENT 는 주체가 이미 가려진 행(가짜 국·질의 홍수 배의 질의 행)에는 붙이지 않는다 — 가족 밖 우선순위
     iflood = interrogation_flood(df, t)
     pos_rssi &= ~(unauth | iflood | (df.mmsi.isin(set(df.mmsi[iflood])) & df.msg_type.isin(QUERY_MSG)))
     static = spoof_static_data(df, t, ctx)
     spoof_mmsi = set(df.mmsi[jump | (pos_rssi & (pa["pos_kind"] != "ABSENT"))])
-    land = on_land_rule(df, t, exclude_mmsi=flood_mmsi | spoof_mmsi)
+    land = rx(on_land_rule(H, t, exclude_mmsi=(ex or set()) | spoof_mmsi))
     # 보고주기 가족 — 공통 입력(d)은 위에서 한 번
     fast = _empty(df); offgrid = _empty(df); slow = _empty(df)
     if len(d):
         f = report_rate_fast(d, t)
         o = report_interval_offgrid(d, t) & ~f
-        s, sk = report_rate_slow(d, df, t, ctx, txweak_mmsi=txweak)
+        s, sk = report_rate_slow(d, H, t, ctx, txweak_mmsi=txweak)
         s &= ~f & ~o
         sk = sk.where(~(f | o))
         fast.loc[d.index] = f; offgrid.loc[d.index] = o; slow.loc[d.index] = s
         attrs["slow_kind"].loc[d.index] = sk
-    nav, nk = nav_input_invalid(df, t, exclude_mmsi=flood_mmsi if t.get("nav_exclude_flood") else None)
-    ch = ch_alternation_fail(df, t, ctx, exclude_mmsi=flood_mmsi, d_rate=d if len(d) else None)
-    smap, smk = slot_map_violation(df, t, ctx, wl, exclude_mmsi=flood_mmsi)
-    stb, stk, stbasis = slot_timeout_bad(df, t, exclude_mmsi=flood_mmsi)
+    nav, nk = nav_input_invalid(df, t, exclude_mmsi=flood_mmsi if t.get("nav_exclude_flood") else None)   # 항해 입력은 홍수와 무관(그대로 df)
+    ch = rx(ch_alternation_fail(H, t, ctx, exclude_mmsi=ex, d_rate=d if len(d) else None))
+    smap, smk = slot_map_violation(H, t, ctx, wl, exclude_mmsi=ex)
+    smap, smk = rx(smap), rx(smk, pd.NA)
+    stb, stk, stbasis = slot_timeout_bad(H, t, exclude_mmsi=ex)
+    stb, stk, stbasis = rx(stb), rx(stk, pd.NA), rx(stbasis, pd.NA)
 
     out["UNAUTH_CONTROL_MSG"] = unauth
     out["SPOOF_BASE_STATION"] = sbs
